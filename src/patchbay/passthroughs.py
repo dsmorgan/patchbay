@@ -42,10 +42,11 @@ def far_ends(conn: sqlite3.Connection,
     switch port named as its MAC table names it. Drops the pass-throughs that
     `expired` says are over, and leaves them and expired cables out.
 
-    A Settings cable to one end outranks another source's cable to either end
-    on the same switch. A pass-through places nothing while both ends are
-    cabled, or more than one switch port is left, or that port also has a
-    cable that leads away from the pair."""
+    A Settings cable to an end outranks every other source's cable to that end,
+    and another source's cable from the same switch to the other end. A
+    pass-through places nothing while both ends are cabled, or more than one
+    switch port is left, or that port also has a cable that leads away from the
+    pair, or the far end is on no device."""
     rows = _rows(conn)
     if not rows:
         return {}
@@ -64,6 +65,8 @@ def far_ends(conn: sqlite3.Connection,
         names.add((r["dev"], r["iface"]))
         if r["descr"]:
             described.setdefault((r["dev"], r["descr"]), set()).add((r["dev"], r["iface"]))
+
+    devices = {r[0] for r in conn.execute("SELECT name FROM devices")}
 
     def as_learned(port: Port) -> Port:
         found = described.get(port, set())
@@ -85,9 +88,10 @@ def far_ends(conn: sqlite3.Connection,
         def cabled(end: Port) -> set[tuple[Port, bool]]:
             # a cable that names no port ("?") means this end only when the
             # other end is on another device
-            return {(other, stated) for near, other, stated in cables
-                    if other[0] not in inside
-                    and (near == end or (one[0] != two[0] and near == (end[0], "?")))}
+            found = {(other, stated) for near, other, stated in cables
+                     if other[0] not in inside
+                     and (near == end or (one[0] != two[0] and near == (end[0], "?")))}
+            return {c for c in found if c[1]} or found
 
         found = {(port, far, stated) for end, far in ((one, two), (two, one))
                  for port, stated in cabled(end)}
@@ -97,7 +101,7 @@ def far_ends(conn: sqlite3.Connection,
         if len(found) != 1:
             continue
         port, far = next(iter(found))
-        if port[1] == "?" or any(
+        if port[1] == "?" or far[0] not in devices or any(
                 as_learned(near) == port and other[0] not in inside
                 for near, other, _ in cables):
             continue

@@ -1274,7 +1274,7 @@ def _rename_unmanaged(conn: sqlite3.Connection, node: str, new: str | None) -> N
 
 
 def _move_off_guessed_switches(conn: sqlite3.Connection,
-                               through: dict) -> dict:
+                               through: dict, self_macs: set[str]) -> dict:
     """Hosts that an earlier poll hung behind a guessed switch on a port that
     now leads through a pass-through move to its far end, with their age.
     Returns them as passthroughs.record takes them."""
@@ -1289,6 +1289,8 @@ def _move_off_guessed_switches(conn: sqlite3.Connection,
         far = through[ports[0]]
         for r in conn.execute("SELECT mac FROM endpoints WHERE device = ?",
                               (node,)).fetchall():
+            if canon_mac(r["mac"]) in self_macs:
+                continue
             conn.execute("UPDATE endpoints SET device = ?, interface = ? WHERE mac = ?",
                          (*far, r["mac"]))
             moved[r["mac"]] = (ports[0], far)
@@ -1353,14 +1355,23 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
             if_by_mac[m] = (r["dev"], r["iface"])
         self_macs.add(m)
 
+    # switch ports that lead through a pass-through (#642). A port declared to
+    # feed an unmanaged switch leads to that switch
+    quiet = Quiet(conn)
+    through = passthroughs.far_ends(conn, lambda row: _outlived(row, quiet))
+    for _, ddev, diface in declared or []:
+        through.pop((ddev, diface), None)
+    passthroughs.withdraw(conn, through)
+
     # An endpoint on a port that a real link claims is superseded too: the
     # port leads to a known device, so the MAC belongs to it rather than
     # floating free behind the port. Skipping linked ports below stops new
-    # ones; this retracts any written before the link was known.
+    # ones; this retracts any written before the link was known. A
+    # pass-through's far end keeps its hosts whatever cable names it.
     if linked:
         conn.executemany(
             "DELETE FROM endpoints WHERE source = 'fdb' AND device = ? "
-            "AND interface = ?", sorted(linked))
+            "AND interface = ?", sorted(linked - set(through.values())))
 
     # A MAC belonging to a known device's interface IS that device, not an
     # anonymous endpoint sitting behind a port. New endpoints already respect
@@ -1377,14 +1388,6 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
 
     # MAC-table entries on a down port or a mirror port place nothing
     down_ports = set(residue_ports(conn))
-
-    # switch ports that lead through a pass-through (#642). A port declared to
-    # feed an unmanaged switch leads to that switch
-    quiet = Quiet(conn)
-    through = passthroughs.far_ends(conn, lambda row: _outlived(row, quiet))
-    for _, ddev, diface in declared or []:
-        through.pop((ddev, diface), None)
-    passthroughs.withdraw(conn, through)
 
     # a host whose switch now learns it only on other ports has left its
     # placed port, even if no port below can take it in
@@ -1545,9 +1548,15 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     for mac, ports in behind.items():
         if len(ports) == 1 and canon_mac(mac) not in self_macs:
             port = next(iter(ports))
+            row = conn.execute("SELECT device, interface FROM endpoints WHERE mac = ?",
+                               (mac.lower(),)).fetchone()
+            # an AP behind the far end: its wireless clients stay on it
+            if row and row["device"] in aps \
+                    and (row["device"], row["interface"]) != through[port]:
+                continue
             place(mac, port, *through[port])
             crossed[mac.lower()] = (port, through[port])
-    crossed.update(_move_off_guessed_switches(conn, through))
+    crossed.update(_move_off_guessed_switches(conn, through, self_macs))
     surplus: list[tuple[str, str, str]] = []   # (device, port, far device) uplinks
     # a managed switch's port to a declared one: what it learns there is on that
     # switch or beyond it, not on a second one

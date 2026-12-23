@@ -1,7 +1,7 @@
 """Pass-throughs (#642): hosts that a switch learns through gear it can't see
 are placed at the far end of it."""
 
-import json
+import random
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -297,6 +297,7 @@ def test_aliases_and_merged_names(net):
         assert at(net, H1) == FAR_B
     assert [tuple(r)[1:5] for r in net.execute("SELECT * FROM passthroughs")] == [PAIR]
     # an alias entered later renames the record with the rows it covers
+    pdb.upsert_device(net, name="far1", source="librenms", role="other", status="up")
     normalize(net, seed_aliases={"plc-old": "adapter-a", "adapter-b": "far1"})
     assert at(net, H1) == ("far1", "eth")
     assert [r["device"] for r in net.execute("SELECT * FROM passthrough_hosts")] == ["far1"]
@@ -346,3 +347,125 @@ def test_core_names_no_plugin():
         text = (root / name).read_text().lower()
         assert not [w for w in ("powerline", "moca", "plc", SRC)
                     if w in text.replace("powerline pair", "")], name
+
+
+@pytest.mark.parametrize("age", [None, 5 * EVIDENCE_TTL])
+def test_a_wireless_client_of_an_ap_behind_the_far_end_stays(net, age):
+    pdb.upsert_device(net, name="ap1", source="unifi", role="ap", status="up")
+    pdb.upsert_endpoint(net, mac=H1, source="unifi", device="ap1", interface="ssid1")
+    setup(net, H1)
+    fdb(net, H1, age=age)
+    normalize(net)
+    assert at(net, H1) == ("ap1", "ssid1")
+
+
+def test_a_far_end_that_is_an_ap_keeps_refreshing_its_hosts(net):
+    net.execute("UPDATE devices SET role = 'ap' WHERE name = 'adapter-b'")
+    setup(net, H1)
+    normalize(net)
+    net.execute("UPDATE endpoints SET last_seen = 0 WHERE mac = ?", (H1,))
+    fdb(net, H1)
+    normalize(net)
+    assert at(net, H1) == FAR_B
+
+
+def _far_end_linked(net, how):
+    """A pass-through whose far end a cable row names as well."""
+    pair(net)
+    if how == "plugin-cable":
+        cable(net, ("sw1", "1/0/7", "adapter-b", "eth"))
+        return {"declared_links": [CABLE]}
+    cable(net)
+    cable(net, PAIR)
+    return {}
+
+
+@pytest.mark.parametrize("how", ["plugin-cable", "between-the-ends"])
+def test_a_cable_to_the_far_end_keeps_the_hosts_there(net, how):
+    kw = _far_end_linked(net, how)
+    fdb(net, H1)
+    fdb(net, H2)
+    pdb.upsert_endpoint(net, mac=H1, source="arp-demo", ip="192.0.2.10", hostname="host1")
+    for _ in range(2):
+        normalize(net, **kw)
+        assert (at(net, H1), at(net, H2)) == (FAR_B, FAR_B)
+        assert row(net, H1)["hostname"] == "host1"
+    net.execute("DELETE FROM fdb")      # quiet hosts
+    normalize(net, **kw)
+    assert (at(net, H1), at(net, H2)) == (FAR_B, FAR_B)
+    # the pair goes while the cable stays: names and addresses remain
+    pdb.upsert_endpoint(net, mac=H1, source="fdb")
+    pdb.save_passthroughs(net, source=SRC, rows=[])
+    normalize(net, **kw)
+    assert (at(net, H1), row(net, H1)["hostname"]) == ((None, None), "host1")
+
+
+def test_a_settings_cable_drops_another_sources_cable_on_another_switch(net):
+    pair(net)
+    cable(net, ("sw2", "7", "adapter-a", "eth"))
+    fdb(net, H1)
+    normalize(net, declared_links=[CABLE])
+    assert at(net, H1) == FAR_B
+
+
+def test_a_row_with_a_missing_port_is_skipped(net):
+    assert pdb.save_passthroughs(net, source=SRC, rows=[
+        ("adapter-a", None, "adapter-a", "x"), ("adapter-a", "y", None, "x")]) == 0
+
+
+def test_a_far_end_that_is_no_device_takes_no_hosts(net):
+    cable(net)
+    pair(net, ("adapter-a", "eth", "nowhere", "eth"))
+    fdb(net, H1)
+    normalize(net)
+    assert at(net, H1) is None
+
+
+def test_a_known_device_stays_on_the_guessed_switch(net):
+    for m in (H1, H2, H3):
+        fdb(net, m)
+    normalize(net)
+    pdb.upsert_endpoint(net, mac=H3, source="arp-demo", ip="192.0.2.9")
+    did = net.execute("SELECT id FROM devices WHERE name = 'sw2'").fetchone()[0]
+    pdb.upsert_interface(net, device_id=did, name="eth0", mac=H3)
+    cable(net)
+    pair(net)
+    normalize(net)
+    assert at(net, H3) != FAR_B
+
+
+def _state(conn):
+    return [sorted(map(tuple, conn.execute(q).fetchall()), key=str) for q in (
+        "SELECT mac, device, interface, hostname, ip FROM endpoints",
+        "SELECT a_device, a_interface, b_device, b_interface, source FROM links",
+        "SELECT name FROM devices",
+        "SELECT * FROM passthrough_hosts")]
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_a_second_normalize_changes_nothing(net, seed):
+    rnd = random.Random(seed)
+    macs = [f"02:00:00:00:01:{i:02x}" for i in range(6)]
+    ends = [(f"adapter-{x}", "eth") for x in "abcd"] + [("sw2", "3"), ("adapter-a", "eth2")]
+    for name in ("adapter-c", "adapter-d"):
+        pdb.upsert_device(net, name=name, source="librenms", role="other", status="up")
+    for _ in range(5):
+        net.execute("DELETE FROM fdb")
+        net.execute("DELETE FROM links WHERE source IN (?, 'bridge-demo')", (SRC,))
+        for source in (SRC, "bridge-demo"):
+            pdb.save_passthroughs(net, source=source, rows=[
+                (*rnd.choice(ends), *rnd.choice(ends)) for _ in range(rnd.randint(0, 2))])
+        for _ in range(rnd.randint(0, 3)):
+            cable(net, (rnd.choice(("sw1", "sw2")), rnd.choice("35"), *rnd.choice(ends)),
+                  source=rnd.choice((SRC, "bridge-demo")))
+        for i, mac in enumerate(macs):
+            for _ in range(rnd.randint(0, 2)):
+                fdb(net, mac, rnd.choice("3579"), switch=rnd.choice(("sw1", "sw2")))
+            pdb.upsert_endpoint(net, mac=mac, source="arp-demo",
+                                ip=f"192.0.2.{i + 1}", hostname=f"host{i}")
+        normalize(net)
+        first = _state(net)
+        normalize(net)
+        assert _state(net) == first
+        assert net.execute("SELECT COUNT(*) FROM endpoints WHERE hostname IS NOT NULL"
+                           ).fetchone()[0] == len(macs)

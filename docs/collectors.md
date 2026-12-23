@@ -255,13 +255,16 @@ reads the switch, and an endpoint that you write looks as if it was seen now.
   removes them, and `None` (you couldn't read them) keeps them. Rows expire 2
   hours after your last call, as link rows do. A row with an unknown port
   (`"?"` or empty), or with the same port at both ends, is skipped.
-- Write the adapters with `db.upsert_device`, so the map can draw them. If you
+- Write the adapters with `db.upsert_device`. Nothing is placed at an end that
+  is on no device. As with link rows, the pass-through of a device that is down
+  stays after your last call. If you
   know which switch port an adapter is on, report that cable with
   `db.upsert_link` (see [Link source tiers](#link-source-tiers)). Otherwise the
   user adds it on **Settings**. To draw the path between the two adapters,
   also report a link between two ports that aren't ends of the pass-through,
   such as their radio ports.
-- A cable on **Settings** wins over one that a source reports.
+- A cable on **Settings** to an end wins over any that a source reports to that
+  end.
 - Nothing is placed through a pair while both of its ends are cabled, more
   than one switch port is left, the switch port also has a cable to something
   else, or one of its ends has more than one peer.
@@ -270,7 +273,11 @@ reads the switch, and an endpoint that you write looks as if it was seen now.
 - A host that leaves the switch's MAC table keeps its place, with its
   last-seen time. When the pass-through or its cable goes or moves, the hosts
   lose the place and keep their names and addresses.
-- A host that another switch places on a port of its own stays there.
+- A host that another switch places on a port of its own stays there, and a
+  wireless client of an access point behind the far end stays on it.
+- Known limit: a wired place that another collector reports on a switch behind
+  the pair, with no MAC-table row, gives way to the far end, unless a cable to
+  that switch is known.
 
 ## Reporting port rates
 
