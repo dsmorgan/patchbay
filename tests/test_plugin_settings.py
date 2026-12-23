@@ -1305,3 +1305,169 @@ def test_held_sources_without_a_plugin_show_no_form(held, client, use, clean_env
 def test_everyone_may_edit_a_plugin_so_the_page_says_so(held, client, use):
     use(ExampleIpam)
     assert "Anyone who can open patchbay can change these" in client.get("/settings/sources").text
+
+
+# --- a key file that is missing: no save may replace it unasked --------------------------
+
+def lose_key(path):
+    """The key file goes. Returns what puts it back."""
+    f = Path(path).parent / "patchbay.key"
+    was = f.read_bytes()
+    f.unlink()
+    return lambda: f.write_bytes(was)
+
+
+def has_key(path):
+    return (Path(path).parent / "patchbay.key").exists()
+
+
+def add_webhook(client, name="kuma", to=""):
+    return client.post(f"/alerts/transports{to}", follow_redirects=False, data={
+        "name": name, "kind": "kuma", "url": "https://kuma.example.net/push/canary"})
+
+
+def refused_for_the_key(path, r):
+    assert r.status_code == 409 and "Put it back" in html.unescape(r.text), r.text
+    assert "patchbay.key is missing" in r.text and not has_key(path)
+
+
+@pytest.mark.parametrize("sealed", ["plugin", "webhook"])
+def test_a_held_source_and_a_missing_key(held, client, use, stub, sealed):
+    """The new key would take the built-in sources with it at the next poll,
+    and then the old key file, back in its place, could read none of them."""
+    use(ExampleIpam)
+    if sealed == "plugin":
+        saved(client, address=stub.url)
+    else:
+        assert add_webhook(client).status_code == 303
+    before = stored(held)
+    back = lose_key(held)
+    page = client.get("/settings/sources").text
+    assert "Go on without UniFi" in page and "You can still set up a plugin" not in page
+    assert "patchbay.key is missing" in page and "Fix that first" in page
+    assert not forms(page) and "data-inputs" not in page and 'data-do="edit"' not in page
+    assert 'data-do="add"' not in page
+    # someone whose key is gone for good can still delete what it encrypted
+    assert ('data-do="delete"' in page) == (sealed == "plugin")
+    rid = re.search(rf'id="row-{NAME}".*?data-id="([^"]*)"', page, re.S)
+    for more in ({}, {"note": "n"}):        # the page offers neither, so ask the server directly
+        refused_for_the_key(held, client.post("/settings/source", json={
+            "source": NAME, "id": rid and rid[1], "inputs": {
+                "own.address": stub.url, "own.token": "FAKE-new", "own.family": "all",
+                "own.archived": "off", "verify": "", **more}}))
+    assert stored(held).credentials == before.credentials and stored(held).doc == before.doc
+    start(held)
+    assert "sources" not in stored(held).doc and not has_key(held)
+    back()
+    assert load_settings().librenms_token == "FAKE-librenms" and not load_settings().unusable
+    assert forms(client.get("/settings/sources").text) == [NAME]
+    saved(client, address=stub.url)
+
+
+def test_deleting_what_a_lost_key_encrypted_ends_the_wait(held, client, use, clean_env):
+    use(ExampleIpam)
+    saved(client)
+    lose_key(held)
+    clean_env.setenv("UNIFI_URL", "https://unifi.example.net")
+    clean_env.setenv("UNIFI_USER", "u")
+    clean_env.setenv("UNIFI_PASS", "p")
+    row = client.get("/settings/sources").text.split(f'id="row-{NAME}"')[1].split("</tr>")[0]
+    r = client.post("/settings/source/delete", json={
+        "source": NAME, "id": re.search(r'data-id="([^"]*)"', row)[1]})
+    assert r.status_code == 200 and entry(held) is None
+    start(held)
+    assert {e["source"] for e in stored(held).doc["sources"]} == {"librenms", "unifi"}
+    assert load_settings().librenms_token == "FAKE-librenms" and has_key(held)
+
+
+def test_a_new_install_has_no_key_to_miss(held, client, use):
+    """Nothing is encrypted, so the first credential makes the key."""
+    use(ExampleIpam)
+    if has_key(held):
+        lose_key(held)
+    assert forms(client.get("/settings/sources").text) == [NAME]
+    saved(client)
+    assert has_key(held) and credential(held)["token"] == TOKEN
+    assert "sources" not in stored(held).doc
+
+
+def test_a_new_secret_doesnt_replace_a_missing_key(opened, client, use):
+    """Once the database has the sources: only entering again what the page
+    says can't be read replaces the key."""
+    use(ExampleIpam)
+    assert post(client, "pfsense", address="fw1.example.net", key="k").status_code == 200
+    saved(client)
+    back = lose_key(opened)
+    refused_for_the_key(opened, post(client, "unifi", address="https://unifi.example.net",
+                                     user="u", password="p"))
+    refused_for_the_key(opened, add_webhook(client))
+    assert [e["source"] for e in stored(opened).doc["sources"]] == ["pfsense"]
+    back()
+    assert values()["token"] == TOKEN
+    assert add_webhook(client).status_code == 303
+    lose_key(opened)
+    assert "enter the URL again" in client.get("/alerts?tab=transports").text
+    with sqlite3.connect(opened) as c:
+        (tid,) = c.execute("SELECT id FROM alert_transports").fetchone()
+    assert add_webhook(client, to=f"/{tid}").status_code == 303 and has_key(opened)
+    lose_key(opened)
+    assert "enter it again" in client.get("/settings/sources").text
+    saved(client)
+    assert has_key(opened) and values()["token"] == TOKEN
+
+
+def test_a_webhook_entered_again_doesnt_take_the_held_sources_along(held, client, use):
+    use()
+    assert add_webhook(client).status_code == 303
+    with sqlite3.connect(held) as c:
+        (tid,) = c.execute("SELECT id FROM alert_transports").fetchone()
+    lose_key(held)
+    refused_for_the_key(held, add_webhook(client, to=f"/{tid}"))
+
+
+def test_an_import_replaces_a_missing_key_only_when_told(opened, client, use, clean_env, capsys):
+    """A job can repeat it while the key file isn't mounted."""
+    use(ExampleIpam)
+    settings_toml(opened, FILE)
+    clean_env.setenv("MY_IPAM_PASSWORD", TOKEN)
+    start(opened)
+    assert cli.main(["settings", "import"]) == 0
+    was = stored(opened).credentials
+    assert was
+    back = lose_key(opened)
+    for more in ([], ["--dry-run"]):
+        capsys.readouterr()
+        assert cli.main(["settings", "import", *more]) == 1
+        err = capsys.readouterr().err
+        assert "patchbay.key is missing" in err and "--new-key" in err and TOKEN not in err
+        assert not has_key(opened) and stored(opened).credentials == was
+    back()
+    assert cli.main(["settings", "import"]) == 0 and stored(opened).credentials == was
+    lose_key(opened)
+    assert cli.main(["settings", "import", "--dry-run", "--new-key"]) == 0 and not has_key(opened)
+    assert cli.main(["settings", "import", "--new-key"]) == 0
+    assert has_key(opened) and values()["token"] == TOKEN
+
+
+def test_the_plugin_form_waits_while_the_sources_are_about_to_move(held, client, use, clean_env):
+    """Any save would move them."""
+    use(ExampleIpam)
+    saved(client)
+    for var, v in (("URL", "https://unifi.example.net"), ("USER", "u"), ("PASS", "p")):
+        clean_env.setenv(f"UNIFI_{var}", v)
+    page = client.get("/settings/sources").text
+    assert "They move with the next poll" in page and "sources" not in stored(held).doc
+    assert not forms(page) and 'data-do="add"' not in page and "data-inputs" not in page
+    assert 'data-do="edit"' not in page and 'data-do="delete"' not in page
+    assert "You can still set up a plugin" not in page
+
+
+def test_a_plugin_alone_can_be_entered_again_after_the_key_is_lost(opened, client, use):
+    """No built-in source is waiting to move, so nothing goes with a new key."""
+    use(ExampleIpam)
+    saved(client)
+    lose_key(opened)
+    assert forms(client.get("/settings/sources").text) == [NAME]
+    refused_for_the_key(opened, add_webhook(client))
+    saved(client)
+    assert has_key(opened) and values()["token"] == TOKEN

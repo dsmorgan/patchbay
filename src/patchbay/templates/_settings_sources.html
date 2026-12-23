@@ -5,7 +5,7 @@
   <h3 id="h-sources"{% if solo %} class="sr"{% endif %}>Data sources</h3>
   {% if not solo %}<p class="help">The tools patchbay reads from. It never changes anything in them.</p>{% endif %}
   <div id="live-sources" data-live>
-  {% if sources.open and (sources.owned or sources.plugins_editable) %}
+  {% if sources.open and (sources.owned or sources.changeable) %}
   {% call box("⚠ Anyone who can open patchbay can change these", "opensources") %}
     <p>Sign-in is off, and <span class="mono">{{ sources.override }}</span> is on. They still can't
     see a saved credential, or send it to another address.
@@ -24,9 +24,10 @@
       <a href="/alerts?tab=transports">{{ name }}</a></li>{% endfor %}
     </ul>
     {% endfor %}
-    <p>If you have a copy of the key file, put it back, and everything works again. If not, enter
+    <p>If you have a copy of the key file, put it back, and everything works again.
+    {% if not sources.lost_key %}If not, enter
     each of these again. Don't do both: what you enter now is encrypted with the key that's there
-    now. Until then, patchbay doesn't connect to them, and keeps what it already collected.</p>
+    now, or with a new one if the file is missing.{% endif %} Until then, patchbay doesn't connect to them, and keeps what it already collected.</p>
   {% endcall %}
   {% endif %}
   {% if not sources.allowed %}
@@ -40,7 +41,9 @@
   {% endcall %}
   {% elif sources.held %}
   {% call box("Your built-in sources are still in your env file" if sources.built_in or sources.without else "You can't add a built-in source yet", "sourcesheld") %}<p>{{ sources.held }}</p>
-    {% if sources.plugins_editable %}<p>You can still set up a plugin here. Its settings are never in the env file.</p>{% endif %}
+    {% if sources.lost_key %}<p>{% if sources.lost_key != sources.held|string %}{{ sources.lost_key }} {% endif %}Fix that first. Until then, you can't set
+    up a plugin either.{% if sources.delete_sealed %} If the key file is gone for good, {{ sources.delete_sealed }}{% endif %}</p>
+    {% elif sources.kinds %}<p>You can still set up a plugin here. Its settings are never in the env file.</p>{% endif %}
     {% if sources.without %}<p><button type="button" class="go" data-do="start" data-without='{{ sources.held.without|tojson }}'>Go on without {{ sources.without }}</button>
     <span class="msg" role="alert"></span></p>{% endif %}{% endcall %}
   {% endif %}
@@ -84,7 +87,7 @@
       <td class="wrap" data-l="State">{% if p.failed_check %}{{ chipped(p.error) }}
         {%- elif p.error %}{{ chipped("not loaded: " ~ p.error) }}
         {%- elif p.configured %}loaded and polled
-        {%- elif p.declares and not p.here %}loaded <span class="muted">(not set up{% if sources.plugins_editable %}: select Add a source{% endif %})</span>
+        {%- elif p.declares and not p.here %}loaded <span class="muted">(not set up{% if sources.kinds %}: select Add a source{% endif %})</span>
         {%- else %}loaded <span class="muted">(not configured, so not polled)</span>{% endif %}</td>
       <td class="wrap" data-l="Last poll">{% if p.configured %}{{ last_poll(p.poll) }}{% else %}<span class="muted">none</span>{% endif %}</td>
     </tr>
@@ -133,7 +136,7 @@
     {% else %}<p class="none">None yet.</p>{% endif %}
   {% endif %}
   </div>
-  {% if sources.plugins_editable %}
+  {% if sources.changeable %}
   <div class="slot"></div>
   <div class="foot">
     <span id="live-kinds" data-live>

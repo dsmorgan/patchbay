@@ -849,14 +849,17 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                 changes = settings_store.diff(old, new)
                 changes += [line for name, typed in passwords.items()
                             for line in settings_store.typed_lines(name, typed)]
-                changes += settings_store.credential_changes(settings_store.merge_credentials(
+                merged = settings_store.merge_credentials(
                     vault, saved, settings_store.source_entries(old),
-                    settings_store.source_entries(new), entered)[0],
-                    settings_store.source_entries(new))
+                    settings_store.source_entries(new), entered)[0]
+                changes += settings_store.credential_changes(
+                    merged, settings_store.source_entries(new))
+                found = snmp_secrets(old, new, settings_store.read(conn))
                 changes += [settings_store.Change(
                     settings_store.SNMP_SECRET, "credential", (n,), None,
-                    {"name": n, "what": "saved"}) for n in snmp_secrets(
-                        old, new, settings_store.read(conn))]
+                    {"name": n, "what": "saved"}) for n in found]
+                if passwords or found or any(merged.values()):
+                    settings_store.check_new_key(conn, env, False, args.new_key)
                 if ignored and sources.editable(env):
                     held = settings_store.why_not_moved(conn, env)
         else:
@@ -867,7 +870,7 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                     conn, env, settings_store.COMMAND_LINE,
                     lambda old, saved: apply(old, saved, Vault(env), conn),
                     settles=settings_store.SETTINGS, logins=passwords, devices=True,
-                    snmp=snmp_secrets)
+                    snmp=snmp_secrets, new_key=args.new_key)
                 if ignored and sources.editable(env):
                     held = settings_store.why_not_moved(conn, env)
     except settings_store.BadSettings as e:
@@ -1110,6 +1113,9 @@ def main(argv: list[str] | None = None) -> int:
                           "PATCHBAY_SETTINGS_FILE, or settings.toml beside the database)")
     p_import.add_argument("--dry-run", action="store_true",
                           help="print the differences and change nothing")
+    p_import.add_argument("--new-key", action="store_true",
+                          help="if the key file is missing, make a new one. What the missing "
+                          "one encrypted then stays unreadable")
     p_import.set_defaults(func=cmd_settings_import)
     p_export = which.add_parser("export", help="write the settings as a settings file")
     p_export.add_argument("path", nargs="?", help="the file to write (default: print it)")

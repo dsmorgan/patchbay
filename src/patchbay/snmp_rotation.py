@@ -141,6 +141,7 @@ def ask(conn: sqlite3.Connection, env: Mapping[str, str], who: str, name: str,
                 raise Refused("That is the secret that patchbay has saved for it already.")
         except KeyProblem:
             pass        # the saved one can't be read: the new one replaces it
+        store.check_new_key(conn, env, again=name in stored.snmp_secrets)
         vault.create()
         nonce = secrets.token_hex(16)
         store._record(conn, who, [(store.SNMP_SECRET, None,
