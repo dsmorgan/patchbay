@@ -6,6 +6,12 @@ The database records the highest release that has migrated it, in
 compares that release with its own and refuses a move outside the table in
 the ADR. A refusal writes nothing.
 
+`FLOOR` is the oldest release whose database this one upgrades (#441). An
+older database is refused, and so is one that holds data and no record: the
+releases before 0.35.0 wrote none. A record that can't be parsed says nothing
+about its database, so it locks nobody out: it counts as this release's, and
+`db.init` warns and writes it again (`upgrade_notes.on_migrated`).
+
 This module is the API for the other upgrade steps (a backup before a
 migration, the notes for each release crossed, the model diff after an
 upgrade). Call `assess(path)` before the first write; it never writes:
@@ -15,6 +21,7 @@ upgrade). Call `assess(path)` before the first write; it never writes:
     start.running       # this release
     start.is_upgrade    # True when this start migrates it forward
     start.refusal       # None, or the one-line reason to refuse
+    start.too_old       # True when that reason is the floor
 
 `db.init` records the running release once the migrations ran, and only when
 it is later than the record: going back one minor keeps the newer record, so
@@ -36,16 +43,35 @@ STATE_KEY = "db_release"
 # accepts as its only starting point (ADR-0006: "to the next major, from the
 # last minor only"). The release that starts major N+1 adds an entry for N.
 # A major missing here has no supported way to the next one. Major 0 needs no
-# entry: before 1.0, any earlier release can upgrade.
+# entry: any release from FLOOR on can upgrade.
 LAST_MINOR: dict[int, int] = {}
+
+# The oldest release whose database this one upgrades (#441), and how messages
+# name the releases to install first: also an image tag, without the `.x`.
+FLOOR: tuple[int, int, int] = (0, 49, 0)
+FLOOR_TAG = f"{FLOOR[0]}.{FLOOR[1]}"
+FLOOR_MINOR = f"{FLOOR_TAG}.x"
+
+# What app_state can hold before `record` runs for the first time: what
+# db.init writes on the way, and what premigrate marks a new stack install
+# with before it (the setup code's row, and the wizard's). A database with
+# nothing else in it is a first start that a peer is still making, or that was
+# cut off: new, not old. tests/test_release.py compares this with db.init.
+BEFORE_RECORD = frozenset({
+    "redaction_key", "config_redaction_version", "interfaces_reporters_backfilled",
+    "setup_code_hash", "setup_wizard"})
 
 Version = tuple[int, int, int]
 
-# new: no database yet, or an empty one. unrecorded: a database from a
-# release before the record existed. same: the record equals this release.
-# upgrade: a later release than the record. back: an earlier release, inside
-# the supported moves. refused: outside them.
-Kind = Literal["new", "unrecorded", "same", "upgrade", "back", "refused"]
+# new: no database yet, or an empty one. same: the record equals this release,
+# or can't be parsed. upgrade: a later release than the record. back: an
+# earlier release, inside the supported moves. refused: outside them, or older
+# than FLOOR, or unreadable.
+Kind = Literal["new", "same", "upgrade", "back", "refused"]
+
+
+class TooOld(sqlite3.DatabaseError):
+    """The database is from before FLOOR: `db.init` changed nothing."""
 
 
 @dataclass(frozen=True)
@@ -54,12 +80,12 @@ class Start:
     running: str
     recorded: str | None = None     # the release that last migrated the database
     refusal: str | None = None      # the message to log, for a refused start
+    too_old: bool = False           # refused because it is from before FLOOR
 
     @property
     def is_upgrade(self) -> bool:
-        """This start migrates the database forward: from a later-recorded
-        or an unrecorded (older) release to this one."""
-        return self.kind in ("upgrade", "unrecorded")
+        """This start migrates the database forward, from an earlier release."""
+        return self.kind == "upgrade"
 
     @property
     def supported(self) -> bool:
@@ -83,6 +109,8 @@ def move(recorded: Version, running: Version) -> tuple[Kind, str | None]:
     refusal, what to tell the operator. Pure: tests drive it directly."""
     r_major, r_minor = recorded[:2]
     o_major, o_minor = running[:2]
+    if recorded < FLOOR and recorded <= running:
+        return "refused", _start_first(_text(recorded), _text(running))
     if r_major == o_major == 0:     # before 1.0: forward only, by full version
         if running == recorded:
             return "same", None
@@ -120,6 +148,22 @@ def move(recorded: Version, running: Version) -> tuple[Kind, str | None]:
                        f"{recorded[0] + 1}.x first, then move on one major at a time.")
 
 
+def why_too_old(recorded: str | None, running: str | None = None) -> str:
+    """Why FLOOR refuses a database that records `recorded`, as what follows
+    its name. The caller adds what to do."""
+    v = parse(recorded or "")       # never the stored text itself
+    was = (f"was last migrated by patchbay {_text(v)}" if v else
+           "has no record of the release that last migrated it, as before 0.35.0")
+    return (f"{was}, and patchbay {running or __version__} upgrades only a database "
+            f"that {_text(FLOOR)} or later has run on")
+
+
+def _start_first(recorded: str | None, running: str) -> str:
+    return (f"the database {why_too_old(recorded, running)}. Nothing was changed. "
+            f"Install patchbay {FLOOR_MINOR} first, start it, and let it poll once. "
+            f"Then install {running} again.")
+
+
 def _newer(recorded: Version) -> str:
     return (f"the database was last migrated by patchbay {_text(recorded)}, "
             f"and this release ({__version__}) can't go back to it. Install "
@@ -128,13 +172,65 @@ def _newer(recorded: Version) -> str:
 
 
 def recorded_release(conn: sqlite3.Connection) -> str | None:
-    """The release recorded in this database, or None if there is no record."""
+    """The release recorded in this database, or None if there is no record.
+    A database that can't be read raises: no record means an old database. A
+    damaged record is still a record, whatever bytes it holds."""
     try:
-        row = conn.execute("SELECT value FROM app_state WHERE key = ?",
+        row = conn.execute("SELECT CAST(value AS BLOB) FROM app_state WHERE key = ?",
                            (STATE_KEY,)).fetchone()
-    except sqlite3.OperationalError:    # no app_state table: not a patchbay db
-        return None
-    return row[0] if row else None
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):   # no app_state: not a patchbay db, or a new one
+            return None
+        raise
+    return (row[0] or b"").decode("utf-8", "replace") if row else None
+
+
+def _holds_data(conn: sqlite3.Connection) -> bool:
+    """Whether the database holds anything that a first start doesn't write
+    before it records the release (BEFORE_RECORD)."""
+    for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' "
+                                 "AND name NOT LIKE 'sqlite!_%' ESCAPE '!'").fetchall():
+        if table == "app_state":
+            if {k for (k,) in conn.execute("SELECT key FROM app_state")} - BEFORE_RECORD:
+                return True
+        else:
+            name = table.replace('"', '""')
+            if conn.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone():
+                return True
+    return False
+
+
+def judge(conn: sqlite3.Connection, running: str | None = None) -> Start:
+    """`assess` for a database that is open. Only reads."""
+    running = running or __version__
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone():
+        return Start("new", running)
+    text = recorded_release(conn)
+    if text is None:
+        if not _holds_data(conn):
+            return Start("new", running)
+        # a peer's first start may have recorded itself, then stored
+        # something, between the two reads: the record comes first
+        text = recorded_release(conn)
+        if text is None:
+            return Start("refused", running, None, _start_first(None, running), too_old=True)
+    rec, own = parse(text), parse(running)
+    if rec is None or own is None:  # a damaged record can't be judged; don't lock out
+        return Start("same", running, text)
+    kind, why = move(rec, own)
+    return Start(kind, running, text, why, too_old=rec < FLOOR and rec <= own)
+
+
+def refuse_too_old(conn: sqlite3.Connection) -> str | None:
+    """Raise TooOld when this release doesn't upgrade the open database; else
+    return the release it records. `db.init` calls it before it writes, so that
+    no way in skips the floor: a start and the commands judge the database
+    first (premigrate.prepare), but its file can be replaced under a running
+    service."""
+    start = judge(conn)
+    if start.too_old:
+        raise TooOld(start.refusal)
+    return start.recorded
 
 
 def record(conn: sqlite3.Connection, running: str | None = None) -> None:
@@ -156,7 +252,6 @@ def assess(path: str, running: str | None = None) -> Start:
     """Judge starting `running` (default: this release) on the database at
     `path`, without writing anything and without creating the file."""
     running = running or __version__
-    own = parse(running)
     try:
         conn = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=10)
     except sqlite3.Error:       # no file yet (a read-only open creates none)
@@ -164,19 +259,10 @@ def assess(path: str, running: str | None = None) -> Start:
     try:
         # a crafted file's triggers and views mustn't call functions with side effects
         conn.execute("PRAGMA trusted_schema = OFF")
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone():
-            return Start("new", running)
-        text = recorded_release(conn)
+        return judge(conn, running)
     except sqlite3.Error as e:  # locked past the timeout, or not a database:
         # never guess "new" and migrate on a database that can't be judged
         return Start("refused", running, refusal=f"can't read the database "
                      f"to check which release migrated it ({e}); nothing was changed.")
     finally:
         conn.close()
-    if text is None:
-        return Start("unrecorded", running)
-    rec = parse(text)
-    if rec is None or own is None:  # an unreadable record can't be judged; don't lock out
-        return Start("unrecorded", running, text)
-    kind, why = move(rec, own)
-    return Start(kind, running, text, why)

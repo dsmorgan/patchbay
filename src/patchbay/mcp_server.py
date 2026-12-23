@@ -29,7 +29,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel as _PydanticModel
 from pydantic import Field, field_validator
 
-from . import __version__, alert_view, alerting, attention, config_view, db, device_view
+from . import __version__, alert_view, alerting, attention, config_view, db, device_view, release
 from . import find as find_mod
 from . import routed as routed_mod
 from .config import load_settings
@@ -102,6 +102,11 @@ def _read_only(settings):
                            timeout=DB_TIMEOUT)
     conn.row_factory = sqlite3.Row
     try:
+        # `patchbay mcp` prepares no database: it can meet one that no start
+        # of this release would accept, and old columns make wrong answers
+        start = release.judge(conn)
+        if start.too_old:
+            raise ToolError(start.refusal)
         yield conn
     except sqlite3.OperationalError as e:
         # a poll's commit held the lock past the timeout: the pages answer

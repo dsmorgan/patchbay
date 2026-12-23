@@ -1593,13 +1593,9 @@ docker compose run --rm --no-deps -T --entrypoint sh patchbay \
 After the start, **Settings** lists any credential or webhook URL that patchbay can't
 read. See [The key file](configuration.md#the-key-file).
 
-If the backup is from a release before 0.30.0, patchbay imports the settings
-again when it starts: from a settings file if there is one, the env file, and what
-you had saved on **Ops** when you made the backup. If you've deleted the old lines
-from the env file, first save your current settings with
-`patchbay settings export /data/settings.toml`, before you stop the services. That file has
-no credentials: set their variables in the env file for the first start, or enter them
-on **Settings** afterward.
+The command refuses a backup that a release before 0.49.0 made, because no
+start of this release could use it, and leaves the database as it was. To
+restore one, see [A database from before 0.49.0](#a-database-from-before-0490).
 
 Open `/ops`. The next poll refreshes the device model, so the restored
 database is only as old as its backup for the state that polling can't
@@ -1611,7 +1607,7 @@ A new install from the stack file starts in setup mode, and its setup page
 offers **Restore from a backup**: enter the setup code from the log, choose
 the backup, and choose the key file. patchbay doesn't need the services
 stopped for this. A backup that `patchbay backup` or a scheduled backup wrote
-works, from this release or an earlier one, up to 4 GiB.
+works, from this release or an earlier one back to 0.49.0, up to 4 GiB.
 
 Before it replaces anything, patchbay checks both files:
 
@@ -1671,8 +1667,9 @@ Do the same for a backup larger than 4 GiB.
    release between your version and the new one. Some releases change the
    container user or migrate stored data on first start. From the release
    that adds them, **Ops** also lists the notes of each release an upgrade
-   crossed, in a **To review** panel, until you dismiss them. A database
-   from before the release record counts as coming from 0.34.0.
+   crossed, in a **To review** panel, until you dismiss them. If your version
+   is older than 0.49.0, upgrade to 0.49.x first: see
+   [A database from before 0.49.0](#a-database-from-before-0490).
 1. Pull the new images and recreate the containers, where `compose.yaml` is:
 
    ```sh
@@ -1707,8 +1704,7 @@ Do the same for a backup larger than 4 GiB.
 When a start would migrate the database forward, patchbay first writes a
 backup with the method of `patchbay backup` (SQLite's backup API, mode 600),
 before it changes anything. That is the first start of a release on a database
-that an earlier release migrated, or a database from before the release
-record, by the web service, the poller, or a command that migrates the
+that an earlier release migrated, by the web service, the poller, or a command that migrates the
 database (`poll`, `show`, `snapshot`, `pin-ips`, `settings import`). A new
 database, a restart of the same release, a step back that the table below
 allows, and `settings import --dry-run` take no backup.
@@ -1720,8 +1716,10 @@ for the releases it spans and the UTC time:
 pre-upgrade-0.34.0-to-0.35.0-20261212T214146Z.db
 ```
 
-`<from>` is `unrecorded` for a database from before the record. If the clock
-is behind the newest backup's time, the name takes the second after it, so the
+A name with `unrecorded` for `<from>` is from an earlier release's upgrade, of
+a database from before 0.35.0.
+
+If the clock is behind the newest backup's time, the name takes the second after it, so the
 names sort in the order the backups were taken. patchbay keeps the last three
 of these after a migration succeeds, and removes older ones. It never removes
 a file that `patchbay backup` or the daily schedule wrote: only names that
@@ -1786,11 +1784,13 @@ The backup contains secrets, like any other: treat `data/backups/` like `data/.e
 ### Supported moves
 
 The database records the release that last migrated it, and patchbay checks
-that record before it changes anything, in the web service and in the poller.
+that record before it changes anything: in the web service, in the poller, in
+every command that can migrate the database, and in a backup that you restore.
 
 | Move | Supported |
 |---|---|
-| Any earlier release to this one, before 1.0 | yes, and you can skip releases |
+| 0.49.0 or later to this one, before 1.0 | yes, and you can skip releases |
+| A release before 0.49.0 to this one | no: [run 0.49.x first](#a-database-from-before-0490) |
 | An earlier release to a later one: a patch, or any later minor, from 1.0 | yes |
 | Back to an earlier patch release of the same minor, from 1.0 | yes |
 | Back to the previous minor, from 1.0 | yes: after 1.3 to 1.6, that's 1.5 |
@@ -1798,8 +1798,11 @@ that record before it changes anything, in the web service and in the poller.
 | Back two or more minors, or across a major | no: restore your backup |
 | To the next major | yes, from the last minor of the current major only |
 
-A database from before 0.35.0 has no record. The first start of 0.35.0 or
-later records it.
+A database from before 0.35.0 has no record, so patchbay refuses it as one
+from before 0.49.0. A new, empty database has none either, and starts. If the
+record is there but damaged, patchbay treats the database as one of the running
+release, writes the record again, and says so in the log and in the **To
+review** panel on **Ops**.
 
 ### When patchbay refuses
 
@@ -1813,6 +1816,43 @@ and exit with status 1, for example:
 Install the release the message names (set the image tag back to it), or
 [restore](#restore) the database with `patchbay restore --pre-upgrade`, and the env file that you kept. If Compose restarts the service, the line repeats; `docker compose logs
 patchbay poller` shows the line.
+
+### A database from before 0.49.0
+
+This release upgrades only a database that 0.49.0 or later has run on (#441).
+It refuses an older one before it changes anything, and the log line says what
+to do. Nothing is lost: run 0.49.x once, then come back.
+
+1. In the `.env` file beside `compose.yaml`, set `PATCHBAY_VERSION=0.49`. If the
+   file already has the key, note its value. Leave `PATCHBAY_ENGINES` as it is.
+   Then start that release:
+
+   ```sh
+   docker compose up -d
+   ```
+
+1. Open `/ops`, and wait until it shows a finished poll.
+
+1. Put the `.env` file back as it was, and run `docker compose up -d` again.
+
+With a compose file of your own, set the image tag of both patchbay services to
+`0.49` instead. With the Podman units, set `Image=` in the `patchbay`,
+`patchbay-poller`, and `patchbay-init` units, as in step 3 of
+[Go back](podman.md#go-back).
+
+A backup from before 0.49.0, including a pre-upgrade backup, goes the same way:
+`patchbay restore` refuses it and prints the steps. In short, set the version to
+`0.49`, stop the two services, run the same `patchbay restore` command, start
+them, wait for a poll, and put the version back.
+
+The setup page refuses such a backup too. If the install that made it still
+runs, upgrade that install to 0.49.x, let it poll once, and use a new backup of
+it. If not, make a new install with `PATCHBAY_VERSION=0.49` and an empty data
+directory, restore the backup on its setup page, let it poll once, and then
+upgrade it.
+
+`patchbay backup` and `patchbay settings export` still read an older database,
+because they change nothing in it. The MCP tools answer with the refusal.
 
 ### Image tags
 

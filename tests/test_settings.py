@@ -408,19 +408,19 @@ FIELDS = ("aliases unmanaged links routed_order wan_names wan_ports wan_pairing 
           "vlan_filters capacities panels snapshot_keep snapshot_at config_keep alert_snapshot "
           "alert_snapshot_cooldown alert_snapshot_keep librenms_discards poll_interval "
           "tls_verify").split()
-# the sources that v0.29.0 had. A source added later has no fields there
+# every source that v0.49.0 has. A source added later has no fields there
 FIELDS += [field for name in ("librenms", "oxidized", "phpipam", "unifi", "opnsense", "pfsense",
                               "vsphere") for field in sources.SOURCES[name].vars]
 
 
 @pytest.fixture(scope="module")
-def v029(tmp_path_factory):
-    """The source of v0.29.0, the last release with the old rules. CI fetches
-    the tag for this (test.yml)."""
-    r = subprocess.run(["git", "archive", "v0.29.0", "src"], cwd=ROOT, capture_output=True)
+def v049(tmp_path_factory):
+    """The source of v0.49.0, the oldest release that can upgrade
+    (release.FLOOR, #441). CI fetches the tag for this (test.yml)."""
+    r = subprocess.run(["git", "archive", "v0.49.0", "src"], cwd=ROOT, capture_output=True)
     if r.returncode:
-        pytest.skip("no v0.29.0 tag in this checkout: git fetch origin tag v0.29.0")
-    out = tmp_path_factory.mktemp("v029")
+        pytest.skip("no v0.49.0 tag in this checkout: git fetch origin tag v0.49.0")
+    out = tmp_path_factory.mktemp("v049")
     with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
         t.extractall(out, filter="data")
     return out / "src"
@@ -440,15 +440,16 @@ def in_effect(src, setup=""):
 
 @pytest.mark.parametrize("gate", [{}, {"PATCHBAY_AUTH": "password"},
                                   {"PATCHBAY_OPEN_SOURCE_EDITING": "on"}])
-def test_the_upgrade_from_v029_changes_nothing(path, v029, clean_env, tmp_path, gate):
+def test_the_upgrade_from_v049_changes_nothing(path, v049, clean_env, tmp_path, gate):
     env_file = tmp_path / ".env"
     env_file.write_text("".join(f"{k}='{v}'\n" for k, v in {
         **UPGRADE_ENV, **UPGRADE_SOURCES, **gate}.items()))
     clean_env.setenv("PATCHBAY_ENV", str(env_file))
     save = "".join(f"db.set_state(c, 'cfg:PATCHBAY_{k}', {v!r})\n" for k, v in UPGRADE_OPS.items())
-    before = in_effect(v029, "assert __version__ == '0.29.0'\nimport sqlite3\n"
-                             "c = sqlite3.connect(config.load_settings().db_path)\n"
-                             f"db.init(c)\n{save}c.commit()")
+    before = in_effect(v049, "assert __version__ == '0.49.0'\nimport sqlite3\n"
+                             "from patchbay import cli\n"
+                             "c = sqlite3.connect(config.environment()['PATCHBAY_DB'])\n"
+                             f"db.init(c)\n{save}c.commit()\ncli._start_settings()")
     assert "core1.example.net" in before and "bmc2" in before and "hidden" not in before
     assert "p@ss:w0rd" in before and "old-name" in before and "False" in before
 
@@ -759,7 +760,7 @@ def test_no_import_over_a_database_that_cant_be_read(path, client, capsys):
 
 
 def test_huge_values_keep_everything_and_break_nothing(path, client, clean_env):
-    """v0.29.0 took 9999999999 for "keep them all"; the default would prune."""
+    """v0.49.0 took 9999999999 for "keep them all"; the default would prune."""
     clean_env.setenv("PATCHBAY_CONFIG_KEEP", "9999999999")
     clean_env.setenv("PATCHBAY_ALERT_SNAPSHOT_KEEP", "9" * 30)
     clean_env.setenv("PATCHBAY_CAPACITY", "sw1:1=10000000000M,sw1:2=2.5000000000G")

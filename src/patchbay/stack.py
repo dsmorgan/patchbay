@@ -135,6 +135,34 @@ def stop_command(env: Mapping[str, str]) -> str:
     return "docker compose stop patchbay patchbay-poller"
 
 
+def run_earlier(env: Mapping[str, str], tag: str, first: str = "") -> str:
+    """How to run an earlier image tag for one poll and come back, for the
+    refusal of a database from before the floor (#441). `first`: a patchbay
+    command to run on the earlier image before its services start. The steps
+    depend on how this container was started, and the log line has to be enough
+    by itself: a refused container restarts in a loop, so nothing can be run in
+    it. The engines keep their version, as when you go back a release."""
+    if under_podman(env):
+        image = f"ghcr.io/dsmorgan/patchbay:{tag}"
+        run = (f"`systemctl --user stop patchbay`, `podman run --rm -v patchbay-data:/data {image} "
+               f"{first}`, " if first else "")
+        return (f"To do that, set Image={image} in the patchbay, patchbay-poller, and "
+                f"patchbay-init units, then run {run}`systemctl --user daemon-reload`, and "
+                "`systemctl --user restart patchbay` (for a rootful install, with sudo and without "
+                "--user). When Ops shows a finished poll, put the units back as they were, and "
+                "reload and restart again.")
+    if revision(env) is not None:
+        run = (f"`{stop_command(env)}`, `docker compose run --rm patchbay {first}`, and "
+               if first else "")
+        return (f"To do that, set PATCHBAY_VERSION={tag} in the .env file beside compose.yaml, "
+                f"then run {run}`docker compose up -d`. When Ops shows a finished poll, put the "
+                ".env file back as it was and run `docker compose up -d` again.")
+    run = (f"To do that, stop patchbay, run `{first}` with {tag}.x, and start {tag}.x. "
+           if first else "")
+    return (f"{run}In a container, that is the image tag {tag} for both the web service and the "
+            "poller.")
+
+
 def init(directory: str, adopt: str | None) -> str:
     """Write the monitoring database's password into DIRECTORY once, and say
     what happened (never the password). A password already there stays: the

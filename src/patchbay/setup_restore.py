@@ -340,6 +340,13 @@ def _check_backup(path: str) -> release.Start:
         raise Refused(problem.replace(path, "The backup").split(" If it is on a read-only")[0]
                       .rstrip(".") + ".")
     start = release.assess(path)
+    if start.too_old:
+        raise Refused(
+            f"The backup {release.why_too_old(start.recorded)}. Nothing was changed. If the install "
+            f"that made it still runs, upgrade that install to {release.FLOOR_MINOR}, let it poll "
+            f"once, and choose a new backup of it here. If not, make a new install of patchbay "
+            f"{release.FLOOR_MINOR} with an empty data directory, restore this backup on its setup "
+            f"page, let it poll once, and then upgrade it to {release.__version__}.")
     if start.refusal:
         raise Refused(f"patchbay can't open this backup: {start.refusal}")
     return start

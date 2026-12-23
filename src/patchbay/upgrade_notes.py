@@ -14,8 +14,9 @@
 
 On an upgrade, `on_migrated` adds a review item for every note of a release in
 (from, to]. Which release you came from comes from the database's own record
-(`release.py`), read before the migration overwrites it. A database from before
-that record counts as coming from `UNRECORDED_FROM`. A new install adds nothing.
+(`release.py`), read before the migration overwrites it. A new install adds
+nothing. A record that can't be read adds no note either, only an item that says
+so (#441).
 
 Keep the notes and the changelog's **Upgrade notes** saying the same thing
 (AGENTS.md, "Releasing").
@@ -23,6 +24,7 @@ Keep the notes and the changelog's **Upgrade notes** saying the same thing
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 import tomllib
@@ -34,13 +36,9 @@ from . import release, review
 
 NOTES_FILE = Path(__file__).with_name("upgrade_notes.toml")
 
-# A database that predates the release record (#324) was last migrated by
-# 0.34.0 or earlier. Count it as 0.34.0: a note for 0.34.0 or earlier isn't
-# shown to it, one for a later release is. The cost of a wrong guess is one
-# note shown to an install that already did what it says; you dismiss it.
-UNRECORDED_FROM = "0.34.0"
+log = logging.getLogger(__name__)
 
-STATE_KEY = "last_upgrade"      # {"from", "to", "at", "assumed"}: for the upgrade report (#327)
+STATE_KEY = "last_upgrade"      # {"from", "to", "at"}: for the upgrade report (#327)
 
 NOTE_KINDS = ("decide", "outside", "confirm")
 
@@ -134,19 +132,33 @@ def crossed(notes, came_from: str, to: str) -> list[dict]:
     return sorted(picked, key=lambda n: release.parse(n["release"]))
 
 
-def on_migrated(conn: sqlite3.Connection, existed: bool, before: str | None,
-                notes=None) -> None:
+def _damaged_record(conn: sqlite3.Connection, before: str, to: str) -> None:
+    """The release record can't be read, and `release.record` is about to
+    write it again: say so in the log and on Ops, since nothing shows it later."""
+    log.warning("the database's record of the release that last migrated it can't be read "
+                "(%.40r). Treating the database as one of %s, and writing the record again.",
+                before, to)
+    review.add(conn, f"damaged-release-record:{time.strftime('%Y%m%d', time.gmtime())}",
+               "confirm", "The database's release record was damaged",
+               "The database records which release last migrated it, and that record couldn't be "
+               f"read. patchbay treated the database as one of {to} and wrote the record again. If "
+               "you had just upgraded, this upgrade made no backup and its upgrade notes aren't "
+               "listed here: read them in the changelog. Damage in one place can mean damage in "
+               "others, so if something looks wrong, restore a backup.", release=to)
+
+
+def on_migrated(conn: sqlite3.Connection, came_from: str | None, notes=None) -> None:
     """Called by `db.init` after the migrations and before the release record
-    moves. `existed`: the database held a model before this start. `before`:
-    the record it held. Adds the review items for an upgrade and remembers
-    what the upgrade crossed. Doesn't commit; the caller does."""
-    if not existed:
+    moves. `came_from`: the record the database held, None for a new one. Adds
+    the review items for an upgrade and remembers what the upgrade crossed.
+    Doesn't commit; the caller does."""
+    if came_from is None:
         return                              # a new install: nothing to review
     to = release.__version__
-    assumed = before is None or release.parse(before) is None
-    came_from = UNRECORDED_FROM if assumed else before
     lo, hi = release.parse(came_from), release.parse(to)
-    if lo is None or hi is None or not lo < hi:
+    if lo is None:
+        return _damaged_record(conn, came_from, to)
+    if hi is None or not lo < hi:
         return                              # same release, or a step back
     for n in crossed(load() if notes is None else notes, came_from, to):
         review.add(conn, f"upgrade-note:{n['id']}", n["kind"], n["title"], n["body"],
@@ -155,4 +167,4 @@ def on_migrated(conn: sqlite3.Connection, existed: bool, before: str | None,
     conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) "
                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                  (STATE_KEY, json.dumps({"from": came_from, "to": to,
-                                         "at": time.time(), "assumed": assumed})))
+                                         "at": time.time()})))

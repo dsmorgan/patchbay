@@ -30,10 +30,11 @@ jobs:
       - name: Install
         run: uv sync --locked --extra web --extra dev
 
-      # test_settings.py runs this release's code against a database this
-      # checkout upgraded (ADR-0005). A fork may not have the tag: it skips
-      - name: Fetch v0.29.0
-        run: git fetch --depth 1 origin tag v0.29.0 || true
+      # test_settings.py compares the settings in effect before and after an
+      # upgrade from the oldest release that can upgrade (release.FLOOR, #441).
+      # A fork may not have the tag: it skips
+      - name: Fetch v0.49.0
+        run: git fetch --depth 1 origin tag v0.49.0 || true
 
       - name: Test
         # -n auto: one worker per CPU (pytest-xdist). A hung test ends its
@@ -41,9 +42,10 @@ jobs:
         # --durations shows what slows the run next time
         run: uv run --no-sync pytest -q -n auto --max-worker-restart=0 --durations=15
 
-  # Upgrade a database that the last 0.x release wrote (ADR-0006 rule 6, #324).
-  # The previous release's own code builds the database; this checkout then
-  # starts on it. From 1.1 this job grows into the full rule 6: the previous
+  # Upgrade a database that the oldest supported release wrote (ADR-0006 rule 6,
+  # #324), which crosses every migration since, and refuse one from the release
+  # before it (#441). Each release's own code builds its database; this checkout
+  # then starts on it. PREVIOUS is release.FLOOR, and moves only with it. From 1.1 this job grows into the full rule 6: the previous
   # minor's code (PREVIOUS below becomes the previous minor's tag) also gets
   # this release's database back, and then upgrades it again; and a matrix runs
   # it for the first and the last release of each earlier minor of the major.
@@ -52,7 +54,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      PREVIOUS: v0.34.0
+      PREVIOUS: v0.49.0
+      TOO_OLD: v0.48.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -61,6 +64,11 @@ jobs:
           ref: ${{ env.PREVIOUS }}
           path: previous
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TOO_OLD }}
+          path: too-old
+
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
@@ -68,13 +76,14 @@ jobs:
       - name: Install
         run: uv sync --locked --extra web
 
-      - name: Write a database with the previous release
+      - name: Write a database with each earlier release
         run: |
           PYTHONPATH=previous/src uv run --no-sync python -m patchbay demo --db "$RUNNER_TEMP/previous.db"
+          PYTHONPATH=too-old/src uv run --no-sync python -m patchbay demo --db "$RUNNER_TEMP/too-old.db"
 
-      - name: Upgrade it with this checkout
+      - name: Upgrade the one with this checkout, and refuse the other
         run: |
-          PYTHONPATH=src uv run --no-sync python scripts/check_upgrade.py "$RUNNER_TEMP/previous.db"
+          PYTHONPATH=src uv run --no-sync python scripts/check_upgrade.py "$RUNNER_TEMP/previous.db" "$RUNNER_TEMP/too-old.db"
 
   # The stack files (#337): compose.yaml and compose.app.yaml must match
   # stack/compose.template.yaml, and Compose must read both with no .env.

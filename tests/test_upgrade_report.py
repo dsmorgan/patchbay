@@ -27,7 +27,7 @@ def seed(path, *, links=(), vlans=(), alerts=(), lines=(), configured=("a", "b")
         db.save_last_poll(conn, list(lines))
 
 
-def upgraded(tmp_path, monkeypatch, backup=True, assumed=False):
+def upgraded(tmp_path, monkeypatch, backup=True):
     path = str(tmp_path / "p.db")
     seed(path, links=[("s1", "1", "s2", "1", "lldp"), ("s1", "2", "s3", "1", "lldp")],
          vlans=[("s1", "1", 10, 0), ("s1", "2", 20, 1)], alerts=[("k1", "warn")],
@@ -35,7 +35,7 @@ def upgraded(tmp_path, monkeypatch, backup=True, assumed=False):
     if backup:
         bdir = premigrate.backup_dir(path)
         os.makedirs(bdir)
-        name = premigrate.backup_name(None if assumed else "0.34.0", "0.35.0")
+        name = premigrate.backup_name("0.50.0", "0.51.0")
         db.backup(path, os.path.join(bdir, name))
     # the model after the upgrade
     with db.connect(path) as conn:
@@ -50,7 +50,7 @@ def upgraded(tmp_path, monkeypatch, backup=True, assumed=False):
                      "VALUES ('k2','r','c','warn','active',1)")
         db.save_last_poll(conn, ["[ok]   a: 3 devices", "[fail] b: <b>boom</b>"])
         db.set_state(conn, upgrade_notes.STATE_KEY, json.dumps(
-            {"from": "0.34.0", "to": "0.35.0", "at": 1000.5, "assumed": assumed}))
+            {"from": "0.50.0", "to": "0.51.0", "at": 1000.5}))
         conn.commit()
     return path
 
@@ -65,7 +65,7 @@ def test_the_report_lists_what_changed(tmp_path, monkeypatch):
     with db.connect(path) as conn:
         assert ur.report_once(conn, path) is True
     [it] = items(path)
-    assert it["kind"] == "report" and "0.35.0" in it["title"]
+    assert it["kind"] == "report" and "0.51.0" in it["title"]
     b = it["body"]
     assert "a: ok: 3 devices -> ok: 3 devices" in b
     assert "b: ok: 2 aps -> fail: <b>boom</b>" in b          # stored as text; Jinja escapes it
@@ -104,13 +104,6 @@ def test_a_missing_backup_is_said_briefly(tmp_path, monkeypatch):
         assert ur.report_once(conn, path)
     [it] = items(path)
     assert "gone" in it["body"] and "Links" not in it["body"]
-
-
-def test_an_unrecorded_database_finds_its_backup(tmp_path, monkeypatch):
-    path = upgraded(tmp_path, monkeypatch, assumed=True)
-    with db.connect(path) as conn:
-        ur.report_once(conn, path)
-    assert "Links:" in items(path)[0]["body"]
 
 
 def test_the_backup_is_not_written(tmp_path, monkeypatch):
@@ -170,7 +163,7 @@ def test_ops_shows_the_report_escaped(clean_env, tmp_path, monkeypatch):
         ur.report_once(conn, path)
     clean_env.setenv("PATCHBAY_DB", path)
     page = TestClient(web.app).get("/ops").text
-    assert "What the upgrade to 0.35.0 changed" in page
+    assert "What the upgrade to 0.51.0 changed" in page
     assert "<b>boom</b>" not in page and "&lt;b&gt;boom&lt;/b&gt;" in page
 
 

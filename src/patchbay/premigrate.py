@@ -4,13 +4,15 @@ if the migration fails or is cut off (#325, ADR-0006).
 Every start that migrates calls `prepare(path, what)` first. It returns None
 to go on, or the exit status to stop with:
 
-* A refused move (`release.assess`) writes nothing and stops.
+* A refused move (`release.assess`) writes nothing and stops. That includes a
+  database from before `release.FLOOR` (#441), also one with a marker from a
+  cut-off migration: this release leaves it for FLOOR's to restore.
 * A start that has nothing to migrate (a new database, the same release, a
   supported step back) returns at once and takes no backup.
-* An upgrade, or a database from before the release record, takes a lock,
-  writes a backup with `db.backup` (the method of `patchbay backup`), runs the
-  migration itself (`db.init`), and prunes. If the backup can't be written,
-  the migration doesn't run. If the migration fails, the backup goes back.
+* An upgrade takes a lock, writes a backup with `db.backup` (the method of
+  `patchbay backup`), runs the migration itself (`db.init`), and prunes. If
+  the backup can't be written, the migration doesn't run. If the migration
+  fails, the backup goes back.
   Either way the start stops with status 1.
 
 `restore` puts a backup back with SQLite's backup API, into the database file
@@ -73,9 +75,10 @@ calls `prepare`: it must run on a database that this release refuses to
 start on. A process the lock doesn't see is still safe: the copy goes
 through SQLite, and the command never removes a -wal or -shm (SQLite does,
 when the last connection closes); it reports that the database is still
-open instead. Run twice, `--pre-upgrade` changes nothing while the database
-is as the first run left it (`.restored`), rather than go back one more
-upgrade. The command keeps the live database's sign-in state, unless told to
+open instead. It refuses a backup from before `release.FLOOR`, which no
+start of this release could use, and says how to restore it (#441). Run
+twice, `--pre-upgrade` changes nothing while the database is as the first run
+left it (`.restored`), rather than go back one more upgrade. The command keeps the live database's sign-in state, unless told to
 take the backup's (#382): `restore` with `keep_signin`.
 
 The backups and the marker are a contract between releases, since an earlier
@@ -92,9 +95,9 @@ describes a database that is not its backup: no release may reuse that backup
 for an upgrade, though the run-twice guard reads its digest, under `sha256`
 or `signin_kept_sha256` (see `_note_restored`).
 
-`<from>` is the release that last migrated the database, or `unrecorded` for
-a database from before the record; `<to>` is the release that took the backup;
-the time is UTC. Use `newest(directory, recorded)` to find the one to
+`<from>` is the release that last migrated the database, or `unrecorded` in a
+backup that an earlier release took of a database from before the record;
+`<to>` is the release that took the backup; the time is UTC. Use `newest(directory, recorded)` to find the one to
 restore, and `restore(backup, database)` to put it back. Only files with this
 name are ever removed: after a success, the oldest beyond `KEEP`; after a
 failure, the oldest beyond `KEEP` of the same `<from>` and `<to>`. A backup
@@ -108,6 +111,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -627,11 +631,21 @@ def _info(what: str, message: str) -> None:
     print(f"[info]  {what}: {message}", file=sys.stderr, flush=True)
 
 
+def _refused(what: str, start: release.Start) -> int:
+    """Log a refused start. For a database from before the floor, with the
+    steps for how this process was started (#441)."""
+    if not start.too_old:
+        return _fail(what, start.refusal)
+    from .config import environment
+    from .stack import run_earlier
+    return _fail(what, f"{start.refusal} {run_earlier(environment(), release.FLOOR_TAG)}")
+
+
 def refusal(path: str, what: str) -> int | None:
     """Only the check of ADR-0006 rule 4, for a command that reads: refuse a
     move between releases it doesn't support. Writes nothing."""
     start = release.assess(path)
-    return _fail(what, start.refusal) if start.refusal else None
+    return _refused(what, start) if start.refusal else None
 
 
 def _first_run_of_a_stack() -> bool:
@@ -658,12 +672,19 @@ def prepare(path: str, what: str, *, create: bool = True,
     # with the database: half migrated, it may even look like the same release
     cut_off = os.path.exists(marker_path(path))
     start = release.assess(path)
-    # A refusal with no recorded release is "can't read it": a peer may be
-    # migrating right now. Look again under the lock, which waits for it.
+    # Before the marker: it names a backup from before the floor too, and
+    # putting that back would change a database that is refused anyway.
+    if start.too_old:
+        return _refused(what, start)
+    # Any other refusal with no recorded release is "can't read it": a peer may
+    # be migrating right now. Look again under the lock, which waits for it.
     unreadable = start.refusal is not None and start.recorded is None
     if start.refusal and not (unreadable or cut_off):
-        return _fail(what, start.refusal)
-    new = create and start.kind == "new" and os.path.isdir(directory)
+        return _refused(what, start)
+    # A database that exists and counts as new may be one that a peer is making
+    # right now, so a command that makes none waits for the lock too.
+    new = (start.kind == "new" and os.path.isdir(directory)
+           and (create or os.path.exists(path)))
     if not (start.is_upgrade or unreadable or new or cut_off):
         return None
     # A new database takes the lock too: a peer that starts mid-creation must
@@ -676,7 +697,7 @@ def prepare(path: str, what: str, *, create: bool = True,
                     return code
             start = release.assess(path)    # a peer may have migrated meanwhile
             if start.refusal:
-                return _fail(what, start.refusal)
+                return _refused(what, start)
             if start.kind == "new" and create:
                 if _first_run_of_a_stack():
                     # Marked before db.init, which records the release: until
@@ -809,6 +830,16 @@ def _recover(path: str, what: str, beat: _Beat) -> int | None:
             f"service. Nothing was changed. To go back to the database as it was "
             f"before that upgrade, restore {backup}, and lose those writes; to "
             f"keep the database as it is now, remove {marker}. Then start again."))
+    taken = release.assess(backup)      # the database itself couldn't be judged
+    if taken.too_old:
+        from .config import environment
+        from .stack import run_earlier
+        return _fail(what, (
+            f"{cut}, and the backup it took ({backup}) "
+            f"{release.why_too_old(taken.recorded)}. Nothing was changed. Install patchbay "
+            f"{release.FLOOR_MINOR}: its start puts that backup back and upgrades it. Let it "
+            f"poll once, then install {release.__version__} again. "
+            f"{run_earlier(environment(), release.FLOOR_TAG)}"))
     began = info.get("at")
     if (isinstance(began, (int, float)) and polled is not None
             and polled > began + USED_AFTER):
@@ -1044,7 +1075,7 @@ def _write_backup(path: str, what: str, start: release.Start,
                     f"database was not migrated: {e}")
         return None
     _info(what, f"backed up the database before migrating it from "
-                f"{start.recorded or 'an unrecorded release'} to {start.running}: "
+                f"{start.recorded} to {start.running}: "
                 f"{dest} ({size:,} bytes)")
     return dest
 
@@ -1203,7 +1234,16 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
                            f"the next restore replaces it. Copy it to another name "
                            f"first if you want to restore it. Nothing was changed.")
     from .config import environment
-    from .stack import stop_command
+    from .stack import run_earlier, stop_command
+    start = release.assess(backup)
+    if start.too_old:   # no start of this release could use it (#441)
+        flag = " --with-backup-signin" if with_backup_signin else ""
+        steps = run_earlier(environment(), release.FLOOR_TAG,
+                            f"patchbay restore{flag} {shlex.quote(backup)}")
+        return _fail(what, (
+            f"{backup} {release.why_too_old(start.recorded)}. Nothing was changed. Restore it "
+            f"with patchbay {release.FLOOR_MINOR}, start that, and let it poll once. Then install "
+            f"{release.__version__} again. {steps}"))
     stop = ("Stop the web service and the poller, then run it again: "
             f"`{stop_command(environment())}`.")
     try:
