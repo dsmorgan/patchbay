@@ -36,7 +36,7 @@
     --rail-heading-pad: 0.3rem 0.5rem 0.25rem; --rail-heading-h: auto;
     --rail-tab-pad: 0.36rem 0.6rem 0.36rem 0.5rem; --rail-tab-justify: flex-start;
     --rail-indent: 6px; --rail-top-justify: flex-end;
-    --rail-tot-align: stretch; --rail-tot-more: flex; --rail-tag: none;
+    --rail-tot-align: stretch; --rail-tot-more: flex; --rail-tot-worst: none;
     --rail-tot-gap: 0.25rem; --rail-tot-pad: 0.1rem 0.4rem 0.15rem 0.6rem;
     --rail-badge-pos: static; --rail-badge-fs: 0.64rem; --rail-badge-min: 1.15rem;
   }
@@ -47,8 +47,8 @@
     --rail-heading-pad: 0; --rail-heading-h: 6px;
     --rail-tab-pad: 0.42rem 0; --rail-tab-justify: center;
     --rail-indent: 0; --rail-top-justify: center;
-    --rail-tot-align: center; --rail-tot-more: none; --rail-tag: inline;
-    --rail-tot-gap: 0; --rail-tot-pad: 0.1rem 0;
+    --rail-tot-align: center; --rail-tot-more: none; --rail-tot-worst: flex;
+    --rail-tot-gap: 0.15rem; --rail-tot-pad: 0.1rem 0;
     --rail-badge-pos: absolute; --rail-badge-fs: 0.56rem; --rail-badge-min: 0.95rem;
   }
   @media (max-width: 640px) {
@@ -59,8 +59,8 @@
       --rail-heading-pad: 0; --rail-heading-h: 6px;
       --rail-tab-pad: 0.42rem 0; --rail-tab-justify: center;
       --rail-indent: 0; --rail-top-justify: center;
-      --rail-tot-align: center; --rail-tot-more: none; --rail-tag: inline;
-      --rail-tot-gap: 0; --rail-tot-pad: 0.1rem 0;
+      --rail-tot-align: center; --rail-tot-more: none; --rail-tot-worst: flex;
+      --rail-tot-gap: 0.15rem; --rail-tot-pad: 0.1rem 0;
       --rail-badge-pos: absolute; --rail-badge-fs: 0.56rem; --rail-badge-min: 0.95rem;
     }
     .rail .rail-toggle { display: none; }  /* nothing to toggle: too narrow for labels */
@@ -245,16 +245,17 @@
                 white-space: nowrap; max-width: var(--rail-label-max);
                 opacity: var(--rail-label-o); visibility: var(--rail-label-vis); }
   /* totals (#46, #567) under the Overview entry: a count in heading ink, its
-     states under it in the rail's own label size. Collapsed, what is marked .more goes, so the block adds two
-     short lines at most between the icons. */
+     states under it in the rail's own label size. Collapsed, .worst takes the place of what
+     is marked .more, so each total is two short lines. */
   .rail-totals { display: flex; flex-direction: column;
                  align-items: var(--rail-tot-align); margin-left: var(--rail-indent);
                  padding: var(--rail-tot-pad); border-radius: 6px; color: var(--muted);
                  font: 600 0.72rem/1.35 var(--font-ui); white-space: nowrap;
                  font-variant-numeric: tabular-nums; }
   .rail-totals.more, .rail-totals .tot.more { display: var(--rail-tot-more); }
-  /* the VM count stays when collapsed, in the same compressed style, tagged so it is not read as a device count */
-  .rail-tag { display: var(--rail-tag); font-size: 0.6rem; margin-left: 0.15rem; color: var(--muted); }
+  /* collapsed only: the worst state's count, in place of the breakdown (#651) */
+  .rail-totals .tot.worst { display: var(--rail-tot-worst); }
+  .rail-totals .rail-icon { align-self: center; width: 13px; height: 13px; }
   .rail-totals.vm { margin-top: -0.15rem; }
   .rail-totals:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
   .rail-tot-head { display: flex; align-items: baseline; gap: var(--rail-tot-gap); }
