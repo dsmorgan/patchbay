@@ -312,3 +312,86 @@ def test_an_esxi_host_suggests_the_vsphere_source(engine, signed_in, dns):
         db.save_raw(c, source="librenms", endpoint="resources/links", payload=[
             {"remote_hostname": "esx1", "remote_platform": "VMware ESXi 8.0", "protocol": "cdp"}])
     assert "vSphere data source" in signed_in.get("/settings/devices").text
+
+
+# --- a picked address, and an internet address --------------------------------------------
+
+def test_another_pick_replaces_the_one_before(engine, signed_in, dns):
+    form_credential(signed_in, V2C)
+    r = post(signed_in, host="two.example.net", snmp="switches")
+    engine.refuse = (400, "no")
+    r = resubmit(signed_in, r.text, pick="192.0.2.30")
+    assert field(r.text, "address") == field(r.text, "filled_address") == "192.0.2.30"
+    r = resubmit(signed_in, r.text, do="lookup")
+    engine.refuse = None
+    r = resubmit(signed_in, r.text, pick="192.0.2.31")
+    assert "Device added" in r.text and engine.posts()[-1]["overwrite_ip"] == "192.0.2.31"
+
+
+def test_a_picked_address_goes_with_its_host(engine, signed_in, dns):
+    form_credential(signed_in, V2C)
+    r = post(signed_in, host="two.example.net", snmp="switches")
+    engine.refuse = (400, "no")
+    r = resubmit(signed_in, r.text, pick="192.0.2.30")
+    engine.refuse = None
+    r = resubmit(signed_in, r.text, host="sw2")
+    assert field(r.text, "address") == "192.0.2.20" and field(r.text, "name") == "sw2"
+    assert len(engine.posts()) == 1
+
+
+@pytest.fixture()
+def internet(monkeypatch):
+    """203.0.113.0/24 stands in for the internet: no real address is written here."""
+    monkeypatch.setattr(name_lookup, "public", lambda a: str(a).startswith("203.0.113."))
+
+
+OUTSIDE = {"name": "edge.example.net", "address": "203.0.113.7", "snmp": "switches"}
+
+
+def test_an_internet_address_takes_a_yes_for_that_address(engine, signed_in, dns, internet):
+    form_credential(signed_in, V2C)
+    for extra in ({}, {"confirm_public": "203.0.113.8"}):
+        r = post(signed_in, **OUTSIDE, **extra)
+        assert r.status_code == 409 and engine.seen == [] and not stored().doc.get("devices")
+        assert 'name="confirm_public" value="203.0.113.7"' in r.text
+    r = post(signed_in, **OUTSIDE, confirm_public="203.0.113.7")
+    assert "Device added" in r.text and engine.posts()[0]["overwrite_ip"] == "203.0.113.7"
+
+
+LOGIN = {"login": "\x00new", "model": "ios", "login_name": "backup", "login_user": "ro",
+         "password": "loginCANARYpass"}
+
+
+def test_a_login_password_takes_the_same_yes(engine, signed_in, dns, internet, monkeypatch):
+    from patchbay import login_view
+    form_credential(signed_in, V2C)
+    post(signed_in, **OUTSIDE, confirm_public="203.0.113.7")
+    give = {"device": OUTSIDE["name"], **LOGIN, "login": login_view.NEW}
+    r = signed_in.post("/settings/devices/login", data=give, headers=SAME)
+    assert r.status_code == 400 and "on the internet" in r.text
+    assert not stored().doc.get("device_logins") and LOGIN["password"] not in r.text
+    assert 'name="confirm_public" value="203.0.113.7"' in r.text
+    form = {"name": "backup", "user": "ro", "password": LOGIN["password"],
+            "device": OUTSIDE["name"], f"model.{OUTSIDE['name']}": "ios"}
+    r = signed_in.post("/settings/logins", data=form, headers=SAME)
+    assert r.status_code == 400 and not stored().doc.get("logins")
+    assert 'name="confirm_public" value="203.0.113.7"' in r.text
+    r = signed_in.post("/settings/devices/login",
+                       data={**give, "confirm_public": "203.0.113.7"}, headers=SAME)
+    assert r.status_code == 303 and stored().doc["device_logins"]
+    # a password that goes there already needs no second yes
+    r = signed_in.post("/settings/devices/login", headers=SAME, data={
+        "device": OUTSIDE["name"], "login": "backup", "model": "iosxe"})
+    assert r.status_code == 303
+
+
+def test_a_stored_internet_address_is_shown_and_not_filled_in(conn, dns, internet):
+    device(conn, "core", "192.0.2.1")
+    heard(conn, "core", "Gi1", "203.0.113.9")
+    heard(conn, "core", "Gi2", "sw2")
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname) VALUES ('203.0.113.10', 'sw2')")
+    page = neighbors.page(conn, {})
+    neighbors.look_up(page)
+    assert sorted((i["address"], i["public"]) for i in page["shown"]) == [
+        ("", "203.0.113.10"), ("", "203.0.113.9")]
+    assert dns == []

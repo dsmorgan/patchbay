@@ -104,6 +104,8 @@
         <input type="hidden" name="device" value="{{ d.name }}">
         {{ login_pick(logins, logins.boxes[d.name], b.login if b else logins.rows[0].name if logins.rows else logins.new,
                       b.model if b else "", "oxidized-models-dev") }}
+        {% set out = public_address(d.address) %}
+        {% if out %}<label class="check"><input type="checkbox" name="confirm_public" value="{{ out }}"> Send the password to <span class="mono">{{ out }}</span>, an address on the internet</label>{% endif %}
         {% if b %}<p class="hint">Taking the login away keeps the device's backup history on Configs.</p>{% endif %}
         <p class="foot"><button type="submit" class="go">Save</button>
           <a class="lk" href="{{ settings_url('devices') }}#device-{{ d.name }}" data-cancel="device-{{ d.name }}-edit">Cancel</a></p>
