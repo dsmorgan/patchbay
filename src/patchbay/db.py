@@ -108,6 +108,26 @@ CREATE TABLE IF NOT EXISTS links (
     last_seen REAL,
     UNIQUE (a_device, a_interface, b_device, b_interface, source)
 );
+-- gear that works as a cable no switch can see (#642): its two ports, ends
+-- sorted like links. passthrough_hosts records what one placed: the MAC, the
+-- far end it is at, and the switch port that learns it.
+CREATE TABLE IF NOT EXISTS passthroughs (
+    id INTEGER PRIMARY KEY,
+    a_device TEXT NOT NULL,
+    a_interface TEXT NOT NULL,
+    b_device TEXT NOT NULL,
+    b_interface TEXT NOT NULL,
+    source TEXT NOT NULL,
+    last_seen REAL,
+    UNIQUE (a_device, a_interface, b_device, b_interface, source)
+);
+CREATE TABLE IF NOT EXISTS passthrough_hosts (
+    mac TEXT PRIMARY KEY,
+    device TEXT NOT NULL,
+    interface TEXT NOT NULL,
+    switch TEXT NOT NULL,
+    port TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS known_cables (
     a_device TEXT NOT NULL,    -- stated cables (lldp, unifi, declared) kept
     a_interface TEXT NOT NULL, -- past the evidence TTL for the link-down
@@ -1866,6 +1886,27 @@ def upsert_link(conn: sqlite3.Connection, *, a_device: str, a_interface: str,
         "DO UPDATE SET last_seen=excluded.last_seen",
         (*a, *b, source, now()),
     )
+
+
+def save_passthroughs(conn: sqlite3.Connection, *, source: str,
+                      rows: Iterable[tuple] | None) -> int:
+    """Replace `source`'s pass-throughs with (device, interface, device,
+    interface) rows, the two ends in either order (#642). None means the
+    source couldn't read them, which keeps the rows; an empty list removes
+    them. A row with an unknown port, or with both ends the same, is skipped."""
+    if rows is None:
+        return 0
+    pairs = set()
+    for ad, ai, bd, bi in rows:
+        a, b = sorted([(ad, ai), (bd, bi)])
+        if all((*a, *b)) and "?" not in (a[1], b[1]) and a != b:
+            pairs.add((*a, *b))
+    conn.execute("DELETE FROM passthroughs WHERE source = ?", (source,))
+    conn.executemany(
+        "INSERT INTO passthroughs (a_device, a_interface, b_device, b_interface, "
+        "source, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
+        [(*p, source, now()) for p in sorted(pairs)])
+    return len(pairs)
 
 
 def upsert_subnet(conn: sqlite3.Connection, *, cidr: str, source: str, **fields: Any) -> None:

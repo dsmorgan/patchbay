@@ -92,6 +92,7 @@ Use the `db` helpers — they upsert by natural key so repeated polls converge:
 | `db.upsert_endpoint(conn, mac=…, source=…, **fields)` | mac | MAC lowercased; `None` fields never overwrite; a `hostname` you pass replaces a name IPAM lent, and IPAM stops refreshing it |
 | `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip, hostname), …])` | (mac, ip, kind, source) | one call per listing; `hostname` is optional; see [Address sightings](#address-sightings) |
 | `db.save_addresses(conn, source=…, how=…, rows=[(mac, ip, nic), …], macs=[…])` | (mac, ip, how, source) | addresses that the pages list and nothing judges; see [Further addresses](#further-addresses) |
+| `db.save_passthroughs(conn, source=…, rows=[(device, interface, device, interface), …])` | replaces your source's rows | the two ports of gear that no switch can see; see [Pass-throughs](#pass-throughs) |
 | `db.upsert_subnet(conn, cidr=…, source=…, **fields)` | cidr | |
 | `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | raw API payload for debugging; kept for an hour, and the newest of each `(source, endpoint)` for up to 7 days |
 | `db.record_rates(conn, device, iface, in_bps=…, out_bps=…, in_errors=…, …)` | appends one sample | a port's rates for the load view and the port canaries; see [Reporting port rates](#reporting-port-rates) |
@@ -227,6 +228,49 @@ The built-in collectors report:
 | UniFi | a client's `ipv6_addresses`, where the controller reports them; an older controller that leaves the field out changes nothing |
 | OPNsense | the NDP table (`diagnostics/interface/get_ndp`), with the **Diagnostics: NDP Table** privilege, beside **Diagnostics: ARP Table** for the ARP table. Without it, the poll notes the 403 and the lists lack those IPv6 addresses; see [OPNsense API user privileges](configuration.md#opnsense-api-user-privileges) |
 | pfSense | nothing: the pfSense REST API has no NDP table, so pfSense gives only the IPv4 addresses of its DHCP static mappings, as sightings |
+
+## Pass-throughs
+
+Some gear works as an invisible cable: a powerline or MoCA pair, a wireless
+bridge, a media converter. The switch learns every host behind the far end on
+one port. Report the two ports that are the ends of each one, in either order:
+
+```python
+db.save_passthroughs(conn, source=NAME, rows=[
+    ("adapter-a", "eth", "adapter-b", "eth"),
+])
+```
+
+patchbay finds the switch port that is cabled to one end, and places the hosts
+that the switch learns there at the other end:
+
+```
+sw1 1/0/5 ── eth [adapter-a] ~~~ [adapter-b] eth ── hosts
+```
+
+Don't place those hosts yourself. Their MAC entries belong to the source that
+reads the switch, and an endpoint that you write looks as if it was seen now.
+
+- Pass every pair on each call. The call replaces your source's rows. `[]`
+  removes them, and `None` (you couldn't read them) keeps them. Rows expire 2
+  hours after your last call, as link rows do. A row with an unknown port
+  (`"?"` or empty), or with the same port at both ends, is skipped.
+- Write the adapters with `db.upsert_device`, so the map can draw them. If you
+  know which switch port an adapter is on, report that cable with
+  `db.upsert_link` (see [Link source tiers](#link-source-tiers)). Otherwise the
+  user adds it on **Settings**. To draw the path between the two adapters,
+  also report a link between two ports that aren't ends of the pass-through,
+  such as their radio ports.
+- A cable on **Settings** wins over one that a source reports.
+- Nothing is placed through a pair while both of its ends are cabled, more
+  than one switch port is left, the switch port also has a cable to something
+  else, or one of its ends has more than one peer.
+- A device that patchbay already knows, by the MAC of one of its interfaces,
+  isn't placed. The user can add its cable on **Settings**.
+- A host that leaves the switch's MAC table keeps its place, with its
+  last-seen time. When the pass-through or its cable goes or moves, the hosts
+  lose the place and keep their names and addresses.
+- A host that another switch places on a port of its own stays there.
 
 ## Reporting port rates
 

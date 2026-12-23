@@ -24,7 +24,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime
 
-from . import alerting, db, known_cables
+from . import alerting, db, known_cables, passthroughs
 from .words import counted
 from .link_sources import (CONTROLLER, DEVICE, DISCOVERY, HINT, INFERRED, OBSERVED,
                            OVER_INFERRED_SWITCH, OVER_UPLINK, STATED, marks)
@@ -157,6 +157,7 @@ def retire_name(conn: sqlite3.Connection, old: str, heir: str | None) -> None:
         from . import expected_tunnels
         expected_tunnels.rename(conn, old, heir)
         return
+    passthroughs.forget(conn, [old])
     for table, col in _NAME_KEYED:
         conn.execute(f"DELETE FROM {table} WHERE {col} = ?", (old,))
     conn.execute("DELETE FROM links WHERE a_device = ? OR b_device = ?", (old, old))
@@ -176,6 +177,7 @@ def forget_links(conn: sqlite3.Connection, names: Iterable[str]) -> None:
             continue
         conn.execute("DELETE FROM links WHERE source != 'declared' "
                      "AND (a_device = ? OR b_device = ?)", (name, name))
+        passthroughs.forget(conn, [name])
 
 
 def retire_source_names(conn: sqlite3.Connection, source: str,
@@ -802,6 +804,14 @@ def _rename_refs(conn: sqlite3.Connection) -> None:
             canon = canonical_name(r["end_"])
             if canon != r["end_"] and canon in devices:
                 _rewrite_link_field(conn, r["id"], col, canon)
+    # pass-through ends resolve as link ends do
+    def renamed(name: str) -> str:
+        if name in alias_map:
+            return alias_map[name]
+        canon = canonical_name(name)
+        return canon if name not in devices and canon in devices else name
+
+    passthroughs.rename(conn, renamed)
     # known cables are name-keyed too: a rename that missed them would hold
     # a link-down alert on a name no port answers to, until it aged out
     known_cables.rename(conn, lambda n: alias_map.get(n, n))
@@ -1138,12 +1148,14 @@ def moved_placements(conn: sqlite3.Connection, *,
         "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
         "JOIN devices d ON d.id = i.device_id")}
     feeds = feeding_ports(conn)
+    through = passthroughs.switch_ports(conn)
     moved = set()
     for r in conn.execute(
             "SELECT mac, device, interface FROM endpoints WHERE device IS NOT NULL "
             f"AND interface IS NOT NULL AND {mac_in}", args):
         at = (r["device"], r["interface"])
-        placed = {at} if at in own_ports else \
+        via = through.get((r["mac"], *at))
+        placed = {via} if via else {at} if at in own_ports else \
             set(feeds.get(r["device"], ())) if r["interface"] == "?" else set()
         mac = canon_mac(r["mac"])
         # the tables that speak for the placement: none, no opinion
@@ -1261,6 +1273,28 @@ def _rename_unmanaged(conn: sqlite3.Connection, node: str, new: str | None) -> N
     conn.execute("DELETE FROM devices WHERE name = ?", (node,))
 
 
+def _move_off_guessed_switches(conn: sqlite3.Connection,
+                               through: dict) -> dict:
+    """Hosts that an earlier poll hung behind a guessed switch on a port that
+    now leads through a pass-through move to its far end, with their age.
+    Returns them as passthroughs.record takes them."""
+    if not through:
+        return {}
+    guessed = {r[0] for r in conn.execute(
+        "SELECT name FROM devices WHERE source = 'inference'")}
+    moved = {}
+    for node, ports in feeding_ports(conn).items():
+        if node not in guessed or len(ports) != 1 or ports[0] not in through:
+            continue
+        far = through[ports[0]]
+        for r in conn.execute("SELECT mac FROM endpoints WHERE device = ?",
+                              (node,)).fetchall():
+            conn.execute("UPDATE endpoints SET device = ?, interface = ? WHERE mac = ?",
+                         (*far, r["mac"]))
+            moved[r["mac"]] = (ports[0], far)
+    return moved
+
+
 def _place_endpoints_and_infer(conn: sqlite3.Connection,
                                declared: list[tuple[str | None, str, str]] | None = None,
                                prune_declared: bool = True) -> int:
@@ -1272,6 +1306,8 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
        with all of them hung behind it — never one cable per device;
     2. otherwise, many MACs on a non-linked port => inferred unmanaged switch;
     3. otherwise, a uniquely-seen MAC is a wired endpoint on that port.
+    A port cabled to a pass-through (passthroughs.far_ends) places what it
+    learns at the far end, and nothing on it is inferred.
     A port declared to feed an unmanaged switch follows the same rules, but
     the switch is always there, under the declared name: whatever the port
     would link to or place on itself is behind that switch."""
@@ -1342,6 +1378,14 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     # MAC-table entries on a down port or a mirror port place nothing
     down_ports = set(residue_ports(conn))
 
+    # switch ports that lead through a pass-through (#642). A port declared to
+    # feed an unmanaged switch leads to that switch
+    quiet = Quiet(conn)
+    through = passthroughs.far_ends(conn, lambda row: _outlived(row, quiet))
+    for _, ddev, diface in declared or []:
+        through.pop((ddev, diface), None)
+    passthroughs.withdraw(conn, through)
+
     # a host whose switch now learns it only on other ports has left its
     # placed port, even if no port below can take it in
     _withdraw_moved_placements(conn, down_ports)
@@ -1365,6 +1409,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
 
     edge: dict[str, list[tuple[str, str]]] = {}   # mac -> [(device, port)]
     per_port: dict[tuple[str, str], set[str]] = {}
+    behind: dict[str, set[tuple[str, str]]] = {}   # mac -> pass-through ports
     entries = MacEntries(conn)
     gone = _gone_devices(conn)
 
@@ -1381,12 +1426,15 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     # the uniquely-seen endpoint placement below)
     for r in conn.execute("SELECT DISTINCT device, interface, mac FROM fdb"):
         port = (r["device"], r["interface"])
-        if port in linked or port in down_ports:
+        if (port in linked and port not in through) or port in down_ports:
             continue
         # an entry that no read has found for a week, or that a later read
         # contradicts, says nothing about where the MAC is (#569)
         if entries.age(r["mac"], port) > ENDPOINT_TTL or entries.superseded(
                 r["mac"], port, residue=down_ports, gone=gone, elsewhere=elsewhere):
+            continue
+        if port in through:   # cabled: no inference from what it learns
+            behind.setdefault(r["mac"], set()).add(port)
             continue
         edge.setdefault(r["mac"], []).append((r["device"], r["interface"]))
         per_port.setdefault((r["device"], r["interface"]), set()).add(r["mac"])
@@ -1492,6 +1540,14 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
             if canon_mac(mac) not in self_macs:
                 place(mac, (dev, iface), name, "?")
         inferred += 1
+    # before the other ports, so that one that places a MAC wins
+    crossed: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {}
+    for mac, ports in behind.items():
+        if len(ports) == 1 and canon_mac(mac) not in self_macs:
+            port = next(iter(ports))
+            place(mac, port, *through[port])
+            crossed[mac.lower()] = (port, through[port])
+    crossed.update(_move_off_guessed_switches(conn, through))
     surplus: list[tuple[str, str, str]] = []   # (device, port, far device) uplinks
     # a managed switch's port to a declared one: what it learns there is on that
     # switch or beyond it, not on a second one
@@ -1635,6 +1691,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
         "DELETE FROM links WHERE source = 'fdb-uplink' AND "
         "((a_device = ?1 AND a_interface = ?2 AND b_device = ?3) OR "
         " (b_device = ?1 AND b_interface = ?2 AND a_device = ?3))", surplus)
+    passthroughs.record(conn, crossed)
     return inferred
 
 
