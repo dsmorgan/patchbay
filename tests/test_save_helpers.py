@@ -1,6 +1,7 @@
 """The db helpers that a collector replaces its rows with (#643)."""
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 
 import pytest
@@ -364,6 +365,30 @@ def test_a_place_is_remembered_while_its_source_names_none(conn):
     for _ in range(2):
         assert _wifi_poll(conn, "mine", {1: None}) == 0 and _place(conn) == "rtr1"
     assert _wifi_poll(conn, "mine", {}) == 1 and _place(conn) is None
+
+
+@pytest.mark.parametrize("in_a_poll", [True, False])
+def test_a_second_write_takes_back_no_access_point(conn, in_a_poll):
+    """A source that writes a client again, with its lease, has still said
+    which access point it's on."""
+    db.upsert_device(conn, name="rtr1", source="librenms", role="router")
+    db.upsert_device(conn, name="ap1", source="other", role="ap")
+
+    def poll(clients):
+        with db.writing_as("mine") if in_a_poll else contextlib.nullcontext():
+            for i, dev in clients.items():
+                for fields in ({"device": dev, "interface": "ssid"}, {"ip": f"192.0.2.{i}"}):
+                    db.upsert_endpoint(conn, mac=f"02:00:00:00:00:0{i}", source="mine", **fields)
+            db.retire_clients(conn, source="mine",
+                              keep=[f"02:00:00:00:00:0{i}" for i in clients])
+        nm.normalize(conn)
+    for _ in range(2):
+        poll({1: "rtr1", 2: "ap1"})
+        # the access point's own source doesn't have the client, and leaves it there
+        _wifi_poll(conn, "other", {})
+        assert _place(conn) == "rtr1" and _place(conn, "2") == "ap1"
+    poll({})
+    assert _place(conn) is None and _place(conn, "2") is None
 
 
 def test_a_list_from_ahead_of_the_clock_holds_nothing(conn, monkeypatch):
