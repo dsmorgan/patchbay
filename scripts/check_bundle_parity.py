@@ -453,7 +453,7 @@ def check(compose: dict, quadlet: Path, allowed=None) -> tuple[list[str], list[s
         svc = services[name]
         nets = [] if svc.get("network_mode") else list(svc.get("networks") or {"default": None})
         want_create = sorted(
-            "/usr/bin/podman network create --ignore "
+            "-/usr/bin/podman network create --ignore "
             + ("--internal " if ((compose.get("networks") or {}).get(n) or {}).get("internal") else "")
             + gen.unit_stem(n) for n in nets)
         got_create = sorted(e for e in units[name].get("Service", {}).get("ExecStartPre", [])
