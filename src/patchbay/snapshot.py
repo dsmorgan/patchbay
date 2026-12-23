@@ -27,7 +27,7 @@ from . import addresses, db, device_view, link_sources, spare_ports
 from . import routed
 from .attention import DEVICE_STALE_S
 from .config import Settings
-from .redact import redact_xml, strip_stamps
+from .redact import redact_xml, stamp, strip_stamps
 from .retention import alert_prunable, classify, year_of
 from .timefmt import local_time
 from .ports import natural, port_kind
@@ -134,7 +134,13 @@ _HARMLESS_REST = re.compile(
 _PLACEHOLDER = re.compile(r"redacted(?::[0-9a-f]{8})?")
 
 
-def _scrub_urls(line: str) -> tuple[str, bool]:
+def _mark(secret: str, key: bytes | None) -> str:
+    """What replaces a secret in a line: a keyed stamp of it, or the constant.
+    The rules below leave either one alone the next time."""
+    return f"<{stamp(secret, key)}>" if key else "<redacted>"
+
+
+def _scrub_urls(line: str, key: bytes | None = None) -> tuple[str, bool]:
     """Every URL with its userinfo masked, and its path and query dropped
     when either could carry a token: any query, or a path segment of 16
     or more letters, digits, '-', or '_'."""
@@ -144,11 +150,12 @@ def _scrub_urls(line: str) -> tuple[str, bool]:
         nonlocal hit
         scheme, userinfo, host, rest = m.groups()
         # the userinfo runs to the last '@', as hide_userinfo reads it
-        masked = scheme + ("***@" if userinfo else "") + host
+        hidden = f"{_mark(userinfo, key)}@" if userinfo and key else "***@"
+        masked = scheme + (hidden if userinfo else "") + host
         hit = hit or bool(userinfo)
         if "?" in rest or _TOKENISH.search(rest):
             hit = True
-            return masked + "/<redacted>"
+            return masked + "/" + _mark(rest, key)
         return masked + rest
 
     return URL_PAT.sub(one, line), hit
@@ -190,7 +197,8 @@ def _config_lines(text: str) -> list[str]:
     return lines
 
 
-def scrub_config(text: str, keep_stamps: bool = False) -> tuple[str, int]:
+def scrub_config(text: str, keep_stamps: bool = False,
+                 key: bytes | None = None) -> tuple[str, int]:
     """Redact secrets from a device config; returns (scrubbed text, count).
     Secret-bearing XML elements (a config.xml Oxidized backed up from a
     firewall) go through the same element rules as patchbay's own firewall
@@ -202,41 +210,54 @@ def scrub_config(text: str, keep_stamps: bool = False) -> tuple[str, int]:
     since a short stamp of a weak secret can be tested against guesses by
     anyone who also holds the key. Only the /configs pages keep them, so a
     rotated secret still reads as a change there. Callers go through
-    config_view.shown_text, which picks."""
+    config_view.shown_text, which picks.
+
+    With `key`, each secret becomes a keyed stamp of itself, for text that
+    goes into the stored history (config_document)."""
     if not keep_stamps:
         text = strip_stamps(text)
-    text, redacted = redact_xml(text)
+    text, redacted = redact_xml(text, key)
 
     def scrub_tag(m: re.Match) -> str:
         nonlocal redacted
         if _PLACEHOLDER.fullmatch(m.group(3)):
             return m.group(0)
         redacted += 1
-        return m.group(0).replace(m.group(3), "redacted")
+        return m.group(0).replace(m.group(3), stamp(m.group(3), key) if key else "redacted")
+
+    def mark(m: re.Match) -> str:
+        return _mark(m.group(0), key)
 
     text = SCRUB_TAGS.sub(scrub_tag, text)
     out: list[str] = []
     in_key_block = False
+    block: list[str] = []       # the lines of the key block that is open
     for line in _config_lines(text):
         opens, last = _key_markers(line)
         if in_key_block or opens:
             if not in_key_block:
                 redacted += 1
+                block = []
                 out.append("<redacted: private key block>")
+            block.append(line)
+            if key:
+                out[-1] = ""    # its stamp needs every line of the block
             # the line's LAST marker decides: a one-liner that ends its block
             # doesn't swallow what follows, and an END followed by another
             # BEGIN stays inside a block
             if last:
                 in_key_block = last == "BEGIN"
+            if key and not in_key_block:
+                out[-1] = _mark("\n".join(block), key)
             continue
-        line, hit = _scrub_urls(line)
+        line, hit = _scrub_urls(line, key)
         for pat in (LINE_BLOB_PAT, CIPHER_PAT):
-            line, n = pat.subn("<redacted>", line)
+            line, n = pat.subn(mark, line)
             hit = hit or bool(n)
         # a hash, then the keyword rules on what is left: a line can carry
         # both, such as a Junos `encrypted-password $6$...` followed by
         # `plain-text-password-value SECRET`
-        line, hashed = HASH_PAT.subn("<redacted>", line)
+        line, hashed = HASH_PAT.subn(mark, line)
         redacted += bool(hashed)
         m = SECRET_PAT.search(line)
         if m and _HARMLESS_REST.sub("", line[m.end():]):
@@ -247,11 +268,14 @@ def scrub_config(text: str, keep_stamps: bool = False) -> tuple[str, int]:
             while start and line[start - 1].isalnum():
                 start -= 1
             end = m.end() if start == m.start() else start
-            out.append(line[:end].rstrip() + " <redacted>" if end else "<redacted>")
+            hidden = _mark(line[end:], key)
+            out.append(line[:end].rstrip() + " " + hidden if end else hidden)
             hit = True
         else:
             out.append(line)
         redacted += hit
+    if key and in_key_block:    # a block that never closed
+        out[-1] = _mark("\n".join(block), key)
     return "\n".join(out), redacted
 
 
@@ -404,15 +428,15 @@ def generate(settings: Settings) -> str:
         for r in conn.execute("SELECT * FROM tunnels ORDER BY device, type, name"):
             tunnels_by_dev.setdefault(r["device"], []).append(dict(r))
         n_ipam = conn.execute("SELECT COUNT(*) FROM ipam_addresses").fetchone()[0]
-        # patchbay-held firewall history (#23): the latest revision per
-        # device. Stored text is redacted at capture (secret elements to
+        # patchbay-held history (#23): the latest revision per device and
+        # source. Stored text is redacted at capture (secret elements to
         # keyed stamps); below it goes through config_view.shown_text like
         # every other config text patchbay shows, which applies the line
         # rules capture doesn't and drops the stamps.
         fw_configs = [dict(r) for r in conn.execute(
-            "SELECT device, text FROM config_revisions cr "
+            "SELECT device, source, text FROM config_revisions cr "
             "WHERE fetched_at = (SELECT MAX(fetched_at) FROM config_revisions "
-            "WHERE device = cr.device) ORDER BY device")]
+            "WHERE device = cr.device AND source IS cr.source) ORDER BY device, source")]
     finally:
         conn.close()
 
@@ -443,14 +467,17 @@ def generate(settings: Settings) -> str:
             if got:
                 graphs_by_dev.setdefault(dev, []).append(
                     {"iface": iface, "uri": _data_uri(*got)})
-    # latest configs: patchbay-held firewall revisions first, then Oxidized,
+    # latest configs: patchbay-held revisions first, then Oxidized,
     # all scrubbed; an unreachable Oxidized (or one answering with
     # something other than JSON) means a snapshot without its configs and a
     # note saying why, never no snapshot.
     configs: list[dict] = []
     for fw in fw_configs:
         text, redacted = config_view.shown_text(fw["text"])
-        configs.append({"name": fw["device"], "text": text,
+        # two sources can each store a config of one device (#643)
+        several = sum(1 for x in fw_configs if x["device"] == fw["device"]) > 1
+        configs.append({"name": fw["device"] + (f" ({fw['source']})" if several else ""),
+                        "text": text,
                         "redacted": redacted, "lines": text.count("\n") + 1})
     configs_error = f"Oxidized: {unreadable}" if "oxidized" in settings.unusable else None
     if settings.oxidized_url:

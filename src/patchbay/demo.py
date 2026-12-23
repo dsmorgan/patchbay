@@ -355,8 +355,8 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
         (mk_mac("nas1"), "2001:db8:0:103::21"), (web1, "2001:db8:0:20::11")])
     for ip, host, state in IPAM:
         conn.execute(
-            "INSERT OR REPLACE INTO ipam_addresses (ip, hostname, state, last_seen) "
-            "VALUES (?, ?, ?, ?)", (ip, host, state, now))
+            "INSERT OR REPLACE INTO ipam_addresses (ip, hostname, state, last_seen, source) "
+            "VALUES (?, ?, ?, ?, 'phpipam')", (ip, host, state, now))
 
     conn.execute("INSERT OR REPLACE INTO gateways "
                  "(name, address, status, loss, delay, source, last_seen) "
@@ -414,7 +414,7 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
         text = head + middle + tail
         conn.execute(
             "INSERT INTO config_revisions (device, fetched_at, sha, message, "
-            "author, text) VALUES ('fw1', ?, ?, ?, 'demo', ?)",
+            "author, text, source) VALUES ('fw1', ?, ?, ?, 'demo', ?, 'opnsense')",
             (now - age, hashlib.sha256(text.encode()).hexdigest(), msg, text))
 
     # 24h of samples for every live link end: the load view's peak column.
