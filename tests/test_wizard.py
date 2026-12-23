@@ -174,7 +174,7 @@ def test_the_screens_leave_open_the_form_that_is_their_task(client, stack):
                 data={**CREDENTIAL, "next": wizard.path("device")})
     page = " ".join(client.get(wizard.path("device")).text.split())
     assert '<details class="adder" id="add-snmp"> <summary' in page      # one is saved: shut
-    assert '<details class="adder" id="add-device" open> <summary class="go">Add a device' in page
+    assert '<div class="adder" id="add-device"> <form' in page      # the screen's own task: no pill
     client.post("/settings/devices/add", headers=SAME, data={**DEVICE, "next": wizard.path("device")})
     page = " ".join(client.get(wizard.path("device")).text.split())
     assert '<details class="adder" id="add-device"> <summary' in page    # a switch is saved: shut

@@ -1,0 +1,18 @@
+{# The setup wizard's steps (#358), on its screens and on the pages that a form on them leads to
+   (#673). Takes step, order, titles, seen, and wizard_base. #}
+<style>
+  .wsteps { display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; padding: 0; margin: 0 0 0.6rem;
+            list-style: none; font-size: 0.85rem; counter-reset: wstep; }
+  .wsteps li { counter-increment: wstep; color: var(--ink2); }
+  .wsteps li::before { content: counter(wstep) ". "; color: var(--muted); }
+  .wsteps li.here { color: var(--ink); font-weight: 600; }
+  .wsteps .muted { font-weight: normal; font-size: 0.78rem; margin-left: 0.2rem; }
+</style>
+<ol class="wsteps" aria-label="Setup screens">
+  <li class="seen">Password <span class="muted">done</span></li>
+  {% for s in order %}
+  <li class="{{ 'here' if s == step }}{{ ' seen' if s in seen }}"{% if s == step %} aria-current="step"{% endif %}>
+    {% if s == step %}{{ titles[s] }}{% else %}<a href="{{ wizard_base }}/{{ s }}">{{ titles[s] }}</a>{% endif %}
+    {% if seen[s] == "skipped" %}<span class="muted">skipped</span>{% elif seen[s] %}<span class="muted">done</span>{% endif %}</li>
+  {% endfor %}
+</ol>

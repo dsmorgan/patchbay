@@ -432,7 +432,7 @@ def test_an_engine_that_doesnt_answer_is_said_in_plain_words(engine, signed_in, 
 
 @pytest.mark.parametrize("data,why", [
     ({**DEVICE, "snmp": "nope"}, "That SNMP credential is gone."),
-    ({**DEVICE, "address": "nope"}, "IPv4 or IPv6"),
+    ({**DEVICE, "address": "192.0.2.999"}, "IPv4 or IPv6"),
     ({k: v for k, v in DEVICE.items() if k != "snmp"}, "Pick an SNMP credential"),
 ])
 def test_a_device_that_cant_be_added_never_reaches_the_engine(engine, signed_in, data, why):

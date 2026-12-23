@@ -186,30 +186,56 @@ def scope_for(settings: Any, source: str) -> Scope | None:
 
 # --- DNS without the fallback -------------------------------------------------------
 
+class NoAnswer(Exception):
+    """DNS didn't answer, or answered with an error: that says nothing about
+    whether the name exists."""
+
+
+# what the resolver raises for "there is none", an answer like any other
+_NONE = frozenset({socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME),
+                   getattr(socket, "EAI_ADDRFAMILY", socket.EAI_NONAME)})
+
+
+def _none_or_raise(e: Exception) -> None:
+    if isinstance(e, OSError) and not (isinstance(e, socket.gaierror) and e.errno in _NONE):
+        raise NoAnswer from e
+
+
 def lookup(name: str) -> frozenset[str]:
     """What DNS (and /etc/hosts) answers for `name` now, never a remembered
     address: pin_ips pins LibreNMS devices to this answer (#309), and an
     answer from IPAM or from before an outage would become a pin. No answer
     is an empty set."""
-    resolve = _original if _original is not None else socket.getaddrinfo
-    if resolve is _getaddrinfo:
-        resolve = _SYSTEM
     try:
-        infos = resolve(name, None, 0, socket.SOCK_STREAM)
-    except (OSError, UnicodeError):     # gaierror is an OSError: no answer
+        return resolve(name)
+    except NoAnswer:
+        return frozenset()
+
+
+def resolve(name: str) -> frozenset[str]:
+    """`lookup`, but it raises NoAnswer when DNS didn't answer (#673): an empty
+    set says that the name has no address."""
+    ask = _original if _original is not None else socket.getaddrinfo
+    if ask is _getaddrinfo:
+        ask = _SYSTEM
+    try:
+        infos = ask(name, None, 0, socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as e:     # gaierror is an OSError
+        _none_or_raise(e)
         return frozenset()
     return frozenset(a for info in infos if (a := ip_text(str(info[4][0]))))
 
 
 def reverse(ip: str) -> str:
     """The name that reverse DNS (or /etc/hosts) gives `ip`, or "" when it
-    has none. It blocks as long as the resolver does: bound it
-    (name_lookup)."""
+    has none. Raises NoAnswer. It blocks as long as the resolver does: bound
+    it (name_lookup)."""
     try:
         addr = ipaddress.ip_address(ip)
         sockaddr = (str(addr), 0) if addr.version == 4 else (str(addr), 0, 0, 0)
         return socket.getnameinfo(sockaddr, socket.NI_NAMEREQD)[0]
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError) as e:
+        _none_or_raise(e)
         return ""
 
 

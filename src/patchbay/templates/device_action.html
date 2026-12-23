@@ -6,6 +6,7 @@
 {% block purpose %}{% endblock %}
 {% block main %}
 <div class="settings">
+{% if back %}{% include "_wizard_steps.html" %}{% endif %}
 {% if confirm %}
 <p>patchbay deletes <b>{{ confirm.name }}</b> ({{ confirm.address }}) from its device list, and asks
 the monitoring engine to delete it. The engine deletes {{ deletes }}. That history can't come back,
@@ -37,14 +38,14 @@ even if you add the device again.</p>
     <input type="hidden" name="device" value="{{ login_for }}">
     {{ login_pick(logins, logins.boxes.get(login_for, {}), typed.login, typed.model, "oxidized-models-dev", typed) }}
     <datalist id="oxidized-models-dev">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
-    {% for d in logins.devices if d.name == login_for and public_address(d.address) %}
-    <label class="check"><input type="checkbox" name="confirm_public" value="{{ public_address(d.address) }}"> Send the password to <span class="mono">{{ d.address }}</span>, an address on the internet</label>{% endfor %}
+    {% set out = logins.ask_public.get(login_for) %}
+    {% if out %}<label class="check" data-for="password"><input type="checkbox" name="confirm_public" value="{{ out }}"> Send the password to <span class="mono">{{ out }}</span>, an address on the internet</label>{% endif %}
     <p class="foot"><button type="submit" class="go">Save</button></p></fieldset>
   </form>
 </section>
 {% elif typed %}
 <section class="set">
-  {% if lookup is not defined or typed.login %}<p class="help">What you typed is still here, except passwords.</p>{% endif %}
+  {% if error %}<p class="help">What you typed is still here, except passwords.</p>{% endif %}
   {% set adder_open = true %}
   {% include "_device_add_form.html" %}
 </section>
