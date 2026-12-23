@@ -400,8 +400,16 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
 
 # --- Settings ----------------------------------------------------------------------
 
+def _unreadable(vault: Vault, stored: store.Stored, name: str) -> bool:
+    try:
+        store.snmp_secret(vault, stored, name)
+    except KeyProblem:
+        return True
+    return False
+
+
 def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
-         settings: Any, signed_in: bool) -> dict[str, Any]:
+         settings: Any, signed_in: bool, env: Mapping[str, str]) -> dict[str, Any]:
     """The Devices section of Settings: no secret, only whether one is saved."""
     have = engine_devices(conn) or {}
     refused = _refusals(conn)
@@ -411,6 +419,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
             used[d["snmp"]] = used.get(d["snmp"], 0) + 1
     credentials = [{"name": e["name"], "text": store.describe("snmp_credentials", e),
                     "note": e.get("note", ""), "saved": e["name"] in stored.snmp_secrets,
+                    "unreadable": _unreadable(Vault(env), stored, e["name"]),
                     "needs": bool(store.snmp_parts(e)), "used": used.get(e["name"], 0)}
                    for e in doc.get("snmp_credentials", ())]
     rows = []

@@ -45,7 +45,7 @@
     {% for c in dv.credentials %}
     <tr class="row" id="snmp-{{ c.name }}">
       <td class="wrap" data-l="Credential">{{ c.text }}</td>
-      <td data-l="Secret">{% if c.saved %}saved{% elif c.needs %}{{ chipped("none: change the secret") }}{% else %}<span class="muted">none needed</span>{% endif %}</td>
+      <td data-l="Secret">{% if c.unreadable %}{{ chipped("can't be read: put the key file back" ~ (", or change the secret" if c.used else ", or delete it")) }}{% elif c.saved %}saved{% elif c.needs %}{{ chipped("none: change the secret") }}{% else %}<span class="muted">none needed</span>{% endif %}</td>
       <td class="wrap" data-l="Devices">{{ c.used or "none" }}</td>
       <td class="note muted" data-l="Note">{{ c.note }}</td>
       <td class="acts">{% if dv.editable and c.needs %}

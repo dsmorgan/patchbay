@@ -189,7 +189,8 @@ Both read the file beside the database, or the one that
 
 If you manage patchbay's settings from files, run the import after each change
 to the file, for example at the end of your deploy script. The command exits
-with a nonzero status and imports nothing when the file has a mistake.
+with a nonzero status and imports nothing when the file has a mistake, or when it would
+save a credential while [the key file](#the-key-file) is missing.
 
 For each source that the file lists, the import takes the credential from the variables in
 [Data sources](#data-sources), from the command's environment or the env file. So a
@@ -1494,8 +1495,14 @@ these:
 - **If you have a copy of the key file,** put it back. The next poll uses it.
 - **If the key is gone,** enter each credential on **Settings** and each URL on
   **Alerts > Transports** again. If the file is missing, patchbay creates a new one when
-  you save the first. If it's damaged or unreadable, move it away first: patchbay never
-  replaces an existing file.
+  you save the first of those. If it's damaged or unreadable, move it away first: patchbay
+  never replaces an existing file.
+
+While the file is missing and something in the database needs it, patchbay doesn't create a
+new key for anything else: not for a new source, and not for an import, unless you add
+`--new-key` to `patchbay settings import`. If your data sources are also still
+[in the env file](#data-sources), delete what the lost key encrypted instead of entering it
+again, or import with `--new-key`. They then move to the database at the next poll.
 
 ### Least privilege per source
 

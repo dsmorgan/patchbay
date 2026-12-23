@@ -1412,6 +1412,42 @@ def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str]) -> Held | No
     return None
 
 
+def yet_to_move(conn: sqlite3.Connection, env: Mapping[str, str]) -> bool:
+    """Whether patchbay would move sources out of the env file, now or once
+    nothing holds them there. Only for settings without `sources`."""
+    if not src.editable(env):
+        return False
+    held = why_not_moved(conn, env)
+    return bool(src.from_env(env)[0] or held and held.without)
+
+
+def check_new_key(conn: sqlite3.Connection, env: Mapping[str, str], again: bool,
+                  told: bool | None = None) -> None:
+    """Raise KeyProblem where saving a secret would make a new key file while
+    something in the database still needs the one that is missing. A new key
+    is right only if the old one is gone for good, and patchbay can't tell. So
+    someone has to say so: by entering `again` what the page says it can't
+    read, or on the command line (`told`, None for a page). While the sources
+    are on their way out of the env file, that isn't enough: they would be
+    encrypted with the new key, and the old file, once back, couldn't read
+    them, nor would the env file count."""
+    vault = Vault(env)
+    if vault.exists() or not holds_sealed(conn) or told:
+        return
+    lost = f"The key file {vault.path} is missing. Put it back. If it's gone for good, "
+    if told is False:
+        raise KeyProblem(lost + "add --new-key, and enter everything else that it encrypted again.")
+    if "sources" not in read(conn).doc and yet_to_move(conn, env):
+        raise KeyProblem(lost + DELETE_SEALED)
+    if not again:
+        raise KeyProblem(lost + "first enter something again that patchbay can't read "
+                         "anymore, or delete all of that.")
+
+
+DELETE_SEALED = ("delete what it encrypted: plugins, webhooks, config backup logins, and SNMP "
+                 "credentials. Your data sources in the env file wait for that.")
+
+
 def _file_decides(conn: sqlite3.Connection, env: Mapping[str, str]) -> bool:
     """Whether the first start is still to come, and takes the sources from the
     settings file. Then the env file's don't matter, only the key does."""
@@ -1590,7 +1626,8 @@ def _device_edits(old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
 
 def _sync_snmp(conn: sqlite3.Connection, vault: Vault, saved: Mapping[str, tuple[str, str]],
                old: Mapping[str, Any], new: Mapping[str, Any],
-               entered: Mapping[str, Mapping[str, str]]) -> list[Change]:
+               entered: Mapping[str, Mapping[str, str]],
+               may_create: Callable[[bool], None]) -> list[Change]:
     """Save the secrets entered for SNMP credentials, and delete those of the
     credentials that are gone or need theirs again. A credential that devices
     used before and still use keeps its shape, and its secret once one is
@@ -1612,6 +1649,7 @@ def _sync_snmp(conn: sqlite3.Connection, vault: Vault, saved: Mapping[str, tuple
             except BadField as problem:
                 raise DevicesRefused(f"SNMP credential {name}: {problem.field.replace('_', ' ')} "
                                      f"{problem.why}.") from None
+            may_create(name in saved)
             vault.create()      # someone is entering a secret: they need a key
             conn.execute("INSERT OR REPLACE INTO snmp_secrets (name, sealed, revision) "
                          "VALUES (?, ?, ?)", (name, vault.seal(snmp_purpose(name), secret),
@@ -1695,7 +1733,7 @@ def change_sources(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
                    settles: Iterable[str] = (),
                    logins: Mapping[str, str | None] | None = None, *, devices: bool = False,
                    snmp: Callable[[dict, dict, Stored], Mapping[str, Mapping[str, str]]]
-                   | None = None) -> list[Change]:
+                   | None = None, new_key: bool | None = None) -> list[Change]:
     """`change` for a caller that may also change the data sources: it has
     checked src.editable, or it is the command line. `edit` gets the settings
     and Stored.credentials, and returns the new settings and the credentials
@@ -1704,9 +1742,9 @@ def change_sources(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
     login passwords to save with the change (`apply_logins`); the edit may
     fill it, since it runs first. With `devices`, the command line may change
     the devices too, and `snmp(old, new, stored)` gives the SNMP secrets to
-    save (`change_devices`)."""
+    save (`change_devices`). `new_key` is `check_new_key`'s `told`."""
     return _change(conn, env, who, edit, settles, True, logins=logins, devices=devices,
-                   snmp=snmp)
+                   snmp=snmp, new_key=new_key)
 
 
 def change_logins(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
@@ -1768,7 +1806,10 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
             without: tuple[str, ...] = (), logins: Mapping[str, str | None] | None = None,
             devices: bool = False,
             snmp: Callable[[dict, dict, Stored], Mapping[str, Mapping[str, str]]] | None = None,
-            ) -> list[Change]:
+            new_key: bool | None = None) -> list[Change]:
+    def may_create(again: bool) -> None:
+        check_new_key(conn, env, again, new_key)
+
     if conn.in_transaction:
         conn.commit()
     conn.execute("BEGIN IMMEDIATE")
@@ -1816,6 +1857,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
             found, left = plugin_secrets_from_env(env, doc.get("plugins", ()))
             for e in doc.get("plugins", ()):
                 if e["source"] in found:
+                    may_create(False)
                     Vault(env).create()
                     _save_credential(conn, Vault(env), e, found[e["source"]])
             if found:
@@ -1829,7 +1871,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
             found = snmp_from_env(env, doc.get("snmp_credentials", ()))
             if found:
                 _record(conn, FIRST_START, [(c.setting, None, c.new) for c in _sync_snmp(
-                    conn, Vault(env), {}, {}, doc, found)])
+                    conn, Vault(env), {}, {}, doc, found, may_create)])
         elif moved is not None:
             _store(conn, stored.doc, doc)
             _mark(conn, skipped)
@@ -1863,6 +1905,8 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
             if built_in and ("sources" not in doc or "sources" not in new):
                 raise SourcesLocked("Data sources are in your env file.")
         _store(conn, doc, new)
+        if any(merged.values()):
+            may_create(any(c and n in saved for n, c in merged.items()))
         for entry in source_entries(new):
             if merged.get(entry["source"]):
                 vault.create()      # someone is entering a credential: they need one
@@ -1872,9 +1916,10 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
         conn.executemany("DELETE FROM source_credentials WHERE source = ?",
                          [(n,) for n, c in merged.items() if c is None])
         secret = credential_changes(merged, source_entries(new))
-        secret += apply_logins(conn, vault, doc, new, {**from_env, **(logins or {})})
+        secret += apply_logins(conn, vault, doc, new, {**from_env, **(logins or {})},
+                                may_create)
         secret += _sync_snmp(conn, vault, fresh.snmp_secrets, doc, new,
-                             snmp(doc, new, fresh) if snmp else {})
+                             snmp(doc, new, fresh) if snmp else {}, may_create)
         if changes or secret:
             _record(conn, who, _lines(doc, new, changes)
                     + [(c.setting, None, c.new) for c in secret])
@@ -2078,8 +2123,8 @@ def typed_lines(name: str, value: "str | Typed") -> list[Change]:
 
 
 def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
-                 new: Mapping[str, Any], entered: Mapping[str, "str | Typed | None"]
-                 ) -> list[Change]:
+                 new: Mapping[str, Any], entered: Mapping[str, "str | Typed | None"],
+                 may_create: Callable[[bool], None]) -> list[Change]:
     """Save, remove, and narrow the login passwords that going from `old` to
     `new` calls for, and return a line for each one entered or removed. A
     password whose login is gone goes with it. One that can't be decrypted
@@ -2122,6 +2167,7 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
                 enable = None
             if old_enable is not None and enable is None:
                 lines.append(_secret_line(name, "deleted", ENABLE))
+            may_create(name in saved)
             vault.create()      # someone is entering a password: they need one
             _seal_login(conn, vault, name, going, password, enable)
             out += lines

@@ -57,7 +57,7 @@ from .normalize import Aliases, no_vlan_ports, resolve_declarations, unmanaged_f
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 from .ports import port_kind
-from .vault import WEBHOOK, KeyProblem, Vault, key_file
+from .vault import WEBHOOK, KeyProblem, Vault, is_sealed, key_file
 
 from . import mcp_server
 from contextlib import asynccontextmanager
@@ -852,13 +852,16 @@ def _transport_fields(f: dict[str, str], *, url_required: bool) -> tuple[str, st
     return name, kind, url
 
 
-def _seal_webhook(conn: sqlite3.Connection, url: str) -> str:
+def _seal_webhook(conn: sqlite3.Connection, url: str, tid: int | None = None) -> str:
     """A webhook URL as the database stores it. Takes the write lock first:
     the first secret someone enters after the key file was lost makes a new
-    one, and two of those must agree on it."""
+    one, and two of those must agree on it. `tid` is the transport whose URL
+    it replaces."""
     vault = Vault(environment())
     try:
         conn.execute("BEGIN IMMEDIATE")
+        was = conn.execute("SELECT url FROM alert_transports WHERE id = ?", (tid,)).fetchone()
+        settings_store.check_new_key(conn, environment(), again=bool(was) and is_sealed(was[0]))
         vault.create()
         return vault.seal(WEBHOOK, url)
     except KeyProblem as e:
@@ -894,7 +897,7 @@ def transport_edit(tid: int, f: dict[str, str] = Depends(_form)):
         if not conn.execute("SELECT 1 FROM alert_transports WHERE id = ?", (tid,)).fetchone():
             raise HTTPException(404, "no such transport")
         conn.commit()
-        sealed = _seal_webhook(conn, url) if url else None
+        sealed = _seal_webhook(conn, url, tid) if url else None
         try:
             conn.execute("UPDATE alert_transports SET name = ?, kind = ? WHERE id = ?",
                          (name, kind, tid))
@@ -2411,7 +2414,7 @@ def _read_settings_page(view: dict) -> None:
             sources=source_view.page(conn, stored, doc, env, settings, blocked),
             logins=login_view.page(conn, stored, doc, env, settings, blocked),
             device_list=managed_devices.page(conn, stored, doc, settings,
-                                             sources.signed_in(env) and not blocked),
+                                             sources.signed_in(env) and not blocked, env),
             neighbor_list=neighbors.page(conn, doc),
             snmp_change=snmp_rotation.view(conn),
             adopt=adopt.page(conn, doc, settings, sources.signed_in(env) and not blocked),
@@ -3929,7 +3932,7 @@ def _refill(f: dict[str, str], fields: tuple[str, ...], **view) -> dict:
             stored = settings_store.read(conn)
             settings, env = load_settings(), environment()
             doc, _ = settings_store.effective(stored, env)
-            dv = managed_devices.page(conn, stored, doc, settings, True)
+            dv = managed_devices.page(conn, stored, doc, settings, True, env)
             logins = login_view.page(conn, stored, doc, env, settings, False)
         finally:
             conn.close()

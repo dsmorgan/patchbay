@@ -6,14 +6,16 @@ engine is a fake that answers through its state file, as images/monitor's
 script does; tests/test_engine_snmp.py covers that script."""
 
 import contextlib
+import html
 import json
 import logging
 import os
 import time
+from pathlib import Path
 
 import pytest
 
-from patchbay import db, poll, rotation, snmp_rotation, settings_store as store
+from patchbay import db, poll, rotation, snmp_rotation, settings_store as store, vault
 from patchbay.config import environment, load_settings
 from tests.test_devices import (COMMUNITY, DEVICE, SAME, V2C, V3, Engine, FakeLibreNMS,  # noqa: F401
                                 assert_no_secret, engine, everything_written, form_credential,
@@ -485,3 +487,31 @@ def test_the_search_finds_change_secret_and_the_overview_shows_a_change(
     rotate(signed_in, community=NEW)
     overview = signed_in.get("/settings").text
     assert "changing the secret of switches" in overview
+
+
+def test_a_missing_key_is_replaced_only_by_changing_the_unreadable_secret(
+        engine, signed_in, answers):
+    with_device(signed_in)
+    key = Path(vault.key_file(environment()))
+    was = key.read_bytes()
+    key.unlink()
+    assert "put the key file back" in html.unescape(signed_in.get("/settings/snmp").text)
+    r = form_credential(signed_in, V3)
+    assert r.status_code == 409 and "Put it back" in html.unescape(r.text) and not key.exists()
+    r = rotate(signed_in, community=NEW)
+    assert r.status_code == 200 and saved() == {"community": NEW}
+    assert key.exists() and key.read_bytes() != was
+
+
+def test_a_secret_that_was_never_saved_doesnt_replace_a_missing_key(
+        engine, signed_in, answers):
+    with_device(signed_in)
+    assert form_credential(signed_in, V3).status_code == 303
+    with db.connect(environment()["PATCHBAY_DB"]) as c:
+        c.execute("DELETE FROM snmp_secrets WHERE name = 'switches'")
+        c.commit()
+    key = Path(vault.key_file(environment()))
+    key.unlink()
+    r = rotate(signed_in, community=NEW)
+    assert r.status_code == 409 and "Put it back" in html.unescape(r.text) and not key.exists()
+    assert not answers.seen

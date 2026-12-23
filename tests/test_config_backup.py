@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import auth, cli, config_backup as cb, db, login_view, managed, poll, settings_store as st
+from patchbay import auth, cli, config_backup as cb, db, login_view, managed, poll, settings_store as st, vault
 from patchbay.config import load_settings
 from patchbay.settings_view import Refused
 
@@ -1557,3 +1557,16 @@ def test_the_poll_stores_only_the_names_of_the_engines_nodes(conn, env, monkeypa
     assert login_view.engine_nodes(conn) == ["fw1", "sw1"]
     assert SECRET not in json.dumps([tuple(r) for r in conn.execute(
         "SELECT * FROM raw_payloads")])
+
+
+def test_a_missing_key_is_replaced_only_by_entering_a_password_again(conn, env):
+    _two(conn, env)
+    key = Path(vault.key_file(env))
+    was = key.read_bytes()
+    key.unlink()
+    with pytest.raises(vault.KeyProblem, match="Put it back"):
+        _set(conn, env, {"logins": [{"name": "switches", "user": "backup"},
+                                    {"name": "other", "user": "o"}]}, {"other": SECRET2})
+    assert not key.exists()
+    _set(conn, env, {}, {"switches": SECRET2})          # Settings says "enter it again"
+    assert key.exists() and key.read_bytes() != was

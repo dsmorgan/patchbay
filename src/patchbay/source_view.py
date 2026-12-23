@@ -27,7 +27,7 @@ from .source_kinds import title_of
 from .config import Settings
 from .settings_view import FIX, TEXT_MAX, Refused, _hash
 from .sources import LOGIN, SOURCES
-from .vault import KeyProblem, Vault, locked_webhooks
+from .vault import KeyProblem, Vault, holds_sealed, locked_webhooks
 
 # each part of a credential: its label, and whether to hide what is typed
 PARTS: dict[str, dict[str, tuple[str, bool]]] = {
@@ -495,7 +495,15 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                      if entries and allowed and not owned else None)
     editable = allowed and not held
     # saving anything moves sources that can move, so a plugin waits for those
-    plugins_editable = editable or bool(stuck)
+    # ... and for a key file that is missing: a new one would move them too
+    lost_key, gone = None, False
+    if stuck and store.yet_to_move(conn, env):
+        sealed, vault = holds_sealed(conn), Vault(env)
+        try:
+            vault.check(creatable=not sealed)
+        except KeyProblem as e:
+            lost_key, gone = str(e), sealed and not vault.exists()
+    plugins_editable = editable or bool(stuck and not lost_key)
     # polled from the env file, but not an entry that `rows` can show. `held`
     # gives the reason to someone who may edit them.
     unlisted = {} if owned or held or blocked or "sources" in doc else {
@@ -512,7 +520,8 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         r["poll"] = last_poll(r["name"], fresh, failed) if r["state"] in ("saved", "none") else None
     plugin_rows = _plugin_rows(conn, stored, doc, settings, failed)
     for r in plugin_rows:
-        r["editable"], r["deletable"] = plugins_editable and r["editable"], plugins_editable
+        r["editable"] = plugins_editable and r["editable"]
+        r["deletable"] = editable or bool(stuck)
     rows += plugin_rows
     rows.sort(key=lambda r: r["title"].lower())
     here |= {r["name"] for r in rows}
@@ -548,7 +557,8 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         "failed": sorted(failed),
         "rows": rows, "unlisted": unlisted, "owned": owned, "editable": editable,
         "open": src.open_to_all(env), "built_in": len(rows) > len(plugin_rows),
-        "plugins_editable": plugins_editable and bool(kinds or plugin_rows),
+        "lost_key": lost_key, "delete_sealed": store.DELETE_SEALED if gone else "",
+        "changeable": bool(kinds) or any(r["deletable"] for r in rows),
         "allowed": src.editable(env), "override": src.OVERRIDE,
         "held": held, "any_host": settings.allowed_hosts is None,
         "without": src.titles(held.without) if held and held.without else "",

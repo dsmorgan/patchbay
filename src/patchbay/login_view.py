@@ -36,7 +36,7 @@ STATES = {
     "saved": "saved",
     "partly": "saved, but not for every device: enter it again",
     "none": "none: enter one",
-    "unreadable": "can't be read: enter it again",
+    "unreadable": "can't be read: put the key file back, or enter it again",
 }
 
 # the login select's "New login" on a device's form (#637): no login has this name
