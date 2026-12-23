@@ -112,7 +112,8 @@ else
     podman build -q --pull=never --build-arg "PATCHBAY_VERSION=$tag" \
         -t "localhost/patchbay-plugins:$tag" "$plugin"
     podman network create "$run" > /dev/null
-    podman run -d --name "$run-web" --network "$run" -p "127.0.0.1:$port:8080" \
+    # PATCHBAY_STACK as the units set it: a new install then asks for a password
+    podman run -d --name "$run-web" --network "$run" -p "127.0.0.1:$port:8080" -e PATCHBAY_STACK=2 \
         -v "$run-data:/data" "localhost/patchbay-plugins:$tag" > /dev/null
 fi
 
