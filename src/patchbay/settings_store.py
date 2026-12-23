@@ -1383,21 +1383,19 @@ def _polled(conn: sqlite3.Connection) -> Iterable[str]:
     return sorted(raw | set(db.source_successes(conn)))
 
 
-def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str]) -> Held | None:
+def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str],
+                  run: Iterable[str] = ()) -> Held | None:
     """Why the sources must stay in the env file for now, although someone
     may edit them. Both services read the env file, but each has its own
     environment too, and one that lacks a source that patchbay polled must not
-    declare it gone. Nor does one in use go because it can't be moved."""
+    declare it gone. Nor does one in use go because it can't be moved.
+
+    `run` names the sources whose engine patchbay runs and polls now. It
+    changes only the words, which then don't offer to go on without such a
+    source (#657): what holds, and what `without` lists, stay the same."""
     fields, problems = src.env_fields(env), src.from_env(env)[2]
     stuck = {n: why for n, why in problems.items() if src.complete(n, fields)}
     gone = [n for n in _polled(conn) if n in SOURCES and not src.complete(n, fields)]
-    if gone:    # an engine that the stack runs for patchbay needs no lines here
-        from . import managed
-
-        states = managed.resolve({n: fields[s.address] for n, s in SOURCES.items()
-                                  if fields[s.address]})[1]
-        run = {m.source for m in states if m.state != "shadowed"}
-        gone = [n for n in gone if n not in run]
     if (stuck or gone) and not _file_decides(conn, env):
         why = []
         if stuck:
@@ -1408,10 +1406,18 @@ def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str]) -> Held | No
                        f"{'it' if len(gone) == 1 else 'them'}. Give both services the same "
                        "environment.")
         without = tuple(sorted({*stuck, *gone}))
-        return Held(f"{' '.join(why)} If you don't need "
-                    f"{src.titles(without)} anymore, go on without "
-                    f"{'it' if len(without) == 1 else 'them'}.",
-                    without)
+        kept = [n for n in without if n in run and n not in stuck]
+        dropped = [n for n in without if n not in kept]
+        if dropped:
+            why.append(f"If you don't need {src.titles(dropped)} anymore, go on without "
+                       f"{'it' if len(dropped) == 1 else 'them'}.")
+        if kept:
+            one = len(kept) == 1
+            why.append(f"patchbay runs the {'engine' if one else 'engines'} for "
+                       f"{src.titles(kept)} and keeps polling {'it' if one else 'them'}. If you "
+                       "never polled one of your own, go on with the managed "
+                       f"{'engine' if one else 'engines'}.")
+        return Held(" ".join(why), without)
     try:
         Vault(env).check(creatable=not holds_sealed(conn))
     except KeyProblem as e:
@@ -1467,6 +1473,12 @@ def _file_decides(conn: sqlite3.Connection, env: Mapping[str, str]) -> bool:
         return not read(conn).seeded and "sources" in (site_file(env) or {})
     except BadSettings:
         return False
+
+
+def file_with_sources(conn: sqlite3.Connection, env: Mapping[str, str]) -> str | None:
+    """The settings file that the first start, still to come, takes the
+    sources from, or None."""
+    return str(settings_file(env)) if _file_decides(conn, env) else None
 
 
 def starts_empty(conn: sqlite3.Connection, env: Mapping[str, str]) -> bool:

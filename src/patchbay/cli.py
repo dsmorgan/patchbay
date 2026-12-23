@@ -799,6 +799,7 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     held = None
     had = True              # the database owned the sources before this import
     moved: set[str] = set()     # ... or else the ones that move now
+    from_file = None            # the first start's settings file, if they come from it
     # the logins' passwords (#356), each from the variable its entry names,
     # with their enable passwords (#426)
     passwords: dict[str, str | settings_store.Typed] = {}
@@ -868,6 +869,7 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                 if not settings_store.read(conn).seeded:
                     settings_store.site_file(env)
                 had = "sources" in settings_store.read(conn).doc
+                from_file = settings_store.file_with_sources(conn, env)
                 old, saved, vault = settings_store.preview(conn, env)
                 new, entered = apply(old, saved, vault, conn)
                 changes = settings_store.diff(old, new)
@@ -891,6 +893,7 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                 conn.execute("PRAGMA busy_timeout = 30000")   # a poll may be writing
                 db.init(conn)
                 had = "sources" in settings_store.read(conn).doc
+                from_file = settings_store.file_with_sources(conn, env)
                 changes = settings_store.change_sources(
                     conn, env, settings_store.COMMAND_LINE,
                     lambda old, saved: apply(old, saved, Vault(env), conn),
@@ -939,11 +942,17 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     carried = [var for var in unread if sources.VARS[var] in moved]
     unread = [var for var in unread if var not in carried]
     if carried:
-        move, remove = (("would move", "would remove") if args.dry_run else ("moved", "removed"))
-        what = (f"and the file then {remove} these sources, because it doesn't list them"
-                if "sources" in doc else "and the file, which has no sources, changes none of them")
-        print(f"{move} from the env file into the database: {', '.join(carried)}, {what}",
-              file=sys.stderr)
+        names = {sources.VARS[var] for var in carried}
+        if "sources" not in doc:
+            what = "and the file, which has no sources, changes none of them"
+        else:
+            did = "would then remove" if args.dry_run else "then removed"
+            what = f"and the file {did} these sources, because it doesn't list them"
+        move = "would move" if args.dry_run else "moved"
+        where = (f"from the env file into the database: {', '.join(carried)}" if not from_file else
+                 f"into the database from {from_file}, the settings file of the first start: "
+                 f"{sources.titles(names)}")
+        print(f"{move} {where}, {what}", file=sys.stderr)
     if unread:
         print(f"not imported, because the file doesn't list the source: {', '.join(unread)}",
               file=sys.stderr)

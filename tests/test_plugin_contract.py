@@ -981,6 +981,14 @@ def installs_from_pypi(text: str) -> bool:
     text = re.sub(r"""(["'])[ \t]*\n[ \t]*[rfb]{0,2}\1""", "", text)     # a split Python string
     for command in _INSTALLS.finditer(text):
         words = re.findall(_ARGUMENT, _ARGUMENTS.match(text, command.end())[0])
+        named = [w.split("=", 1)[1] for w in words if w.startswith(("--from=", "--spec="))]
+        named += [w for option, w in zip(words, words[1:]) if option in ("--from", "--spec")]
+        if named:       # that is the package, and what follows is the command to run
+            words = named
+        elif command[0].endswith("inject"):     # the first name is the app to add to
+            app = next((w for w in words if not w.startswith("-")), None)
+            if app:
+                words.remove(app)
         for i, word in enumerate(words):
             # `patchbay @ git+...` names where it comes from
             if _BARE.fullmatch(word.strip("'\"")) and words[i + 1:i + 2] != ["@"]:
@@ -993,7 +1001,9 @@ def installs_from_pypi(text: str) -> bool:
     ".venv/bin/pip install pytest patchbay", "pip install \\\n  patchbay", "pip install\npatchbay.",
     "pip install --index-url https://example.net/simple \\\n  patchbay", "uv add patchbay",
     "uv pip install patchbay", "uv tool install patchbay", "uvx patchbay", "pipx install patchbay",
-    "pipx run patchbay web", 'print("pip install "\n      "patchbay[web]")'])
+    "pipx run patchbay web", "uvx --from patchbay patchbay",
+    "pipx run --spec=patchbay patchbay", "pipx inject app patchbay",
+    'print("pip install "\n      "patchbay[web]")'])
 def test_the_install_guard_sees(line):
     assert installs_from_pypi(line)
 
@@ -1004,7 +1014,11 @@ def test_the_install_guard_sees(line):
     "pip install patchbay @ git+https://github.com/dsmorgan/patchbay",
     'print("pip install "\n      "\'patchbay[web] @ git+https://github.com/dsmorgan/patchbay\'")',
     "uv add git+https://github.com/dsmorgan/patchbay", "pip install patchbay-acme",
-    'pip install -e ".[test]"', "`pip install` puts patchbay in a venv"])
+    'pip install -e ".[test]"', "`pip install` puts patchbay in a venv",
+    "uvx --from git+https://github.com/dsmorgan/patchbay patchbay web",
+    "uv tool run --from 'patchbay @ git+https://github.com/dsmorgan/patchbay' patchbay web",
+    "pipx run --spec git+https://github.com/dsmorgan/patchbay patchbay",
+    "pipx inject patchbay patchbay-acme"])
 def test_the_install_guard_allows(line):
     assert not installs_from_pypi(line)
 

@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from patchbay import attention, db, release, source_kinds
+from patchbay import attention, db, release, settings_store, source_kinds
 from patchbay import normalize as nm
 from patchbay.config import load_settings
 
@@ -347,6 +347,44 @@ def test_a_source_that_stopped_answering_holds_no_client_for_long(conn, monkeypa
     assert _wifi_poll(conn, "mine", {}) == 0
     later = db.now() + nm.EVIDENCE_TTL + 1
     monkeypatch.setattr(db, "now", lambda: later)
+    assert _wifi_poll(conn, "mine", {}) == 1 and _place(conn) is None
+
+
+def test_a_source_that_names_no_access_point_holds_no_client_on_anothers(conn):
+    db.upsert_device(conn, name="ap1", source="mine", role="ap")
+    _wifi_poll(conn, "mine", {1: "ap1"})
+    with db.writing_as("other"):
+        assert _wifi_poll(conn, "other", {1: None}) == 0 and _place(conn) == "ap1"
+    assert _wifi_poll(conn, "mine", {}) == 1 and _place(conn) is None
+
+
+def test_a_place_is_remembered_while_its_source_names_none(conn):
+    db.upsert_device(conn, name="rtr1", source="librenms", role="router")
+    _wifi_poll(conn, "mine", {1: "rtr1"})
+    for _ in range(2):
+        assert _wifi_poll(conn, "mine", {1: None}) == 0 and _place(conn) == "rtr1"
+    assert _wifi_poll(conn, "mine", {}) == 1 and _place(conn) is None
+
+
+def test_a_list_from_ahead_of_the_clock_holds_nothing(conn, monkeypatch):
+    db.upsert_device(conn, name="ap1", source="mine", role="ap")
+    real = db.now
+    _wifi_poll(conn, "mine", {1: "ap1"})
+    monkeypatch.setattr(db, "now", lambda: real() + 30 * 86400)
+    _wifi_poll(conn, "other", {1: "ap1"})
+    monkeypatch.setattr(db, "now", real)
+    assert _wifi_poll(conn, "mine", {}) == 1 and _place(conn) is None
+
+
+def test_a_list_counts_for_two_long_poll_intervals(conn, monkeypatch):
+    settings_store.change(conn, {}, "test", lambda doc: {**doc, "poll_interval": 3 * 3600})
+    db.upsert_device(conn, name="ap1", source="mine", role="ap")
+    real = db.now
+    _wifi_poll(conn, "mine", {1: "ap1"})
+    _wifi_poll(conn, "other", {1: "ap1"})
+    monkeypatch.setattr(db, "now", lambda: real() + 3 * 3600 + 60)
+    assert _wifi_poll(conn, "mine", {}) == 0 and _place(conn) == "ap1"
+    monkeypatch.setattr(db, "now", lambda: real() + 6 * 3600 + 60)
     assert _wifi_poll(conn, "mine", {}) == 1 and _place(conn) is None
 
 

@@ -44,7 +44,7 @@
     {% if sources.lost_key %}<p>{% if sources.lost_key != sources.held|string %}{{ sources.lost_key }} {% endif %}Fix that first. Until then, you can't set
     up a plugin either.{% if sources.delete_sealed %} If the key file is gone for good, {{ sources.delete_sealed }}{% endif %}</p>
     {% elif sources.kinds %}<p>You can still set up a plugin here. Its settings are never in the env file.</p>{% endif %}
-    {% if sources.without %}<p><button type="button" class="go" data-do="start" data-without='{{ sources.held.without|tojson }}'>Go on without {{ sources.without }}</button>
+    {% if sources.without %}<p><button type="button" class="go" data-do="start" data-without='{{ sources.held.without|tojson }}'>{{ sources.without }}</button>
     <span class="msg" role="alert"></span></p>{% endif %}{% endcall %}
   {% endif %}
   {% if sources.unlisted %}

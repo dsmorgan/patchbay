@@ -1613,22 +1613,74 @@ def test_an_import_that_moves_the_sources_says_so(path, clean_env, capsys, dry, 
         assert "from the env file" not in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("engine, lines", [
-    ("librenms", {}),
-    ("librenms", {"LIBRENMS_URL": "https://librenms.example.net"}),     # one that you typed
-])
-def test_a_managed_engine_holds_no_source_back(path, clean_env, tmp_path, monkeypatch,
-                                               engine, lines):
-    """#657: Settings offered to go on without the engine that patchbay runs."""
+@pytest.fixture()
+def monitor(clean_env, tmp_path, monkeypatch):
+    """The stack's link volume, with a good file until the test removes it."""
     from patchbay import managed
 
     link = tmp_path / "link"
     link.mkdir()
+    (link / managed.MONITOR_FILE).write_text(json.dumps(
+        {"format": 1, "role": "monitor", "engine": "librenms", "address": "http://monitor:8000",
+         "token": TOKEN, "token_id": 1}))
     monkeypatch.setattr(managed, "LINK_DIR", str(link))
     monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", str(tmp_path / "none"))
-    env(clean_env, lines)
+    return link / managed.MONITOR_FILE
+
+
+def polled(path, *names):
     with pdb.connect(path) as c:
         pdb.init(c)
-        pdb.save_configured_sources(c, [engine, "unifi"])
-        held = store.why_not_moved(c, environment())
-    assert held.without == (("unifi",) if not lines else ("librenms", "unifi"))
+        pdb.save_configured_sources(c, names)
+
+
+@pytest.mark.parametrize("file", ["good", "broken", "missing"])
+def test_a_managed_engine_moves_nothing_on_its_own(opened, clean_env, monitor, file):
+    """This service may lack the address of a LibreNMS of your own, which only
+    the poller's environment has: the others must not move without it."""
+    if file == "broken":
+        monitor.write_text("{")
+    elif file == "missing":
+        monitor.unlink()
+    env(clean_env, {k: ENV[k] for k in ("UNIFI_URL", "UNIFI_USER", "UNIFI_PASS")})
+    polled(opened, "librenms", "unifi")
+    cli._start_settings()
+    assert "sources" not in stored(opened).doc
+
+
+@pytest.mark.parametrize("file, others, button", [
+    ("good", [], "Go on with the managed engine"),
+    ("good", ["unifi"], "Go on without UniFi"),
+    ("broken", [], "Go on without LibreNMS")])
+def test_settings_offers_no_going_on_without_a_managed_engine(
+        opened, client, clean_env, monitor, file, others, button):
+    """#657. A link file that patchbay can't read is no engine that it polls."""
+    if file == "broken":
+        monitor.write_text("{")
+    polled(opened, "librenms", *others)
+    body = html.unescape(client.get("/settings/sources").text)
+    assert f">{button}</button>" in body
+    assert ("If you don't need LibreNMS anymore" in body) == (file == "broken")
+    assert ("patchbay runs the engine for LibreNMS" in body) == (file == "good")
+    r = go_on(client, "librenms", *others)      # the decision is still the user's
+    assert r.status_code == 200 and "Reload" not in r.text
+    assert stored(opened).doc["sources"] == []
+
+
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]])
+def test_an_import_says_that_the_first_starts_file_gave_the_sources(
+        opened, clean_env, tmp_path, capsys, dry):
+    """No env line moved: PATCHBAY_SETTINGS_FILE had them."""
+    with pdb.connect(opened) as c:
+        pdb.init(c)
+    first = tmp_path / "first.toml"
+    first.write_text(FILE.format(ENV["LIBRENMS_URL"]))
+    env(clean_env, {"PATCHBAY_SETTINGS_FILE": str(first), "LIBRENMS_TOKEN": TOKEN})
+    other = tmp_path / "other.toml"
+    other.write_text("sources = []\n")
+    assert cli.main(["settings", "import", str(other), *dry]) == 0
+    err = capsys.readouterr().err
+    then = "would then remove" if dry else "then removed"
+    assert f"into the database from {first}, the settings file of the first start: LibreNMS, " \
+           f"and the file {then} these sources" in err
+    assert "from the env file" not in err and "not imported" not in err
