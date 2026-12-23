@@ -470,6 +470,7 @@ def held_text(conn: sqlite3.Connection, oid: str,
 def held_timeline(conn: sqlite3.Connection,
                   per_node: int | None = OX_TIMELINE_PER_NODE) -> list[dict]:
     entries = []
+    methods = {(h["device"], h["source"]): h["method"] for h in held_histories(conn)}
     for device in held_devices(conn):
         for v in held_versions(conn, device)[:per_node]:
             href = f"/configs/{quote(device, safe='')}?v={v['oid']}"
@@ -481,7 +482,8 @@ def held_timeline(conn: sqlite3.Connection,
                             "oid": v["oid"], "prev": v["prev"],
                             "date": v["date"], "ts": v["ts"],
                             "message": v["message"], "author": v["author"],
-                            "data_source": v["source"], "href": href})
+                            "data_source": v["source"], "href": href,
+                            "method": methods.get((device, v["source"]))})
     return entries
 
 
@@ -604,6 +606,17 @@ def device_rows(nodes: list[dict], canon: set[str]) -> list[dict]:
         row["dot"] = max((b["dot"] for b in row["backups"]), key=_DOT_RANK.get)
         row["page"] = row["backups"][0]["page"]
     return out
+
+
+def name_histories(entries: list[dict], devices: list[dict]) -> bool:
+    """Give each entry of a device that more than one source backs up `history`,
+    the name that device_rows has for its source. True if any has one."""
+    several = {d["label"].lower() for d in devices
+               if len({b["method"] for b in d["backups"]}) > 1}
+    for e in entries:
+        e["history"] = (e.get("method") or "config backup engine"
+                        if (e["label"] or e["node"]).lower() in several else None)
+    return any(e["history"] for e in entries)
 
 
 def merged_timeline(entries: list[dict]) -> tuple[list[dict], bool]:

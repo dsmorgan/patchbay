@@ -8,13 +8,13 @@ change and its value is never stored. What counts as one:
 - everything in an object that has a `value` (_VALUE) and, at any depth beside it,
   a key or a text that names a secret: `{"name": "password", "value": "..."}`,
   `{"is_secret": true, "value": "..."}`;
-- everything beside a label (_LABEL) that names one;
+- everything beside a label (_LABEL, _TEXT_LABEL) that names one;
 - what follows a name in a list, and both items of two: `["password", "..."]`;
 - any other string, a key or a value, that names a secret, whole: `pin 4711`
   doesn't say which part is the secret;
-- in a string that names none, the logins and tokens in its URLs. If it holds
-  anything else that a line of a config would lose (snapshot.scrub_config), the
-  whole string.
+- in a string that names none, the logins and tokens in its URLs. If it holds a
+  token (_TOKEN), or anything else that a line of a config would lose
+  (snapshot.scrub_config), the whole string.
 
 One check decides what names a secret: _Rules.names. It's broad, and it stays
 broad: each time that a rule here was narrowed to keep something readable, a
@@ -55,6 +55,10 @@ _WANTED = ("a config document must be a dict or a list, or text that holds a JSO
 # reader needs most first. `hostname` and `username` don't match
 _LABELS = ("name", "key", "field", "option", "param", "parameter", "property", "attribute",
            "attr", "variable", "var", "setting", "id", "label", "title", "type", "kind")
+# These are labels only with a text, or a list of them. A tree of `nodes` or a list
+# of `items` holds the config itself
+_TEXT_LABELS = ("tag", "element", "node", "path", "xpath", "prompt", "column", "item",
+                "definition", "question")
 # a key whose value is one, when something beside it says of what
 _VALUES = "value|val|data|content|default|setting"
 
@@ -67,12 +71,20 @@ def _ends_with(words: str, whole: str) -> re.Pattern:
 
 
 _LABEL = _ends_with("|".join(_LABELS), "n|k")
+_TEXT_LABEL = _ends_with("|".join(_TEXT_LABELS), "tagname")
 _VALUE = _ends_with(_VALUES, r"v|\$|_|[#$_]text")       # XML parsers write `#text` or `$`
 _WORD = re.compile(r"[\w-]+")
 # Names that redact_xml doesn't know. They can't go there: OPNsense's stored
 # history would change
 _MORE_NAMES = re.compile(r"communit(?:y|ies)|bearer|encrypted|sensitive|jwt|cookie|"
-                         r"(?:^|[-_])wep(?:$|[-_\d])", re.I)
+                         r"csrf|phrase|activation[-_]?code|session[-_]?ids?(?-i:(?![a-z]))|"
+                         r"(?:^|[-_\d]|(?-i:(?<=[a-z])(?=[A-Z])))(?:wep|creds?|pmk|sae|wpa|sid|ticket)"
+                         r"(?:$|[-_\d]|(?-i:(?=[A-Z])))", re.I)
+# Tokens that their form gives away: a JWT, GitHub's, an AWS key's ID, and a login in
+# base64. The word after `Basic` needs a capital inside, a digit, or a `=`, or it can
+# be any word
+_TOKEN = re.compile(r"\beyJ[\w-]+\.eyJ[\w-]+\.|\bgh[opsur]_[A-Za-z0-9]{16}|\bAKIA[A-Z0-9]{16}\b|"
+                    r"\b[Bb]asic\s+(?=[A-Za-z0-9+/]*(?:[a-z0-9+/][A-Z]|\d|=))[A-Za-z0-9+/]{8}")
 
 # Words that hold a secret's name by chance
 _NO_NAMES = {"authoritative"}
@@ -221,6 +233,12 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _flat(value: Any) -> bool:
+    """A text, or a list with nothing below its items."""
+    return isinstance(value, str) or isinstance(value, list) and not any(
+        isinstance(v, (dict, list)) for v in value)
+
+
 class _Rules:
     def __init__(self, key: bytes, secrets: Iterable[str] = (), mask: Mask = None) -> None:
         self.key, self.mask, secrets = key, mask, list(secrets)
@@ -230,7 +248,7 @@ class _Rules:
             rf"(?-i:(?<=[a-z0-9]){re.escape(s[:1].upper() + s[1:])}s?(?![a-z0-9]))")]
         self.more = re.compile("|".join(more), re.I) if more else None
         self.added = {s.lower() for s in secrets}
-        self.known: dict[int, tuple[Any, bool]] = {}
+        self.known: dict[tuple[int, bool], tuple[Any, bool]] = {}
 
     def names(self, text: str) -> bool:
         """Whether a word of `text` is, or holds, a secret's name."""
@@ -239,16 +257,25 @@ class _Rules:
                    and w.lower() not in _NO_NAMES
                    for w in _WORD.findall(text)) or bool(self.more and self.more.search(text))
 
-    def says(self, value: Any) -> bool:
-        """Whether a key or a text in `value`, at any depth, names a secret."""
+    def says(self, value: Any, own: bool = False) -> bool:
+        """Whether a key or a text in `value`, at any depth, names a secret. With
+        `own`, a key that holds its own secret doesn't count, nor what is below it:
+        `{"password": "..."}` does not, and `{"password": true}` does."""
         if isinstance(value, str):
             return self.names(value)
         if not isinstance(value, (dict, list)):
             return False
-        if id(value) not in self.known:     # each level asks about all that is below
-            self.known[id(value)] = value, any(map(self.says, value)) or (
-                isinstance(value, dict) and any(map(self.says, value.values())))
-        return self.known[id(value)][1]
+        at = id(value), own
+        if at not in self.known:            # each level asks about all that is below
+            if isinstance(value, list):
+                found = any(self.says(v, own) for v in value)
+            elif own:
+                found = any(not v or isinstance(v, (bool, int, float)) if self.names(k)
+                            else self.says(v, own) for k, v in value.items())
+            else:
+                found = any(self.names(k) or self.says(v) for k, v in value.items())
+            self.known[at] = value, found
+        return self.known[at][1]
 
     def readable(self, text: str) -> bool:
         """Whether `text` is a name on the list, and so no secret."""
@@ -282,9 +309,11 @@ class _Rules:
 
     def beside(self, value: dict) -> tuple[bool, str | None]:
         """Whether something in this object says that the rest is a secret, and
-        the key of the one label that stays readable."""
-        labels = {k: (m[1] or m[2] or m[3]).lower() for k in value if (m := _LABEL.search(k))}
-        named = any(self.says(value[k]) for k in labels
+        the key of the one label that stays readable. A label in the plural, such
+        as an inventory's `custom_fields`, can hold a secret of its own."""
+        labels = {k: (m[1] or m[2] or m[3]).lower() for k, v in value.items()
+                  if (m := _LABEL.search(k) or (_flat(v) and _TEXT_LABEL.search(k)))}
+        named = any(self.says(value[k], own=k[-1] in "sS") for k in labels
                     if (k.lower(), value[k]) != ("type", "pass"))    # a firewall's rule
         naming = [k for k in value if self.names(k) or self.says(value[k])]
         named = named or any(k != v for v in value if _VALUE.search(v) for k in naming[:2])
@@ -322,7 +351,9 @@ class _Rules:
             return stamp(text, self.key)
         out = "".join(_scrub_urls(part, self.key)[0] for part in re.split(r"(\r\n|\r|\n)", text))
         rest = scrub_config(out, keep_stamps=True, key=self.key)[0]
-        return out if rest.splitlines() == out.splitlines() else stamp(text, self.key)
+        if _TOKEN.search(out) or rest.splitlines() != out.splitlines():
+            return stamp(text, self.key)
+        return out
 
     def inner(self, text: str) -> str | None:
         """A document inside a string, redacted, or None if `text` isn't one.

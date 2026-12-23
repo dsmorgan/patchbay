@@ -664,5 +664,16 @@ def test_a_keep_with_no_known_name_is_refused(conn):
     with pytest.raises(ValueError, match="keep"):
         db.retire_devices(conn, source="mine", keep=["typo"])
     assert conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0] == 4
+    # another source's device says nothing about this one's names
+    with pytest.raises(ValueError, match="keep"):
+        db.retire_devices(conn, source="mine", keep=["fw1.example.net"])
     # a VM of this source can be another one's device
-    assert db.retire_devices(conn, source="mine", keep=["fw1.example.net"]) == ["sw0", "sw1", "sw2"]
+    assert db.retire_devices(conn, source="mine", keep=["fw1.example.net", "sw0.example.net"]) == [
+        "sw1", "sw2"]
+
+
+def test_a_built_in_sources_devices_can_all_be_anothers(conn):
+    """LibreNMS polls every AP, and UniFi's only own record is a stale one."""
+    db.upsert_device(conn, name="ap1", source="librenms", role="ap")
+    db.upsert_device(conn, name="ap2", source="unifi", role="ap")
+    assert db.retire_devices(conn, source="unifi", keep=["ap1"]) == ["ap2"]

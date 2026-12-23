@@ -177,7 +177,7 @@ These upsert by natural key, so repeated polls converge:
 
 | Helper | Key | Notes |
 |---|---|---|
-| `db.upsert_device(conn, name=…, source=…, **fields)` | name | returns device id; `None` fields mean "no opinion" and never overwrite |
+| `db.upsert_device(conn, name=…, source=…, **fields)` | name | returns device id; `None` fields mean "no opinion" and never overwrite. patchbay sets `last_seen` itself |
 | `db.upsert_interface(conn, device_id=…, name=…, **fields)` | (device, name) | speeds in bps; use `""` (not `None`) to clear a text field. An `up` port's `speed_bps`, if it can be a link's rate (`ports.link_rate`), also sets `last_speed_bps`, which a down port keeps. Pass `last_speed_bps` for a down port only when your source reports the speed it ran at: it fills only a gap, and what patchbay saw wins. Pass `rated_speed_bps` when the port's name states its class (`ports.rated_speed`), `0` to clear it |
 | `db.upsert_link(conn, a_device=…, a_interface=…, b_device=…, b_interface=…, source=…)` | whole row | stored direction-normalized; `"?"` = unknown port |
 | `db.upsert_endpoint(conn, mac=…, source=…, **fields)` | mac | MAC lowercased; `None` fields never overwrite; a `hostname` you pass replaces a name IPAM lent, and IPAM stops refreshing it |
@@ -213,7 +213,7 @@ These remove what your source no longer lists. `keep` is what it lists now:
 
 | Helper | What it removes |
 |---|---|
-| `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names. Raises `ValueError` when you have devices and `keep` names none of them, because `keep` then probably holds IDs or labels |
+| `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names. Raises `ValueError` when you have devices and `keep` names none of them, because `keep` then probably holds IDs or labels. Another source's device doesn't count |
 | `db.retire_interfaces(conn, source=…, device=…, prefix=…, keep=[port, …])` | the device's ports whose names start with `prefix`, such as `Network adapter `. A port that LibreNMS reports stays. After a `prefix` that ends in a digit, a longer number doesn't match: `Network adapter 1` leaves `Network adapter 10` alone |
 | `db.retire_clients(conn, source=…, keep=[mac, …])` | nothing: it takes a wireless client that left off your access points. The client keeps its name and address |
 
@@ -293,16 +293,21 @@ db.save_config(conn, source=NAME, device="fw1", document=config,
   it stores anything, so a changed password still shows as a change. It hides:
   - everything below a key such as `password`, `psk`, or `api_key`
   - everything beside something that names one, as in
-    `{"name": "password", "value": "…"}` or `{"is_secret": true, "value": "…"}`
+    `{"name": "password", "value": "…"}`, `{"path": "/wifi/psk", "new": "…"}`, or
+    `{"is_secret": true, "value": "…"}`
   - every later item in a list, as in `["set", "password", "…"]`
   - all of a key or a text that names a secret, as in `password 1234`, because
     patchbay can't tell which part is the secret. Text such as
     `aaa authentication login default` goes too
-  - logins and tokens in URLs, and a text that holds a key block or a hash
+  - logins and tokens in URLs, and a text that holds a key block, a hash, or a
+    token with a form of its own: a JSON Web Token, a GitHub token, an AWS access
+    key ID, or `Basic` with a login in base64
+  - every text that holds one of your plugin's declared secrets, but only during a
+    poll. A call from anywhere else, such as your own script, doesn't know them
 - **It hides more than the secrets.** In an object with a key such as `value`,
   `data`, `content`, `default`, or `settings`, one name of a secret at any depth
-  hides the whole object. The same goes for a `name`, `type`, or `options` that
-  names one. So don't pass a config whose sections are called that at the top:
+  hides the whole object. The same goes for a `name`, `type`, or `option` that
+  names one, and for a `path`, `tag`, `prompt`, or `columns` whose text does. So don't pass a config whose sections are called that at the top:
   rename them, or call `db.save_config` with the sections in a list. A hidden
   value still shows as a change.
 - `secrets=["pin", …]` adds field names that are secrets in your source. It never
@@ -311,11 +316,20 @@ db.save_config(conn, source=NAME, device="fw1", document=config,
   field in `secrets`. Examples:
   - a password under the key `note`
   - a login without a scheme, such as `admin:…@host`
-  - names and values in separate lists or rows, such as
-    `{"columns": ["user", "password"], "rows": [["admin", "…"]]}`
+  - names and values in separate rows or lists, such as
+    `[["user", "password"], ["admin", "…"]]` or `[["psk"], "…"]`
   - an item before the name, in a list of three or more
   - a value in one object whose name is in another, such as
     `[{"name": "password"}, {"value": "…"}]`
+  - a value beside a command or a description that names it, such as
+    `{"cmd": "set password", "arg": "…"}`. If the value's key is `value`, `data`,
+    or the like, patchbay hides it
+  - what is beside a list of fields that holds a secret of its own, such as
+    `{"fields": {"password": "text"}, "current": "…"}`. patchbay hides only what is
+    below `password`
+  - what is beside `"type": "pass"`, which is a firewall's rule, and the word
+    `authoritative`
+  - a name in another language or alphabet, such as `Kennwort`
   - a command's short option, such as `-p`
 - Leave out what changes on its own, such as a counter, a lease, or the time of
   the export. Each revision after the first raises the **config-changed** alert.

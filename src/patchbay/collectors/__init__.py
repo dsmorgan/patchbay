@@ -348,10 +348,10 @@ def check_configured(name: str, collector: Collector,
     own check, which it may leave out, runs only then."""
     known = declaration(collector)
     if known and known.fields:
-        if name not in (getattr(settings, "plugins", None) or {}):
-            return False, None
-        if not known.checks:
-            return True, None
+        there = name in (getattr(settings, "plugins", None) or {})
+        if not there or not known.checks:
+            _CHECK_LOGGED.discard(name)     # no check runs, so none fails
+            return there, None
     try:
         found = bool(collector.configured(settings))
     except PLUGIN_ERRORS as e:

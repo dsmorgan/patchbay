@@ -342,7 +342,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
         try:
             # a server can echo what it was sent (#644)
             mask = masker(settings, name) if name in settings.plugins else None
-            with db.writing_as(name, mask):
+            with db.writing_as(name, mask, present=configured):
                 summary = collector.collect(settings, conn)
             if mask:
                 db.mask_raw(conn, name, began, mask)

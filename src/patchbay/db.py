@@ -1865,19 +1865,24 @@ def snapshot_failures(conn: sqlite3.Connection) -> list[dict]:
 _WRITER: ContextVar[str | None] = ContextVar("patchbay_writer", default=None)
 # takes the writer's own declared secrets out of a text (sources.masker)
 _MASK: ContextVar[Callable[[str], str] | None] = ContextVar("patchbay_mask", default=None)
+# the sources that this poll found, which the stored list has only after it
+_PRESENT: ContextVar[frozenset[str]] = ContextVar("patchbay_present", default=frozenset())
 
 
 @contextmanager
-def writing_as(name: str, mask: Callable[[str], str] | None = None) -> Iterator[None]:
+def writing_as(name: str, mask: Callable[[str], str] | None = None,
+               present: Iterable[str] = ()) -> Iterator[None]:
     """The poll runs each collector's collect() in this, so that a helper can
     refuse rows under another source's name, and save_config can find the
-    plugin's own secrets, which `mask` takes out of a text."""
-    tokens = _WRITER.set(name), _MASK.set(mask)
+    plugin's own secrets, which `mask` takes out of a text. `present` names the
+    sources that are configured now (_gone_sources)."""
+    tokens = _WRITER.set(name), _MASK.set(mask), _PRESENT.set(frozenset(present))
     try:
         yield
     finally:
         _WRITER.reset(tokens[0])
         _MASK.reset(tokens[1])
+        _PRESENT.reset(tokens[2])
 
 
 def _own(source: Any, *also: str) -> None:
@@ -2379,7 +2384,7 @@ def _stored_names(conn: sqlite3.Connection, names: Iterable[str]) -> set[str]:
 def _gone_sources(conn: sqlite3.Connection, source: str) -> tuple[str, ...]:
     """The other sources that patchbay knows and that someone removed, renamed,
     or turned off, as of the last poll. Nobody else would ever release their
-    rows. A plugin that doesn't work now (BROKEN_SOURCES) isn't gone: it finds
+    rows. One that this poll is the first to find is there. A plugin that doesn't work now (BROKEN_SOURCES) isn't gone: it finds
     its rows when it works again. Never one of patchbay's own words for a
     source, such as `trunk`, and none before a poll has stored its list. A
     built-in source never takes a row over from another built-in one, as
@@ -2395,6 +2400,7 @@ def _gone_sources(conn: sqlite3.Connection, source: str) -> tuple[str, ...]:
         return ()
     built_in = source_kinds.built_in()
     return tuple(sorted(set(source_kinds.read(conn).sources) - set(configured) - {source}
+                        - _PRESENT.get()
                         - set(broken) - (set(built_in) if source in built_in else set())))
 
 
@@ -2924,16 +2930,21 @@ def retire_devices(conn: sqlite3.Connection, *, source: str, keep: Iterable[str]
     Neither None nor an empty `keep` deletes anything: a source that fails can
     answer with an empty list, and a device takes its ports, places, and
     history with it. So the last device of a source stays. A `keep` that matches
-    no stored device is refused: its names are wrong, and every device would go.
-    Save the devices first. Never commits."""
+    none of the source's own devices is refused: its names are probably wrong, and
+    every device would go. Save the devices first. A built-in source can match
+    any device, because LibreNMS can own every AP that UniFi lists. Never commits."""
+    from . import source_kinds
+
     _source(source)
     names, only = _names_in("keep", keep), _names_in("roles", roles)
     if not names:
         return []
     known = _stored_names(conn, names)
     stored = [(r[0], r[1]) for r in conn.execute("SELECT name, source FROM devices")]
-    if any(s == source for _, s in stored) and not any(n in known for n, _ in stored):
-        raise ValueError("no name in keep is a stored device's, so every device would go. "
+    counts = {source} if source not in source_kinds.built_in() else {s for _, s in stored}
+    if any(s == source for _, s in stored) and not any(
+            n in known and s in counts for n, s in stored):
+        raise ValueError("no name in keep is one of your stored devices, so all of them would go. "
                          "Call upsert_device first, with the same names")
     return drop_devices(conn, source=source, known=known, roles=only)
 
