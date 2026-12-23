@@ -204,7 +204,7 @@ class VsphereCollector:
                 "ethernet_card": vim.vm.device.VirtualEthernetCard}
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
-        from ..normalize import canonical_name, forget_links, stored_name_resolver
+        from ..normalize import canonical_name, stored_name_resolver
 
         # the DNS fallback, for pyVmomi's connections to vCenter (#307)
         with dns_fallback.connecting(dns_fallback.scope_for(settings, NAME)):
@@ -232,7 +232,7 @@ class VsphereCollector:
             nonlocal n_tags
             if not mac or vid is None or vid == NO_VLAN:
                 return
-            tag_rows.append((mac.lower(), vid, pgname, NAME))
+            tag_rows.append((mac, vid, pgname))
             n_tags += 1
 
         live_hosts: set[str] = set()
@@ -378,6 +378,8 @@ class VsphereCollector:
         # column: a port with a value that this collector never writes is
         # one that another collector reports too (LibreNMS over SNMP uses
         # the same names), and stays.
+        # By hand, not with db.retire_interfaces: which of a shared device's
+        # names hold the hint is a question that only this collector has.
         for has, rows in filter(None, host_ports.values()):
             for dev in rows:
                 for i in conn.execute(
@@ -402,7 +404,6 @@ class VsphereCollector:
         # have, and the device rows they're on. None for a name with a VM
         # that vCenter can't read.
         adapters: dict[str, tuple[set[str], set[str]] | None] = {}
-        network_roles = {"firewall", "switch", "router", "ap", "hypervisor"}
         for vm in inv["vms"]:
             vc_vm, config, vc_host = vm["name"], vm["config"], vm["host"]
             vm_name = resolve(vc_vm)
@@ -418,29 +419,16 @@ class VsphereCollector:
             # by any spelling: a firewall its own collector calls "fw1" is
             # still that device when vCenter calls the VM "FW1"
             existing = _stored_row(conn, vc_vm)
-            if existing and existing["role"] in network_roles:
+            vm_id = db.upsert_vm(
+                conn, name=vm_name, source=NAME, host=host_name, status=status,
+                mgmt_ip=vm["ip"], os=(config.guestFullName if config else None))
+            if vm_id is None:
                 vm_name = existing["name"]
                 # a monitored network device that happens to be a VM (a
                 # virtualized firewall): contribute placement + liveness
                 # only — never claim ownership or overwrite its richer
                 # identity from its own collector (vsphere runs last, so
                 # a full upsert here would always win)
-                vm_id = None
-                if status is not None:
-                    conn.execute(
-                        "UPDATE devices SET parent = ?, status = ?, last_seen = ? "
-                        "WHERE name = ?",
-                        (host_name, status, db.now(), vm_name))
-                else:  # placement is identity; liveness stays no-opinion
-                    conn.execute("UPDATE devices SET parent = ? WHERE name = ?",
-                                 (host_name, vm_name))
-            else:
-                vm_id = db.upsert_device(
-                    conn, name=vm_name, source=NAME, role="vm", parent=host_name,
-                    mgmt_ip=vm["ip"],
-                    os=(config.guestFullName if config else None),
-                    status=status,
-                )
             # vNIC MACs matter beyond inventory: a switch port learning
             # them proves the cable leads to this VM's HOST, which is how a
             # hypervisor uplink gets identified when LLDP/CDP is silent (see
@@ -488,10 +476,8 @@ class VsphereCollector:
                     # integration to a working install leaves "Network
                     # adapter 1..6" alongside vmx0..5 forever — and adding
                     # integrations later is exactly what the README invites.
-                    conn.execute(
-                        "DELETE FROM interfaces WHERE name = ? AND device_id = "
-                        "(SELECT id FROM devices WHERE name = ?)",
-                        (label, vm_name))
+                    db.retire_interfaces(conn, source=NAME, device=vm_name,
+                                         prefix=label, keep=())
             # every address the guest tools report, on each NIC, for the
             # address lists (#579): shown, never judged. A NIC the guest
             # reports with no address has none now
@@ -507,11 +493,8 @@ class VsphereCollector:
         # the interfaces that another collector reports for the guest.
         for labels, rows in filter(None, adapters.values()):
             for dev in rows:
-                gone = [(i["id"],) for i in conn.execute(
-                    "SELECT id, name FROM interfaces WHERE name LIKE 'Network adapter %' "
-                    "AND device_id = (SELECT id FROM devices WHERE name = ?)", (dev,))
-                    if i["name"] not in labels]
-                conn.executemany("DELETE FROM interfaces WHERE id = ?", gone)
+                db.retire_interfaces(conn, source=NAME, device=dev,
+                                     prefix="Network adapter ", keep=labels)
         db.save_raw(conn, source=NAME, endpoint="vms", payload=vms)
         n_addrs = db.save_addresses(conn, source=NAME, how="guest",
                                     rows=addr_rows, macs=addr_macs)
@@ -522,45 +505,25 @@ class VsphereCollector:
         # to this collector's rows. The guard is the walk itself: if the
         # host/VM views yielded inventory, an empty tag set is the truth
         # (no tagged port groups), not a hiccup.
-        if n_hosts or n_vms:
-            conn.execute("DELETE FROM vnic_vlans WHERE source = ?", (NAME,))
-            conn.executemany(
-                "INSERT OR REPLACE INTO vnic_vlans (mac, vid, portgroup, source) "
-                "VALUES (?, ?, ?, ?)", tag_rows)
+        db.save_adapter_vlans(conn, source=NAME, rows=tag_rows if n_hosts or n_vms else None)
         # retire VMs vSphere no longer has — deleted guests must not
-        # haunt the inventory. Only rows this collector owns; role='vm'
-        # also catches orphaned rows whose parent went NULL. Never prune
+        # haunt the inventory. Only rows this collector owns. Never prune
         # on an empty listing: a vCenter hiccup returning zero VMs must
         # not wipe the inventory (an actually-empty lab keeps its truth
         # on the first poll after a VM really existed).
         # Compare every form a stored row can carry (names_of): vCenter's
         # spelling alone deleted an FQDN-named VM's canonical row each poll.
-        seen = sorted(set().union(*(names_of(v["name"]) for v in vms)))
-        if seen:
-            where = (f"source = ? AND (parent IS NOT NULL OR role = 'vm') "
-                     f"AND name NOT IN ({','.join('?' * len(seen))})")
-            gone = [r[0] for r in conn.execute(
-                f"SELECT name FROM devices WHERE {where}", (NAME, *seen))]
-            conn.execute(f"DELETE FROM devices WHERE {where}", (NAME, *seen))
-            # ...with their link rows (#549)
-            forget_links(conn, gone)
+        db.drop_devices(conn, source=NAME, roles=("vm",),
+                        known=set().union(*(names_of(v["name"]) for v in vms)))
         # retire hosts vCenter no longer reports, with their interfaces
         # (cascade) and uplink hints. Same empty-listing guard as the VMs.
-        host_names = sorted(set().union(*(names_of(h["name"])
-                                          for h in inv["hosts"])))
-        if host_names:
-            marks = ",".join("?" * len(host_names))
-            gone = [r["name"] for r in conn.execute(
-                "SELECT name FROM devices WHERE source = ? AND role = 'hypervisor' "
-                f"AND name NOT IN ({marks})", (NAME, *host_names))]
-            for name in gone:
-                conn.execute(
-                    "DELETE FROM links WHERE source = 'vsphere-hint' "
-                    "AND (a_device IN (?, ?) OR b_device IN (?, ?))",
-                    hint_devices(name) * 2)
-                conn.execute("DELETE FROM devices WHERE name = ? AND source = ?",
-                             (name, NAME))
-                forget_links(conn, [name])
+        # A hint can also be under the name of the device that the host is
+        for name in db.drop_devices(conn, source=NAME, roles=("hypervisor",), known=set().union(
+                *(names_of(h["name"]) for h in inv["hosts"]))):
+            conn.execute(
+                "DELETE FROM links WHERE source = 'vsphere-hint' "
+                "AND (a_device IN (?, ?) OR b_device IN (?, ?))",
+                hint_devices(name) * 2)
         return (f"{counted(n_hosts, 'host')}, {counted(n_vms, 'vm')}, "
                 f"{counted(n_hints, 'uplink hint')}, {counted(n_tags, 'vnic vlan')}"
                 + (f", {counted(n_addrs, 'guest address', 'guest addresses')}" if n_addrs else ""))
