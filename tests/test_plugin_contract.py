@@ -145,6 +145,7 @@ def picture(conn, own: str, link: str) -> dict:
     text = json.dumps(out, sort_keys=True, default=str)
     for name in {own, link}:
         text = text.replace(f'"{name}"', '"OWN"').replace(f"'{name}'", "'OWN'")
+        text = text.replace(f"reported by {name}", "reported by OWN")
     out = json.loads(text)
     # vSphere's box has its server's name, and a plugin's has its title
     assert out["routed"].pop("virt_name") in (None, "Example Virt")
@@ -230,8 +231,7 @@ def test_a_hypervisor_plugins_own_port_vlans_survive(install, conn):
     """Only the rows worked out from port groups are replaced on each pass."""
     class Bridges(ex.ExampleHypervisor):
         def collect(self, settings, conn):
-            conn.execute("INSERT OR REPLACE INTO port_vlans VALUES "
-                         "('vmhost1', 'nic0', 20, 1, ?)", (self.name,))
+            pdb.save_port_vlans(conn, source=self.name, rows=[("vmhost1", "nic0", 20, True)])
             return super().collect(settings, conn)
 
     network(conn)
@@ -786,6 +786,22 @@ def test_the_examples_use_only_the_documented_contract():
              and isinstance(n.func, ast.Attribute) and getattr(n.func.value, "id", "") == "db"}
     for name in calls - {"now"}:
         assert f"db.{name}(" in docs, name
+
+
+def test_no_example_holds_sql():
+    """The helpers are the contract, and the tables aren't (#643)."""
+    tree = ast.parse(Path(ex.__file__).read_text())
+    assert not [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+                and n.attr.startswith(("execute", "commit", "cursor"))]
+    words = re.compile(r"\b(?:SELECT\s|INSERT\s|UPDATE\s|DELETE\s+FROM|REPLACE\s+INTO)")
+    assert not [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                and isinstance(n.value, str) and words.search(n.value)]
+
+
+def test_every_helper_in_the_docs_exists():
+    docs = (ROOT.parent.parent / "docs" / "collectors.md").read_text()
+    assert [n for n in set(re.findall(r"\bdb\.([a-z_]+)\(", docs))
+            if not callable(getattr(pdb, n, None))] == []
 
 
 NAMES = {*BUILT_IN, "vsphere-hint"}

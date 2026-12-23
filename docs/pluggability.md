@@ -82,10 +82,10 @@ same object:
 | `config_backups` | when the config behind a device's `port_vlans` and `port_roles` rows was backed up, per source and node (null: rows kept without a known time); the device reads as old as its oldest node | config parser |
 | `port_roles` | ports whose job changes how their evidence reads — `monitor-dst` / `monitor-src` (mirror ports), `routed` / `no-vlan` (ports that carry no VLAN: a routed port, or a trunk that allows none), and `lag-member` / `stacking` / `vlans-hidden` (ports never offered as spares) | config parser |
 | `vnic_vlans` | virtual NIC MAC → its port group VLAN, which the guest OS cannot see | hypervisor |
-| `ipam_addresses` | the IPAM address book verbatim (for drift comparison) | IPAM |
+| `ipam_addresses` | the IPAM address book verbatim (for drift comparison), each row with its source | IPAM |
 | `gateways` | WAN/gateway state | firewall |
 | `rate_history` | per-port in/out samples (feeds the 24 h-peak load view), plus error rates for the port canaries and discard rates, which are collected but not judged | NMS (error and discard rates), wireless controller (switch ports and AP uplinks; error and discard rates for switch ports only, by delta of `rx_errors`/`tx_errors` and `rx_dropped`/`tx_dropped`) |
-| `config_revisions` | firewall `config.xml` revisions, with secret-bearing elements replaced by keyed stamps | firewall (OPNsense) |
+| `config_revisions` | the config revisions that a collector stores, such as `config.xml`, with secrets replaced by keyed stamps, each with its source | firewall (OPNsense), plugins |
 | `source_kinds` | what each polled source says about itself: its kind and title, so that a copy of the database reads the same without the plugin | the poll |
 | `raw_payloads` | cached raw API responses, for debugging collectors | all |
 
@@ -268,9 +268,10 @@ truth, add `parse_ios()` to the oxidized collector and dispatch on `model == "io
   devices to their DNS addresses** isn't `off`, a **Sync** on **Ops**, and
   `patchbay pin-ips --apply` send it; no other page or MCP tool can.
 - **Oxidized config text is never persisted.** The oxidized collector parses configs in
-  memory and stores only the derived VLAN facts. Firewall config history is the
-  exception: the opnsense collector stores each `config.xml` revision in
-  `config_revisions`, with secret-bearing elements replaced by keyed stamps. Treat
+  memory and stores only the derived VLAN facts. A config that a collector pulls
+  itself is the exception: the opnsense collector stores each `config.xml` revision
+  in `config_revisions`, and a plugin can store a device's config with
+  `db.save_config`. Secrets are replaced by keyed stamps first. Treat
   `patchbay.db` like the env file, because it also holds your settings and the key
   behind those stamps. Its webhook URLs and source credentials are encrypted.
 - **No collector talks to another.** Correlation happens in the normalizer, against the
