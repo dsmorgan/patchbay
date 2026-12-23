@@ -249,7 +249,8 @@ changing core. The reference deployment uses:
 | phpIPAM | REST API | n/a |
 
 Third-party collectors install as their own packages through the
-`patchbay.collectors` entry-point group, with no core edits. For more detail,
+`patchbay.collectors` entry-point group, with no core edits. To write one, copy
+the [starter plugin](examples/starter-plugin/). For more detail,
 read [docs/architecture.md](docs/architecture.md) for the spec and roadmap,
 [docs/pluggability.md](docs/pluggability.md) for the component architecture and
 how other vendors' gear plugs in, [docs/collectors.md](docs/collectors.md) for

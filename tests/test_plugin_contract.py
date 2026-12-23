@@ -895,12 +895,58 @@ def test_the_examples_use_only_the_documented_contract():
 @pytest.mark.parametrize("name", ["example_plugins", "example_settings_plugin"])
 def test_no_example_holds_sql(name):
     """The helpers are the contract, and the tables aren't (#643)."""
-    tree = ast.parse(Path(ex.__file__).with_name(f"{name}.py").read_text())
+    no_sql(ast.parse(Path(ex.__file__).with_name(f"{name}.py").read_text()))
+
+
+def no_sql(tree: ast.AST) -> None:
     assert not [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
                 and n.attr.startswith(("execute", "commit", "cursor"))]
     words = re.compile(r"\b(?:SELECT\s|INSERT\s|UPDATE\s|DELETE\s+FROM|REPLACE\s+INTO)")
     assert not [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
                 and isinstance(n.value, str) and words.search(n.value)]
+
+
+STARTER = ROOT.parent.parent / "examples" / "starter-plugin"
+
+
+def test_the_starter_plugin_uses_only_the_documented_contract():
+    """examples/starter-plugin is what authors copy (#653), so it keeps to what
+    docs/collectors.md says, and holds no SQL."""
+    docs = (ROOT.parent.parent / "docs" / "collectors.md").read_text()
+    files = [STARTER / "made_up_server.py", *STARTER.glob("src/**/*.py"),
+             *STARTER.glob("tests/**/*.py")]
+    assert len(files) >= 3
+    imports, calls = set(), set()
+    for path in files:
+        tree = ast.parse(path.read_text())
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom):
+                imports |= {f"{n.module}.{a.name}" for a in n.names}
+            elif isinstance(n, ast.Import):
+                imports |= {a.name for a in n.names}
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                    and getattr(n.func.value, "id", "") == "db":
+                calls.add(n.func.attr)
+        no_sql(tree)
+    assert {i for i in imports if i.startswith("patchbay")} <= {
+        "patchbay.db", "patchbay.limits.poll_client", "patchbay.plugin_settings.Address",
+        "patchbay.plugin_settings.Secret", "patchbay.plugin_settings.Switch",
+        "patchbay.plugin_settings.Text", "patchbay_starter.StarterCollector"}
+    for name in calls:
+        assert f"db.{name}(" in docs, name
+    for name in ("poll_client(", "values_for(", "settings_fields", "test_connection"):
+        assert name in docs, name
+
+
+def test_the_starter_plugin_isnt_in_the_release():
+    """Not in the images, and patchbay's own test run doesn't collect its tests."""
+    root = ROOT.parent.parent
+    copied = [line for line in (root / "Dockerfile").read_text().splitlines()
+              if line.startswith(("COPY", "ADD"))]
+    assert not [line for line in copied if "examples" in line or line.split()[1:2] == ["."]]
+    assert "examples" in (root / ".dockerignore").read_text().splitlines()
+    assert 'testpaths = ["tests"]' in (root / "pyproject.toml").read_text()
+    assert 'packages = ["src/patchbay"]' in (root / "pyproject.toml").read_text()
 
 
 def test_every_helper_in_the_docs_exists():
