@@ -5,6 +5,8 @@ the built-in sources'. Every credential here is fake, and every server is this
 test's own."""
 from __future__ import annotations
 
+import base64
+import dataclasses
 import html
 import json
 import re
@@ -16,6 +18,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import quote
 
+import httpx
 import pytest
 
 from patchbay import (cli, collectors, db as pdb, limits, plugin_settings as ps,
@@ -44,6 +47,7 @@ def use(monkeypatch, clean_env):
     def do(*plugins):
         monkeypatch.setattr(collectors, "_REGISTRY", dict(built_in))
         monkeypatch.setattr(collectors, "_DECLARED", {})
+        monkeypatch.setattr(collectors, "_ENTRY_POINTS", {})
         monkeypatch.setattr(collectors, "_PLUGINS", [])
         monkeypatch.setattr(collectors, "_discovered", False)
         monkeypatch.setattr(metadata, "entry_points", lambda group: [Ep(p) for p in plugins])
@@ -71,6 +75,7 @@ def really(monkeypatch, clean_env, tmp_path):
         monkeypatch.syspath_prepend(str(site))
         monkeypatch.setattr(collectors, "_REGISTRY", dict(built_in))
         monkeypatch.setattr(collectors, "_DECLARED", {})
+        monkeypatch.setattr(collectors, "_ENTRY_POINTS", {})
         monkeypatch.setattr(collectors, "_PLUGINS", [])
         monkeypatch.setattr(collectors, "_discovered", False)
         assert [p["error"] for p in collectors.plugins() if p["name"] == "ipam"] == [""]
@@ -770,7 +775,7 @@ def test_a_server_that_echoes_the_secret_leaves_it_nowhere(opened, client, use, 
     assert "1 subnets" in poll(opened)
     with sqlite3.connect(opened) as c:
         (raw,) = c.execute("SELECT payload FROM raw_payloads WHERE source = ?", (NAME,)).fetchone()
-    assert "•••" in raw and json.loads(raw)
+    assert json.loads(raw)[0]["why"] == "got •••"
     for where, text in everything(opened, client, tmp_path, capsys).items():
         assert "FAKE-ec" not in text, where
 
@@ -871,3 +876,299 @@ def test_the_settings_object_never_prints_an_idle_secret(opened, client, use):
     use()
     s = load_settings()
     assert s.idle_secrets == (TOKEN,) and TOKEN not in repr(s) and not s.plugins
+
+
+# --- the review of #649 ---------------------------------------------------------------------------------------------
+
+SECRET_TENANT = {**F, "tenant": Secret("tenant", "Tenant", required=False)}
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_text_in_the_history_alone_goes_when_it_becomes_a_secret(
+        opened, client, use, tmp_path, capsys, again):
+    """The entry is deleted, or replaced by one without the text, before the
+    version that calls it a secret."""
+    use(ExampleIpam)
+    saved(client, tenant="FAKE-tenant-canary")
+    client.post("/settings/source/delete", json={"source": NAME, "id": shown(client)[NAME]["id"]})
+    if again:
+        saved(client)
+    use(version(*SECRET_TENANT.values()))
+    cli._start_settings()
+    for where, text in everything(opened, client, tmp_path, capsys).items():
+        assert "FAKE-tenant-canary" not in text, where
+    use()
+    assert "FAKE-tenant-canary" not in settings_text(client) + repr(history(opened))
+
+
+def test_a_text_in_the_first_starts_history_goes_too(path, client, use, tmp_path, capsys):
+    use(ExampleIpam)
+    settings_toml(path, FILE.replace("archived", 'tenant = "FAKE-tenant-canary"\narchived'))
+    cli._start_settings()
+    (Path(path).parent / "settings.toml").unlink()
+    with sqlite3.connect(path) as c:        # only the "*" line is left
+        c.execute("DELETE FROM settings WHERE setting = 'plugins'")
+    use(version(*SECRET_TENANT.values()))
+    cli._start_settings()
+    assert "FAKE-tenant-canary" not in Path(path).read_bytes().decode("latin-1")
+
+
+def test_the_database_file_is_rewritten_after_a_text_became_a_secret(opened, client, use):
+    """A page that an earlier edit freed can still have the text."""
+    use(ExampleIpam)
+    saved(client, tenant="FAKE-tenant-canary")
+    use(version(*SECRET_TENANT.values()))
+    start(opened)
+    with pdb.connect(opened) as c:
+        assert pdb.get_state(c, vault.CLEANUP) == "1"
+    cli._start_settings()
+    with pdb.connect(opened) as c:
+        assert pdb.get_state(c, vault.CLEANUP) is None
+
+
+ODD = "FAKE ec+ho/x~(é)&{b}"
+
+
+@pytest.mark.parametrize("ask", [
+    lambda c, s: c.get(f"{URL}/a", params={"t": s}),
+    lambda c, s: c.get(f"{URL}/a/{s}/b"),
+    lambda c, s: c.get(f"{URL}/a?t={s}"),
+    lambda c, s: c.get(f"{URL}/a/{quote(s)}"),
+    lambda c, s: c.get(f"{URL}/a/{quote(s, safe='')}"),
+], ids=["params", "path", "query", "quoted", "all quoted"])
+@pytest.mark.parametrize("secret", ["FAKE ec+ho/x", ODD, "FAKE?ec#ho", "FAKE/../x y"])
+def test_every_way_that_httpx_spells_a_secret_is_masked(opened, client, use, ask, secret):
+    def collect(self, settings, conn):
+        with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(401))) as c:
+            ask(c, settings.values_for(NAME)["token"]).raise_for_status()
+    use(version(*F.values(), collect=collect))
+    saved(client, token=secret)
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(401))) as c:
+        with pytest.raises(httpx.HTTPStatusError) as e:
+            ask(c, secret).raise_for_status()
+    line = next(x for x in poll(opened).splitlines() if "[fail]" in x)
+    assert "401 Unauthorized" in line and "•••" in line
+    assert "FAKE" not in line and "ho" not in line.split("url '")[1].split("'")[0], line
+    said = json.dumps(bundle(client, opened, str(e.value).splitlines()[0]))
+    assert "401 Unauthorized" in said and "[removed]" in said and "FAKE" not in said
+
+
+@pytest.mark.parametrize("user", ["", "a", "root@pam", "svc:x"])
+@pytest.mark.parametrize("secret", ["FAKE-basic-canary", "s3cr~t?>é"])
+def test_a_basic_header_is_masked_whatever_the_user_name(opened, client, use, user, secret):
+    use(ExampleIpam)
+    saved(client, token=secret)
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        header = encode(f"{user}:{secret}".encode()).decode()
+        said = sources.hide(f"sent 'Basic {header}' to it", load_settings(), NAME)
+        assert said == "sent 'Basic •••' to it"
+    header = httpx.BasicAuth(user, secret)._auth_header
+    assert header.split()[1] not in json.dumps(bundle(client, opened, header))
+
+
+def test_covering_a_text_is_linear(assert_linear):
+    assert_linear(lambda t: sources.cover(t, ["FAKE-basic-canary"], "•", 3),
+                  lambda k: "QUFB" * k, 200_000)
+    core = base64.b64encode(b"FAKE-basic-canary!").decode()
+    assert_linear(lambda t: sources.cover(t, ["FAKE-basic-canary"], "•", 3),
+                  lambda k: core * k, 10_000)
+
+
+@pytest.mark.parametrize("error", [RuntimeError, SystemExit])
+@pytest.mark.parametrize("attr", ["settings_fields", "configured", "title", "kind", "name", "poll_mode",
+                                  "test_connection", "contract_version", "collect"])
+def test_an_attribute_that_raises_after_the_load_stops_nothing(
+        opened, client, use, stub, attr, error):
+    armed = []
+    has = {"configured": lambda s: True, "poll_mode": lambda s: "fast",
+           "collect": lambda s, c: "fine"}
+    plain = version(*F.values(), **{k: staticmethod(v) for k, v in has.items()})
+    value = getattr(plain, attr)
+
+    def read(self):
+        if armed:
+            raise error("FAKE-attr-canary")
+        return value
+    use(type("Moody", (type(plain),), {attr: property(read)})())
+    saved(client, address=stub.url)
+    armed.append(1)
+    text = poll(opened)
+    if attr not in ("configured", "collect"):
+        assert f"[ok]   {NAME}: fine" in text
+    for url in ("/", "/ops?tab=collect", "/settings/sources", "/api/freshness"):
+        r = client.get(url)
+        assert r.status_code == 200 and (attr == "collect" or "FAKE-attr-canary" not in r.text)
+    assert "Example IPAM" in shown(client)[NAME]["row"]
+    assert save(client, _note="n").status_code == 200
+    assert attr == "collect" or "FAKE-attr-canary" not in text
+
+
+def test_a_name_that_changes_after_the_check_takes_no_sources_place(use):
+    names = iter([NAME, NAME])      # the entry point asks too
+    use(type("P", (ExampleIpam,), {"name": property(lambda s: next(names, "librenms"))})())
+    assert type(collectors.all_collectors()["librenms"]).__module__.startswith("patchbay.")
+    assert NAME in collectors.all_collectors()
+
+
+SECOND = '''
+from patchbay.collectors import register
+class Second(ExampleIpam):
+    name, title = "example-second", "Example Second"
+    def test_connection(self, settings):
+        if settings.values_for("example-second")["token"] != "right": raise ValueError
+{how}
+'''
+
+
+@pytest.mark.parametrize("how", ["register(Second())", "register(Second())\nraise_later = 1 / 0"])
+def test_a_second_collector_of_a_module_can_be_tested(opened, client, really, how, monkeypatch):
+    code = HEAD + "        pass\n" + SECOND.format(how=how)
+    if "raise_later" in how:
+        with pytest.raises(AssertionError):     # its entry point didn't load, the second did
+            really(code)
+    else:
+        really(code)
+    start(opened)
+    for token, connected in (("right", True), ("wrong", False)):
+        r = save(client, "/settings/source/test", "example-second", address=URL, token=token)
+        assert r.status_code == 200 and r.json()["connected"] is connected, r.text
+        assert "Example Second" in r.json()["message"]
+
+
+def test_a_second_collectors_failed_poll_shows_on_its_row(opened, client, really):
+    really(HEAD + "        pass\n" + SECOND.format(how="register(Second())")
+           + "Second.collect = lambda self, settings, conn: 1 / 0\n")
+    start(opened)
+    assert save(client, "/settings/source", "example-second", address=URL, token="x").status_code == 200
+    assert "[fail] example-second" in poll(opened)
+    client.post("/ops/poll")
+    assert ">failed<" in shown(client)["example-second"]["row"]
+
+
+def build_in(monkeypatch):
+    """A later release has a built-in source with the example's name."""
+    monkeypatch.setitem(sources.SOURCES, NAME, dataclasses.replace(
+        sources.SOURCES["pfsense"], title="Example IPAM"))
+    for table in (source_view.PARTS, source_view.EXAMPLES, source_view.HINTS):
+        monkeypatch.setitem(table, NAME, table["pfsense"])
+
+
+def test_a_plugins_entry_is_readable_once_patchbay_builds_it_in(
+        opened, client, use, monkeypatch, clean_env, tmp_path, capsys):
+    use(ExampleIpam)
+    saved(client, tenant="red")
+    saved_entry = entry(opened)
+    use()
+    build_in(monkeypatch)
+    # readable, and the plugin's credential doesn't make the database the owner
+    # of the built-in sources
+    assert stored(opened).doc == {"plugins": [saved_entry]}
+    assert load_settings().declarations_readable
+    clean_env.setenv("LIBRENMS_URL", "https://librenms.example.net")
+    clean_env.setenv("LIBRENMS_TOKEN", "t")
+    clean_env.delenv(sources.OVERRIDE)
+    assert list(collectors.available(load_settings())) == ["librenms"]
+    clean_env.setenv(sources.OVERRIDE, "on")
+    cli._start_settings()
+    assert credential(opened) == {"token": TOKEN}
+    for where, text in everything(opened, client, tmp_path, capsys).items():
+        assert TOKEN not in text, where
+    page = client.get("/settings/sources").text
+    row = re.search(rf'<tr class="row" id="row-{NAME}".*?</tr>', page, re.S)[0]
+    assert "tenant: red" in row and "not in use" in row
+    # the plugin's row goes first, and then the built-in source can be added
+    assert save(client, address="fw1.example.net", key="k").status_code in (400, 409)
+    rid = re.search(r'data-id="([^"]*)"', row)[1]
+    assert client.post("/settings/source/delete", json={"source": NAME, "id": rid}).status_code == 200
+    assert NAME not in stored(opened).credentials
+    r = post(client, NAME, address="fw1.example.net", key="k")
+    assert r.status_code == 200 and "plugins" not in stored(opened).doc
+
+
+def test_a_built_in_source_from_a_file_takes_the_plugins_place(
+        opened, client, use, monkeypatch, clean_env, capsys):
+    use(ExampleIpam)
+    saved(client)
+    start(opened)
+    post(client, "pfsense", address="fw2.example.net", key="k")
+    use()
+    build_in(monkeypatch)
+    f = settings_toml(opened, f'[[sources]]\nsource = "{NAME}"\naddress = "fw1.example.net"\n')
+    assert cli.main(["settings", "import", str(f)]) == 1    # the plugin's secret isn't its credential
+    assert entry(opened)
+    clean_env.setenv("PFSENSE_HOST", "fw1.example.net")
+    clean_env.setenv("PFSENSE_API_KEY", "new")
+    assert cli.main(["settings", "import", str(f)]) in (0, None), capsys.readouterr().err
+    s = stored(opened)
+    assert "plugins" not in s.doc and [e["source"] for e in s.doc["sources"]] == [NAME]
+
+
+def test_the_env_files_source_takes_the_plugins_place(opened, client, use, monkeypatch, clean_env):
+    use(ExampleIpam)
+    saved(client)
+    use()
+    build_in(monkeypatch)
+    clean_env.setenv("PFSENSE_HOST", "fw1.example.net")
+    clean_env.setenv("PFSENSE_API_KEY", "new")
+    start(opened)
+    s = stored(opened)
+    assert "plugins" not in s.doc and NAME in [e["source"] for e in s.doc["sources"]]
+    e = next(e for e in s.doc["sources"] if e["source"] == NAME)
+    assert vault.Vault(environment()).open(sources.target(e), s.credentials[NAME][0]) == {
+        "key": "new"}
+    with sqlite3.connect(opened) as c:
+        assert "ipam.example.net" in str([h for h in store.history(c, 50) if h["setting"] == "plugins"])
+
+
+def test_a_short_secret_leaves_a_raw_payload_as_json(opened, client, use, stub):
+    use(ExampleIpam)
+    saved(client, address=stub.url, token="1234")
+    stub.body = [{"cidr": "192.0.2.0/24", "id": 91234, "pin": 1234, "rate": 0.51234,
+                  "on": True, "none": None, "text": "pin 1234.", "1234": "x"}]
+    poll(opened)
+    with sqlite3.connect(opened) as c:
+        (raw,) = c.execute("SELECT payload FROM raw_payloads WHERE source = ?", (NAME,)).fetchone()
+    assert json.loads(raw) == [{"cidr": "192.0.2.0/24", "id": 91234, "pin": "•••", "rate": 0.51234,
+                                "on": True, "none": None, "text": "pin •••.", "•••": "x"}]
+
+
+def test_a_poll_modes_label_never_has_the_secret(opened, client, use):
+    def say(self, settings):
+        return f"with {settings.values_for(NAME)['token']}"
+    use(version(*F.values(), poll_mode=say, collect=lambda self, s, c: "fine"))
+    saved(client)
+    assert collectors.poll_mode(collectors.all_collectors()[NAME], load_settings()) == "with •••"
+    poll(opened)
+    with sqlite3.connect(opened) as c:
+        assert "with \\u2022" in "\n".join(c.iterdump()) or "with •" in "\n".join(c.iterdump())
+    assert TOKEN not in Path(opened).read_bytes().decode("latin-1")
+
+
+def test_only_change_sources_may_change_a_plugin(opened, client, use):
+    use(ExampleIpam)
+    saved(client, tenant="red")
+    was = entry(opened)
+    for new in ([], [{**was, "note": "x"}], [{**was, "settings": {}}]):
+        with pdb.connect(opened) as c, pytest.raises((store.SourcesLocked, store.NeedsCredential)):
+            store.change(c, environment(), "x", lambda doc: {**doc, "plugins": new})
+        assert entry(opened) == was
+    # nor do the routes for a table's entries
+    for url in ("/settings/entry", "/settings/entry/delete", "/settings/value"):
+        r = client.post(url, json={"setting": "plugins", "id": "", "inputs": {"source": NAME}})
+        assert r.status_code >= 400 and entry(opened) == was
+
+
+def test_the_settings_file_view_offers_no_plugin_while_sources_are_locked(path, client, use, clean_env):
+    use(ExampleIpam)
+    start(path)
+    settings_toml(path, "config_keep = 5\n" + FILE)
+    clean_env.setenv(sources.OVERRIDE, "on")
+    open_page = client.get("/settings/file").text
+    picks = re.findall(r'class="import" value="([^"]*)"', open_page)
+    assert len(picks) == 2 and URL in open_page
+    clean_env.delenv(sources.OVERRIDE)
+    page = client.get("/settings/file").text
+    assert len(re.findall(r'class="import" value="([^"]*)"', page)) == 1 and URL not in page
+    assert "can't import them here while" in page
+    r = client.post("/settings/import", json={"picks": [html.unescape(p) for p in picks]})
+    assert r.status_code >= 400 and entry(path) is None

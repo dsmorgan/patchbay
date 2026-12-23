@@ -2119,11 +2119,28 @@ def save_raw(conn: sqlite3.Connection, *, source: str, endpoint: str, payload: A
 
 def mask_raw(conn: sqlite3.Connection, source: str, since: float,
              mask: Callable[[str], str]) -> None:
-    """Pass the raw payloads that `source` saved since then through `mask`,
-    in the poll's transaction. Never commits."""
+    """Pass every text in the raw payloads that `source` saved since then
+    through `mask`, in the poll's transaction. A number goes only when it is
+    the secret as a whole, so the payload stays JSON. Never commits."""
+    def walk(v: Any) -> Any:
+        if isinstance(v, str):
+            return mask(v)
+        if isinstance(v, dict):
+            return {mask(k): walk(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and not re.search(
+                r"\d", masked := mask(str(v))):
+            return masked
+        return v
+
     for row, text in conn.execute("SELECT id, payload FROM raw_payloads WHERE source = ? "
                                   "AND fetched_at >= ?", (source, since)).fetchall():
-        if (masked := mask(text)) != text:
+        try:
+            masked = json.dumps(walk(json.loads(text)))
+        except (ValueError, TypeError):     # the plugin wrote the row itself
+            masked = mask(str(text))
+        if masked != text:
             conn.execute("UPDATE raw_payloads SET payload = ? WHERE id = ?", (masked, row))
 
 

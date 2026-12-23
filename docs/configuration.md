@@ -243,9 +243,19 @@ start with a settings file. If a variable isn't set, the saved secret stays. If 
 any setting or the certificate check, set the variables too, or the command imports nothing.
 A secret in the file itself is an error.
 
+> **Import a settings file only if you trust it.** `secret_env` can name any of your
+> variables that ends in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`, also one for another
+> source. patchbay then sends that secret to the address in the file. Before you import
+> someone else's file, check each name and address in it.
+
 A file without `plugins` leaves them as they are, and `plugins = []` removes them all.
 The import works for a plugin while sign-in is off, even if the env file still owns the other
 sources. It says which settings the installed version doesn't use.
+
+If a later patchbay has the source built in, under the same name, your plugin's entry stays
+on **Settings**, marked as not in use. Add the built-in source under `[[sources]]`, or delete
+the entry and add the source on **Settings**, and enter the credential again. The settings
+file can't have a plugin with a built-in source's name.
 
 The command works while sign-in is off too, after the database has taken over the
 sources. Until then, it imports the rest and says that it ignores the sources in the file.

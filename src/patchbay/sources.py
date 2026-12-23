@@ -20,14 +20,17 @@ nothing reads its own environment variables.
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import json
 import os
 import re
 import ssl
+import string
 import stat
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
-from urllib.parse import quote, unquote
+from typing import Any, Callable, Iterable, Mapping
+from urllib.parse import quote, quote_plus, unquote
 
 import httpx
 
@@ -343,7 +346,7 @@ def place(entry: Mapping[str, Any]) -> list[Any]:
     but its secrets, whatever their type: patchbay can't tell which of them
     the plugin connects with. A text can be a host name, and a switch can turn
     off encryption."""
-    if entry["source"] not in SOURCES:
+    if "settings" in entry:
         return ["plugin", entry["source"], entry["settings"]]
     return [entry["source"], entry["address"], entry.get("app_id")]
 
@@ -395,22 +398,81 @@ def plugin_secret_values(settings: Any, name: str | None = None) -> set[str]:
     return out | set((have.get("idle_secrets") or ()) if name is None else ())
 
 
-def cover(text: str, secrets: Iterable[str], mark: str, least: int) -> str:
-    """`text` with `mark` in place of each secret of at least that many
-    characters: as it is, as a URL spells it, and as Python and JSON quote it.
-    The one way to hide a known secret in a text."""
-    forms = {f for v in secrets for f in (
-        v, v.strip(), unquote(v), quote(v, safe="", errors="surrogateescape"),
+def _spelled(secret: str) -> set[str]:
+    """The ways that a secret turns up in a text: as it is, as a URL spells it,
+    and each of those as Python and JSON quote it. httpx keeps more characters
+    in a path than in a query, and it says which itself."""
+    forms = {secret, secret.strip(), unquote(secret)}
+    for v in (secret, secret.strip()):
+        forms |= {q(v, safe=safe, errors="surrogateescape") for q in (quote, quote_plus)
+                  for safe in ("", "/")}
+        for before in ("https://h.example.net/", "https://h.example.net/?v="):
+            with contextlib.suppress(httpx.InvalidURL, ValueError):
+                forms.add(str(httpx.URL(before + v)).removeprefix(before))
+    forms |= {re.sub("%[0-9A-F]{2}", lambda m: m[0].lower(), f) for f in forms}
+    return forms | {f for v in forms for f in (
         repr(v)[1:-1], repr(v.encode(errors="surrogateescape"))[2:-1],
         json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1])}
-    for f in sorted((f for f in forms if len(f) >= least), key=len, reverse=True):
-        text = text.replace(f, mark)
-    return text
+
+
+_BASE64 = frozenset(string.ascii_letters + string.digits + "+/-_=")
+
+
+def _in_base64(secret: str) -> set[str]:
+    """What base64 makes of a secret after any user name: it depends only on
+    how many bytes come before it, modulo 3. The first and last characters mix
+    in what is beside the secret, so they are left out. Empty for a secret of
+    fewer than 5 bytes: what is left could be part of a word."""
+    raw, out = secret.encode(errors="surrogateescape"), set()
+    if len(raw) < 5:
+        return out
+    for before in range(3):
+        first, last = -(-before * 8 // 6), (before + len(raw)) * 8 // 6
+        for encode in (base64.b64encode, base64.urlsafe_b64encode):
+            out.add(encode(b"\0" * before + raw).decode()[first:last])
+    return out
+
+
+def cover(text: str, secrets: Iterable[str], mark: str, least: int) -> str:
+    """`text` with `mark` in place of each secret of at least that many
+    characters, however it is spelled (`_spelled`), and in place of any base64
+    with one in it, such as a Basic header. The one way to hide a known secret
+    in a text."""
+    return coverer(secrets, mark, least)(text)
+
+
+def coverer(secrets: Iterable[str], mark: str, least: int) -> Callable[[str], str]:
+    """`cover` for many texts."""
+    secrets = {s for s in secrets if len(s) >= least}
+    forms = sorted((f for f in set().union(*map(_spelled, secrets)) if len(f) >= least),
+                   key=len, reverse=True)
+    cores = set().union(*map(_in_base64, secrets))
+
+    def do(text: str) -> str:
+        for core in cores:
+            done, at = [], 0
+            while (i := text.find(core, at)) >= 0:
+                start, end = i, i + len(core)
+                while start > at and text[start - 1] in _BASE64:
+                    start -= 1
+                while end < len(text) and text[end] in _BASE64:
+                    end += 1
+                done += [text[at:start], mark]
+                at = end
+            text = "".join(done) + text[at:]
+        for f in forms:
+            text = text.replace(f, mark)
+        return text
+    return do
 
 
 def mask(text: str, settings: Any, name: str) -> str:
-    """`text` without the credential of the source called `name`. Only that
-    source's: the server can choose the text, and masking another one's
+    return masker(settings, name)(text)
+
+
+def masker(settings: Any, name: str) -> Callable[[str], str]:
+    """A function that takes the credential of the source called `name` out of
+    a text. Only that source's: the server can choose the text, and masking another one's
     password in it would confirm a guess. Never raises. `settings` is a
     config.Settings."""
     s, have = SOURCES.get(name), vars(settings)
@@ -421,7 +483,7 @@ def mask(text: str, settings: Any, name: str) -> str:
                    *(have.get(f) or "" for part, f in s.parts.items() if part != "user")}
     else:
         secrets = plugin_secret_values(settings, name)
-    return cover(text, secrets, "•••", 3)
+    return coverer(secrets, "•••", 3)
 
 
 def hide(text: str, settings: Any, name: str) -> str:

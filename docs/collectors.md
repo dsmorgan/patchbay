@@ -603,9 +603,13 @@ plain text. patchbay doesn't load a plugin with a declaration that it can't use,
   and HTTP status, and shows nothing of its text. A `ValueError` means that something
   else answered. Without this method, there is no button.
 - **A secret that comes back from the server is masked** in the raw payloads that you save
-  and in a failed poll's error, in the usual ways to spell it. A secret of fewer than 3
-  characters isn't, because that would remove ordinary text, and the support bundle leaves
-  one of fewer than 4 characters where it is. Don't write one to any other table, or in your summary.
+  and in the lines that a poll prints: as it is, as a URL, Python, and JSON spell it, and in
+  a Basic header's base64. A secret of fewer than 3 characters isn't, because that would
+  remove ordinary text. The limit is 4 characters in the support bundle, and 5 bytes in
+  base64. patchbay doesn't recognize a hash of a secret, or another encoding. Don't write a
+  secret to any other table, or in your summary.
+- **patchbay reads your attributes once**, when it loads the plugin: the name, kind, title,
+  and fields. A later change to one does nothing.
 
 The stored values stay as they are when a later version of your plugin declares other
 fields:
@@ -663,7 +667,8 @@ and no declared settings, takes a [name it can't
 have](#names-you-cant-use), sets a `kind` that isn't in the table, or
 [needs a newer contract](#contract-versions). **Settings > Sources** lists each
 plugin with its entry point, whether it loaded and is polled, and, for one that
-didn't load, why.
+didn't load, why. If your module calls `register()` for more collectors than the one that
+the entry point names, each has its own settings and **Test connection**.
 
 In-tree collectors live in `src/patchbay/collectors/` and self-register with
 `register()` at import.

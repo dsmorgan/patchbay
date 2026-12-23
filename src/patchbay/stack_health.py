@@ -321,11 +321,11 @@ def _secrets(settings: Any) -> set[str]:
 
 def scrub(value: Any, settings: Any) -> Any:
     """`value` with every known credential replaced, in every string."""
-    secrets = _secrets(settings)
+    cover = sources.coverer(_secrets(settings), "[removed]", SECRET_MIN)
 
     def walk(v: Any) -> Any:
         if isinstance(v, str):
-            v = sources.cover(v, secrets, "[removed]", SECRET_MIN)
+            v = cover(v)
             return redact.hide_userinfo(v) or v
         if isinstance(v, dict):
             return {k: walk(x) for k, x in v.items()}

@@ -18,7 +18,7 @@ from typing import Callable, Mapping
 from . import alerting, db, dns_fallback, managed, settings_store, source_kinds
 from .collectors import PLUGIN_ERRORS, log_plugin_error, poll_mode
 from .config import Settings, environment, load_settings
-from .sources import hide, mask
+from .sources import hide, masker
 from .vault import KeyProblem, protect_webhooks
 
 
@@ -314,7 +314,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
         try:
             summary = collector.collect(settings, conn)
             if name in settings.plugins:    # a server can echo what it was sent (#644)
-                db.mask_raw(conn, name, began, lambda text: mask(text, settings, name))
+                db.mask_raw(conn, name, began, masker(settings, name))
             # with its rows, and before the normalize pass that ranks them
             source_kinds.record(conn, name, collector)
             # in the collection's own transaction (#183): freshness counts a

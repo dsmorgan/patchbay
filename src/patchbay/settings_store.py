@@ -455,9 +455,7 @@ def _show_login(e: Mapping[str, Any]) -> str:
 def _plugin(v: Any) -> str:
     if not isinstance(v, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", v):
         raise ValueError("must be a plugin's name")
-    if v in SOURCES:
-        raise ValueError("is a built-in source, which goes under [[sources]]")
-    return v
+    return v        # patchbay may have built it in since: only from_toml refuses that
 
 
 def _by_field(v: Any, what: str) -> dict[str, Any]:
@@ -874,6 +872,9 @@ def from_toml(text: str) -> dict[str, Any]:
             for n, item in enumerate(value, 1):
                 try:
                     entry = _check_entry(spec, item)
+                    if name == "plugins" and entry["source"] in SOURCES:
+                        raise BadField("source", "is a built-in source, which goes under "
+                                                 "[[sources]]")
                     if spec.unique and spec.key(entry) in seen:
                         raise ValueError("is a second entry for the same "
                                          + next(iter(spec.fields)))
@@ -1171,6 +1172,20 @@ class Stored:
     loose: bool = False
 
 
+def held_by_plugins(doc: Mapping[str, Any]) -> set[str]:
+    """The sources whose entry is a plugin's. Such an entry can have the name
+    of a built-in source, from before patchbay built it in. Until it goes, the
+    name and the saved credential are the entry's."""
+    return {e["source"] for e in doc.get("plugins", ())}
+
+
+def _built_in_wins(doc: dict[str, Any]) -> dict[str, Any]:
+    """`doc` without a plugin's entry whose name a built-in source has taken."""
+    taken = {e["source"] for e in doc.get("sources", ())} & held_by_plugins(doc)
+    return {**doc, "plugins": [e for e in doc["plugins"] if e["source"] not in taken]} \
+        if taken else doc
+
+
 def source_entries(doc: Mapping[str, Any]) -> list[dict]:
     """The entries that can have a credential in source_credentials: the
     built-in sources, and the plugins that declare settings."""
@@ -1223,8 +1238,8 @@ def _read(conn: sqlite3.Connection) -> Stored:
         if "source_credentials" in tables else {}
     snmp = {r[0]: (r[1], r[2]) for r in conn.execute(
         "SELECT name, sealed, revision FROM snmp_secrets")} if "snmp_secrets" in tables else {}
-    if "sources" in doc or any(n in SOURCES for n in credentials) or conn.execute(
-            "SELECT 1 FROM app_state WHERE key = ?", (SOURCES_MOVED,)).fetchone():
+    if "sources" in doc or (credentials.keys() - held_by_plugins(doc)) & SOURCES.keys() \
+            or conn.execute("SELECT 1 FROM app_state WHERE key = ?", (SOURCES_MOVED,)).fetchone():
         doc.setdefault("sources", [])
     return Stored(True, doc, {}, skipped, credentials, _login_secrets(conn, tables), snmp, loose)
 
@@ -1426,7 +1441,8 @@ def _take_over(conn: sqlite3.Connection, env: Mapping[str, str],
     entries, credentials, problems = src.from_env(env)
     if file is not None:
         entries, credentials, problems = file, src.credentials_for(env, file), {}
-    for e in entries:
+    for e in entries:       # no built-in source has one yet: a plugin with its name can
+        conn.execute("DELETE FROM source_credentials WHERE source = ?", (e["source"],))
         if credentials.get(e["source"]):
             _save_credential(conn, vault, e, credentials[e["source"]])
     db.set_state(conn, SOURCES_MOVED, "1")
@@ -1758,7 +1774,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
     conn.execute("BEGIN IMMEDIATE")
     try:
         stored = read(conn)
-        if stored.loose and _settle(conn, env):
+        if (stored.loose or history_is_loose(conn)) and _settle(conn, env):
             stored = read(conn)
         doc, skipped, file, from_env = stored.doc, stored.skipped, None, {}
         if not stored.seeded:
@@ -1783,7 +1799,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
         if move:
             try:
                 moved, left = _take_over(conn, env, file)
-                doc, skipped = {**doc, "sources": moved}, skipped + left
+                doc, skipped = _tidy(_built_in_wins({**doc, "sources": moved})), skipped + left
             except KeyProblem:
                 # why_not_moved says so. But the file counts only on the first
                 # start, so with its sources waiting, this isn't it yet
@@ -1823,7 +1839,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
         if empty:
             doc = {**doc, "sources": []}
         new, entered = edit(doc, saved)
-        new = _tidy(new)
+        new = _tidy(_built_in_wins(new))
         if empty and new.get("sources"):
             skipped = skipped + _take_over(conn, env, None)[1]
             _mark(conn, skipped)
@@ -1837,8 +1853,9 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
             _device_edits(doc, new)
         merged, again = merge_credentials(vault, saved, source_entries(doc),
                                           source_entries(new), entered)
+        plugins = held_by_plugins(doc) - {e["source"] for e in new.get("sources", ())}
         built_in = (("sources" in new) != ("sources" in doc)
-                    or any(n in SOURCES for n in (*entered, *merged))
+                    or any(n in SOURCES and n not in plugins for n in (*entered, *merged))
                     or any(c.setting == "sources" for c in changes))
         if entered or merged or built_in or any(c.setting in SOURCE_SETTINGS for c in changes):
             if not may_change_sources:
@@ -1918,6 +1935,20 @@ def _settle(conn: sqlite3.Connection, env: Mapping[str, str]) -> bool:
     if changed:     # vault.clean_up rewrites the database: an old page can still have it
         db.set_state(conn, CLEANUP, "1")
     return done
+
+
+def history_is_loose(conn: sqlite3.Connection) -> bool:
+    """Whether the history has a text that is a secret now. The entry that it
+    was in can be gone, so `Stored.loose` doesn't say. Not in `read`, which
+    every page calls: `history` shows none of it meanwhile."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    for name, *sides in conn.execute(
+            "SELECT setting, old, new FROM settings_history WHERE setting IN ('plugins', '*')") \
+            if "settings_history" in tables else ():
+        with contextlib.suppress(ValueError, TypeError, KeyError, AttributeError):
+            if [_history_without_secrets(name, v) for v in sides] != sides:
+                return True
+    return False
 
 
 def _history_without_secrets(name: str, text: str | None) -> str | None:
@@ -2193,8 +2224,9 @@ def ensure(conn: sqlite3.Connection, env: Mapping[str, str]) -> None:
     can't be used, but that raises nothing: until then, every reader works out
     the same settings. Never call it from a read-only caller."""
     stored = read(conn)
-    if not stored.seeded or stored.loose or ("sources" not in stored.doc and src.editable(env)
-                             and src.from_env(env)[0] and not why_not_moved(conn, env)):
+    if not stored.seeded or stored.loose or history_is_loose(conn) or (
+            "sources" not in stored.doc and src.editable(env)
+            and src.from_env(env)[0] and not why_not_moved(conn, env)):
         with contextlib.suppress(KeyProblem):
             change(conn, env, FIRST_START, lambda doc: doc)
 
