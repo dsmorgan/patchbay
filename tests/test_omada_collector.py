@@ -25,6 +25,19 @@ class _FakeClient:
     calls: list[str] = []
     rename: dict[str, str] = {}
     fail_port_vlans = False
+    fail_paths: tuple[str, ...] = ()
+    error_codes: dict[str, int] = {}
+    auth_fail = False
+    empty_devices = False
+    clients_override: list | None = None
+    port_names: dict[int, str] = {}
+    topology: list | None = None
+    network_overview: list | None = None
+    extra_devices: list = []
+    extra_ports: list = []
+    poe_power: float | None = None
+    port_extra: dict = {}
+    general_config_overrides: dict = {}
 
     def __init__(self, *args, **kwargs):
         pass
@@ -43,11 +56,23 @@ class _FakeClient:
 
     def get(self, url, params=None, **kwargs):
         path = urlsplit(url).path
-        type(self).calls.append(path)
+        cls = type(self)
+        cls.calls.append(path)
         def envelope(result):
             return httpx.Response(
                 200, request=httpx.Request("GET", url),
                 json={"errorCode": 0, "msg": "Success.", "result": result})
+        def error(code, msg):
+            return httpx.Response(
+                200, request=httpx.Request("GET", url),
+                json={"errorCode": code, "msg": msg})
+        if cls.auth_fail and not path.endswith(("/api/info", "/authorize/token")):
+            return error(-44112, "The access token has expired.")
+        for needle, code in cls.error_codes.items():
+            if needle in path:
+                return error(code, "error")
+        if any(needle in path for needle in cls.fail_paths):
+            return error(-500, "failed")
         if path.endswith("/api/info"):
             return envelope({"omadacId": "oma1", "controllerVer": "6.3.0"})
         if path.endswith("/sites"):
@@ -56,14 +81,30 @@ class _FakeClient:
         if path.endswith("/system/setting/controller-status"):
             return envelope(_fixture("controller_status.json"))
         if path.endswith("/devices/all"):
-            rows = _fixture("devices_all.json")
+            if cls.empty_devices:
+                return envelope([])
+            rows = _fixture("devices_all.json") + list(cls.extra_devices)
             for row in rows:
                 if row.get("name") in type(self).rename:
                     row["name"] = type(self).rename[row["name"]]
             return envelope(rows)
         if path.endswith("/switches/ports/overview"):
-            return envelope(_fixture("switch_ports.json"))
+            rows = _fixture("switch_ports.json")
+            rows["data"] = rows["data"] + list(cls.extra_ports)
+            if cls.poe_power is not None:
+                for row in rows["data"]:
+                    row["portStatus"]["poePower"] = cls.poe_power
+            if cls.port_extra:
+                for row in rows["data"]:
+                    row.update(cls.port_extra)
+            if cls.port_names:
+                for row in rows["data"]:
+                    if row["port"] in cls.port_names:
+                        row["portName"] = cls.port_names[row["port"]]
+            return envelope(rows)
         if path.endswith("/clients"):
+            if cls.clients_override is not None:
+                return envelope(cls.clients_override)
             return envelope(_fixture("clients.json"))
         if path.endswith("/lan-networks"):
             return envelope(_fixture("lan_networks.json"))
@@ -83,8 +124,12 @@ class _FakeClient:
         if path.endswith("/lldp-neighbors"):
             return envelope(_fixture("lldp_neighbors.json"))
         if path.endswith("/network-overview"):
+            if cls.network_overview is not None:
+                return envelope(cls.network_overview)
             return envelope(_fixture("es_network_overview.json"))
         if path.endswith("/device-link-topology"):
+            if cls.topology is not None:
+                return envelope(cls.topology)
             return envelope([{"type": "switch", "successors": []}])
         if path.endswith("/wired-uplink"):
             return envelope(_fixture("wired_uplink.json"))
@@ -97,7 +142,9 @@ class _FakeClient:
                     json={"errorCode": -1, "msg": "not found"})
             return envelope(_fixture("ap_port_vlans.json"))
         if path.endswith("/general-config"):
-            return envelope({"name": "device-general-config"})
+            data = {"name": "device-general-config"}
+            data.update(cls.general_config_overrides)
+            return envelope(data)
         if path.endswith("/radio-config"):
             return envelope({"radioSetting2g": {"radioEnable": True}})
         if path.endswith("/vlan"):
@@ -126,8 +173,8 @@ def test_omada_devices_interfaces_links_and_clients(conn, clean_env, monkeypatch
     assert "config revision" in summary
 
     devices = {r["name"]: r for r in conn.execute("SELECT * FROM devices")}
-    assert set(devices) == {"omada-ctrl", "ap-office", "sw-rack", "gw-main"}
-    assert devices["gw-main"]["role"] == "router"
+    assert set(devices) == {"omada-ctrl", "ap-office", "sw-rack"}
+    assert "gw-main" not in devices
     assert any("/sites/site-1/devices/all" in c for c in _FakeClient.calls)
     assert not any("/sites/Default/" in c for c in _FakeClient.calls)
     assert devices["omada-ctrl"]["role"] is None
@@ -198,6 +245,7 @@ def test_omada_config_revisions_redact_and_are_stable(conn, clean_env, monkeypat
     revs = {r["device"]: r for r in conn.execute(
         "SELECT * FROM config_revisions ORDER BY device")}
     assert set(revs) == {"omada-ctrl", "ap-office", "sw-rack"}
+    assert {r["source"] for r in revs.values()} == {"omada"}
     site = json.loads(revs["omada-ctrl"]["text"])
     assert site["kind"] == "site"
     assert len(site["lan_networks"]) == 3
@@ -388,3 +436,196 @@ def test_omada_controller_role_only_for_embedded_router_hardware():
     assert omada._controller_role({"controllerType": 10}) is None
     assert omada._controller_role({}) is None
     assert omada._controller_role({"controllerType": 12}) == "router"
+
+
+@pytest.mark.parametrize("needle", [
+    "/system/setting/controller-status", "/lan-networks/n1",
+    "/wireless-network/wlans", "/wireless-network/ssids",
+    "/wireless-network/ssids/s1", "/lldp-neighbors", "/device-link-topology",
+    "/network-overview", "/general-config", "/wired-uplink", "/radio-config",
+    "/vlan", "/port-vlans",
+])
+def test_omada_failed_optional_read_stores_no_config_revision(
+        needle, conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    count = conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0]
+    monkeypatch.setattr(_FakeClient, "fail_paths", (needle,))
+    _collect(conn, clean_env, monkeypatch)
+    assert conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0] == count
+    monkeypatch.setattr(_FakeClient, "fail_paths", ())
+    _collect(conn, clean_env, monkeypatch)
+    assert conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0] == count
+
+
+def test_omada_optional_read_error_classes(conn, clean_env, monkeypatch):
+    api = omada._Api.__new__(omada._Api)
+
+    def with_code(code):
+        def get(path, params=None):
+            raise omada.OmadaError("x", code)
+        api.get = get
+        return api
+
+    assert with_code(-1600).try_get("/x") is None
+    assert with_code(-500).try_get("/x") is omada.FAILED
+    with pytest.raises(omada.OmadaError):
+        with_code(-44112).try_get("/x")
+    with pytest.raises(omada.OmadaError):
+        with_code(-1007).try_grid("/x")
+    monkeypatch.setattr(_FakeClient, "auth_fail", True)
+    with pytest.raises(omada.OmadaError):
+        _collect(conn, clean_env, monkeypatch)
+
+
+def test_omada_grid_raises_on_empty_page_before_total():
+    api = omada._Api.__new__(omada._Api)
+    pages = {1: {"data": [{"a": 1}], "totalRows": 3},
+             2: {"data": [], "totalRows": 3}}
+    api.get = lambda path, params=None: pages[params["page"]]
+    with pytest.raises(omada.OmadaError):
+        api.grid("/x")
+    api.get = lambda path, params=None: {"data": [], "totalRows": 0}
+    assert api.grid("/x") == []
+
+
+def test_omada_failed_network_overview_keeps_switch_vlans(
+        conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    before = {(r["device"], r["interface"], r["vid"], r["tagged"])
+              for r in conn.execute(
+                  "SELECT * FROM port_vlans WHERE source = 'omada' AND device = 'sw-rack'")}
+    assert before
+    monkeypatch.setattr(_FakeClient, "fail_paths", ("/network-overview",))
+    _collect(conn, clean_env, monkeypatch)
+    after = {(r["device"], r["interface"], r["vid"], r["tagged"])
+             for r in conn.execute(
+                 "SELECT * FROM port_vlans WHERE source = 'omada' AND device = 'sw-rack'")}
+    assert after == before
+
+
+def test_omada_failed_controller_status_reuses_stored_name(
+        conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    monkeypatch.setattr(_FakeClient, "fail_paths",
+                        ("/system/setting/controller-status",))
+    _collect(conn, clean_env, monkeypatch)
+    names = {r[0] for r in conn.execute("SELECT name FROM devices")}
+    assert "omada-ctrl" in names
+    assert "omada.example.net" not in names
+
+
+def test_omada_empty_devices_keeps_vlans(conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    before = conn.execute(
+        "SELECT COUNT(*) FROM port_vlans WHERE source = 'omada'").fetchone()[0]
+    monkeypatch.setattr(_FakeClient, "empty_devices", True)
+    _collect(conn, clean_env, monkeypatch)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM port_vlans WHERE source = 'omada'").fetchone()[0] == before
+
+
+def test_omada_config_snapshot_ignores_live_fields_and_order(
+        conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    count = conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0]
+    monkeypatch.setattr(_FakeClient, "poe_power", 99.5)
+    monkeypatch.setattr(_FakeClient, "port_extra", {"firmwareLive": 7})
+    monkeypatch.setattr(_FakeClient, "general_config_overrides",
+                        {"upTime": "99day(s)", "name": "device-general-config"})
+    monkeypatch.setattr(_FakeClient, "network_overview",
+                        list(reversed(_fixture("es_network_overview.json"))))
+    _collect(conn, clean_env, monkeypatch)
+    assert conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0] == count
+
+
+def test_omada_redaction_broad_names_and_name_value_pairs():
+    key = b"test-key"
+    doc = {"bindPw": "v1", "authorization": "v2", "voucherCode": "v3",
+           "accessCode": "v4", "pinCode": "v5", "author": "keep-me",
+           "setting": {"name": "password", "value": "v6"}}
+    out = omada._redact_json(doc, key)
+    for name in ("bindPw", "authorization", "voucherCode", "accessCode", "pinCode"):
+        assert out[name].startswith("redacted:"), name
+    assert out["author"] == "keep-me"
+    assert out["setting"]["value"].startswith("redacted:")
+    text = json.dumps({"source": "omada", **doc})
+    scrubbed, _ = snapshot.scrub_config(text, keep_stamps=True)
+    for secret in ("v1", "v2", "v3", "v4", "v5", "v6"):
+        assert f'"{secret}"' not in scrubbed
+
+
+def test_omada_source_check_reports_unknown_site(clean_env):
+    import dataclasses
+    from patchbay import source_check
+    s = dataclasses.replace(_omada_settings(clean_env), omada_site="Branch")
+    ask, _, _ = source_check._asked("omada", s)
+    assert ask["omada_site"] == "Branch"
+    e = omada.UnknownSite("sites: no site named 'Branch'")
+    assert source_check.explain("omada", e, "Omada") == \
+        "The controller has no site with that name."
+
+
+def test_omada_topology_resolves_far_port_names(conn, clean_env, monkeypatch):
+    monkeypatch.setattr(_FakeClient, "extra_devices", [{
+        "mac": "02-00-00-00-00-04", "name": "sw-core", "type": "switch",
+        "subtype": "standalone", "model": "TL-SG2008", "status": 1,
+        "sn": "SW0002", "firmwareVersion": "1.0"}])
+    monkeypatch.setattr(_FakeClient, "extra_ports", [{
+        "port": 3, "portName": "CorePort3", "switchMac": "02-00-00-00-00-04",
+        "switchName": "sw-core", "connectedStatus": 1, "disable": False}])
+    monkeypatch.setattr(_FakeClient, "topology", [{
+        "type": "switch", "successors": [
+            {"type": "switch", "mac": "02-00-00-00-00-04", "name": "sw-core",
+             "wiredUpInfo": {"upLinkPort": {"port": 1}, "port": {"port": 3}}},
+            {"type": "switch", "mac": "02-00-00-00-00-04", "name": "sw-core",
+             "wiredUpInfo": {"upLinkPort": {"port": 2}, "port": {"port": 99}}}]}])
+    _collect(conn, clean_env, monkeypatch)
+    links = {tuple(sorted(((r["a_device"], r["a_interface"]),
+                           (r["b_device"], r["b_interface"]))))
+             for r in conn.execute("SELECT * FROM links WHERE source = 'omada'")}
+    assert tuple(sorted((("sw-rack", "Port1"), ("sw-core", "CorePort3")))) in links
+    assert tuple(sorted((("sw-rack", "Port2"), ("sw-core", "Port99")))) in links
+
+
+def test_omada_duplicate_port_labels_use_port_numbers(
+        conn, clean_env, monkeypatch):
+    monkeypatch.setattr(_FakeClient, "port_names", {1: "Camera", 2: "Camera"})
+    _collect(conn, clean_env, monkeypatch)
+    names = {r[0] for r in conn.execute(
+        "SELECT i.name FROM interfaces i JOIN devices d ON d.id = i.device_id "
+        "WHERE d.name = 'sw-rack'")}
+    assert "Camera" not in names
+    assert {"Port1", "Port2", "Port3"} <= names
+
+
+def test_omada_departed_wireless_client_leaves_ap(
+        conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    original = _fixture("clients.json")
+    remaining = {**original, "data": original["data"][1:],
+                 "totalRows": len(original["data"]) - 1}
+    monkeypatch.setattr(_FakeClient, "clients_override", remaining)
+    _collect(conn, clean_env, monkeypatch)
+    row = conn.execute(
+        "SELECT device, interface FROM endpoints WHERE mac = '02:00:00:00:00:10'"
+    ).fetchone()
+    assert row is not None
+    assert row["device"] != "ap-office"
+
+
+def test_omada_kind_title_and_config_source(conn, clean_env, monkeypatch):
+    from patchbay import config_view, source_kinds
+    assert omada.OmadaCollector.kind == source_kinds.CONTROLLER
+    assert omada.OmadaCollector.title == "Omada"
+    _collect(conn, clean_env, monkeypatch)
+    held = {(h["device"], h["method"], h["model"])
+            for h in config_view.held_histories(conn)}
+    assert held == {("omada-ctrl", "Omada", "JSON"),
+                    ("ap-office", "Omada", "JSON"),
+                    ("sw-rack", "Omada", "JSON")}
+
+
+def test_scrub_json_survives_deep_nesting():
+    deep = "[" * 2000 + "]" * 2000
+    out, _ = snapshot.scrub_config(deep)
+    assert isinstance(out, str)

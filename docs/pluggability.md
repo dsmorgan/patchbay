@@ -75,7 +75,7 @@ same object:
 |---|---|---|
 | `devices` | name, role, vendor/model/OS, mgmt IP, status, `parent` (VM→host) | all |
 | `interfaces` | per-port oper/admin status, speed, MAC, description, IP | NMS, firewall, hypervisor |
-| `links` | A-side ↔ B-side port pairs, each with an evidence `source`: `lldp`, `unifi`, `vsphere-hint`, a plugin's name, `fdb-uplink`, `fdb-inference`, or `declared` | NMS, wireless controller, normalizer, operator |
+| `links` | A-side ↔ B-side port pairs, each with an evidence `source`: `lldp`, `unifi`, `omada`, `vsphere-hint`, a plugin's name, `fdb-uplink`, `fdb-inference`, or `declared` | NMS, wireless controller, normalizer, operator |
 | `endpoints` | MAC-keyed things *on* the network: IP, hostname, port or SSID, VLAN | wireless, IPAM, firewall |
 | `address_sightings` | every address a source saw each MAC at, and how: `lease`, `static`, `arp`, or `client`, with the device's DHCP hostname; drift picks each address's holder, and the hostname it compares with IPAM's, from these | firewall, wireless |
 | `fdb` | raw MAC→port learning table, keyed with the VLAN each MAC was learned in (0 when the platform doesn't say) | NMS |
@@ -86,7 +86,7 @@ same object:
 | `ipam_addresses` | the IPAM address book verbatim (for drift comparison), each row with its source | IPAM |
 | `gateways` | WAN/gateway state | firewall |
 | `rate_history` | per-port in/out samples (feeds the 24 h-peak load view), plus error rates for the port canaries and discard rates, which are collected but not judged | NMS (error and discard rates), wireless controller (switch ports and AP uplinks; error and discard rates for switch ports only, by delta of `rx_errors`/`tx_errors` and `rx_dropped`/`tx_dropped`) |
-| `config_revisions` | the config revisions that a collector stores, such as `config.xml`, with secrets replaced by keyed stamps, each with its source | firewall (OPNsense), plugins |
+| `config_revisions` | the config revisions that a collector stores, such as `config.xml` or an Omada API snapshot, with secrets replaced by keyed stamps, each with its source | firewall (OPNsense), controllers (Omada), plugins |
 | `source_kinds` | what each polled source says about itself: its kind and title, so that a copy of the database reads the same without the plugin | the poll |
 | `raw_payloads` | cached raw API responses, for debugging collectors | all |
 

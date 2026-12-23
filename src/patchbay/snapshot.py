@@ -27,7 +27,7 @@ from . import addresses, db, device_view, link_sources, spare_ports
 from . import routed
 from .attention import current_gateways, gateway_totals
 from .config import Settings
-from .redact import redact_xml, stamp, strip_stamps
+from .redact import SECRET_KEY_RE, redact_xml, stamp, strip_stamps
 from .retention import alert_prunable, classify, year_of
 from .timefmt import local_time
 from .ports import natural, port_kind
@@ -197,9 +197,7 @@ def _config_lines(text: str) -> list[str]:
     return lines
 
 
-_JSON_SECRET_KEY = re.compile(
-    r"pass(word|wd)?|pwd|secret|token|credential|private|psk|key|community|"
-    r"auth(?!or)|cert|prv|seed|otp|wep|wpa|snmp|encrypted|hash", re.I)
+_JSON_SECRET_KEY = SECRET_KEY_RE
 
 
 def _scrub_json_config(text: str, keep_stamps: bool) -> tuple[str, int] | None:
@@ -212,9 +210,9 @@ def _scrub_json_config(text: str, keep_stamps: bool) -> tuple[str, int] | None:
         return None
     try:
         obj = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
-    if not isinstance(obj, dict) or obj.get("source") != "omada":
+    if not isinstance(obj, dict) or "source" not in obj:
         return None
     count = 0
 
@@ -233,8 +231,15 @@ def _scrub_json_config(text: str, keep_stamps: bool) -> tuple[str, int] | None:
     def walk(value: object, secret: bool) -> object:
         nonlocal count
         if isinstance(value, dict):
-            return {str(k): walk(v, secret or bool(_JSON_SECRET_KEY.search(str(k))))
-                    for k, v in value.items()}
+            pair_secret = (isinstance(value.get("name"), str)
+                           and bool(_JSON_SECRET_KEY.search(value["name"])))
+            out = {}
+            for k, v in value.items():
+                name = str(k)
+                out[name] = walk(
+                    v, secret or bool(_JSON_SECRET_KEY.search(name))
+                    or (pair_secret and name == "value"))
+            return out
         if isinstance(value, list):
             return [walk(v, secret) for v in value]
         if secret:
@@ -245,7 +250,10 @@ def _scrub_json_config(text: str, keep_stamps: bool) -> tuple[str, int] | None:
             return cleaned
         return value
 
-    cleaned = walk(obj, False)
+    try:
+        cleaned = walk(obj, False)
+    except RecursionError:
+        return None
     out = json.dumps(cleaned, indent=2, sort_keys=True, ensure_ascii=False)
     if text.endswith("\n"):
         out += "\n"

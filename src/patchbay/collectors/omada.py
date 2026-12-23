@@ -50,7 +50,8 @@ from urllib.parse import quote, urlparse
 import httpx
 
 from ..config import Settings
-from .. import db, limits, redact
+from .. import db, limits, redact, source_kinds
+from ..sources import SOURCES
 from . import register
 
 NAME = "omada"
@@ -77,15 +78,55 @@ DEVICE_ROLES = {"ap": "ap", "switch": "switch", "gateway": "router", "router": "
 DEFAULT_SITE_NAME = "Default"
 COUNTER_STATE_KEY = "omada_port_counters"
 SAMPLED_STATE_KEY = "omada_rate_sampled"
+CONTROLLER_STATE_KEY = "omada_controller"
 MIN_SAMPLE_GAP_S = 30
 
 _MACISH = re.compile(r"^[0-9a-f]{2}([ :.-][0-9a-f]{2}){5}$", re.I)
-_SECRET_JSON_KEY = re.compile(
-    r"pass(word|wd)?|pwd|secret|token|credential|private|psk|key|community|"
-    r"auth(?!or)|cert|prv|seed|otp|wep|wpa|snmp|encrypted|hash",
-    re.I,
-)
+_SECRET_JSON_KEY = redact.SECRET_KEY_RE
 _STAMPED = re.compile(r"redacted(?::[0-9a-f]{8})?")
+
+# The controller answers an unsupported path with HTTP 200 and this errorCode;
+# an expired/refused token or lacking permission must fail the poll instead.
+_UNSUPPORTED_ERR = -1600
+_AUTH_ERRS = frozenset({-44112, -1007, -7131})
+
+# Config snapshots keep an explicit allowlist of fields, not everything except
+# a few live ones: a firmware update adding a live field must not start a
+# config-change alert. Lists are canonicalized in _save_config_revision.
+_GENERAL_CONFIG_FIELDS = frozenset({
+    "name", "ledSetting", "wifiControlEnable", "rssiLedSettings", "tagIds",
+    "rememberDevice", "gpsEnable", "location", "disableHwReset", "jumboEnable",
+    "remember", "supportPowerAlert", "powerAlertEnable", "snmp",
+})
+_RADIO_BAND_FIELDS = frozenset({
+    "radioSetting2g", "radioSetting5g", "radioSetting5g1", "radioSetting5g2",
+    "radioSetting6g",
+})
+_RADIO_SETTING_FIELDS = frozenset({
+    "radioEnable", "channelRange", "channelWidth", "channel", "txPower",
+    "txPowerLevel", "channelLimitEnable", "freq", "wirelessMode",
+    "autoSwitchOffWifi", "autoSwitchOffWifiInterval", "rrmType", "interTimeStamp",
+})
+_VLAN_CONFIG_FIELDS = frozenset({
+    "mode", "lanNetworkId", "bridgeVlan", "mvlanSetting", "voipVlanSetting",
+})
+_MVLAN_FIELDS = frozenset({"mode", "lanNetworkId", "bridgeVlan"})
+_VOIP_VLAN_FIELDS = frozenset({
+    "mode", "lanNetworkId", "voipBridgeVlan", "ipType", "ip", "ipMask",
+    "ipGateway", "ipDns1", "ipDns2",
+})
+_PORT_CONFIG_FIELDS = frozenset({
+    "port", "oswStandPort", "standardPort", "configStack", "configMlagPeerLink",
+    "configMlagDad", "portName", "switchMac", "switchName", "switchType", "site",
+    "tagIds", "disable", "type", "networkMode", "nativeNetworkId",
+    "networkTagsSetting", "profileId", "profileName", "profileOverrideEnable",
+    "profileType", "lagSetting", "stackId", "stackName", "nativeBridgeVlan",
+    "tagName", "madUsed", "stackPortsGroupIndex", "unit",
+})
+_PORT_VLAN_FIELDS = frozenset({"localVlanId", "nativePorts", "untagPorts", "tagPorts"})
+_OVERVIEW_FIELDS = frozenset({
+    "id", "name", "vlan", "nativePorts", "untaggedPorts", "taggedPorts",
+})
 
 
 class OmadaError(RuntimeError):
@@ -94,6 +135,86 @@ class OmadaError(RuntimeError):
     def __init__(self, message: str, code: Any = None) -> None:
         super().__init__(message)
         self.code = code
+
+
+class UnknownSite(OmadaError):
+    """The configured site name is not on the controller."""
+
+
+class _Failed:
+    """An optional read failed (not merely unsupported); keep old data and do
+    not store a config revision for the device this poll."""
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "FAILED"
+
+
+FAILED = _Failed()
+
+
+def _rows(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _filter_config(value: Any, fields: frozenset[str]) -> dict | None:
+    """Keep only the named config fields from a controller object."""
+    if not isinstance(value, dict):
+        return None
+    return {k: value[k] for k in sorted(fields) if k in value}
+
+
+def _radio_config(value: Any) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for band in sorted(k for k in value if k in _RADIO_BAND_FIELDS):
+        setting = value[band]
+        if isinstance(setting, dict):
+            out[band] = _filter_config(setting, _RADIO_SETTING_FIELDS)
+    return out or None
+
+
+def _vlan_config(value: Any) -> dict | None:
+    out = _filter_config(value, _VLAN_CONFIG_FIELDS)
+    if out is None:
+        return None
+    for sub, fields in (("mvlanSetting", _MVLAN_FIELDS),
+                        ("voipVlanSetting", _VOIP_VLAN_FIELDS)):
+        if sub in out:
+            out[sub] = _filter_config(out[sub], fields)
+    return out or None
+
+
+def _port_vlans_config(value: Any) -> list | None:
+    if not isinstance(value, list):
+        return None
+    rows = [_filter_config(row, _PORT_VLAN_FIELDS) for row in value
+            if isinstance(row, dict)]
+    return rows or None
+
+
+def _overview_config(value: Any) -> list | None:
+    if not isinstance(value, list):
+        return None
+    rows = [_filter_config(row, _OVERVIEW_FIELDS) for row in value
+            if isinstance(row, dict)]
+    return rows or None
+
+
+def _canonical_config(value: Any) -> Any:
+    """Sort object keys and lists so a controller returning the same config
+    in another order does not store a new revision."""
+    if isinstance(value, dict):
+        return {str(k): _canonical_config(value[k])
+                for k in sorted(value, key=lambda x: str(x))}
+    if isinstance(value, list):
+        items = [_canonical_config(v) for v in value]
+        return sorted(items, key=lambda v: json.dumps(
+            v, sort_keys=True, ensure_ascii=False, default=str))
+    return value
 
 
 def _mac(value: Any) -> str:
@@ -204,12 +325,21 @@ class _Api:
         raise OmadaError(f"GET {path}: rate limited")           # pragma: no cover
 
     def try_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        """An optional read: a refused/unsupported API path is None, while a
-        transport failure still fails the poll."""
+        """An optional read: only an unsupported path is None. A refused or
+        expired token fails the poll; any other refusal is FAILED, so callers
+        keep old data and store no config revision. Transport errors raise."""
         try:
             return self.get(path, params)
-        except (OmadaError, httpx.HTTPStatusError):
-            return None
+        except OmadaError as e:
+            if e.code == _UNSUPPORTED_ERR:
+                return None
+            if e.code in _AUTH_ERRS:
+                raise
+            return FAILED
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code in (401, 403):
+                raise
+            return FAILED
 
     def grid(self, path: str, *, page_size: int = PAGE_SIZE,
              params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -229,22 +359,38 @@ class _Api:
                 total_n = int(total) if total is not None else None
             except (TypeError, ValueError):
                 total_n = None
-            if (not data or (total_n is not None and len(rows) >= total_n)
+            if not data:
+                if total_n is not None and len(rows) < total_n:
+                    raise OmadaError(
+                        f"{path}: page {page} came back empty before totalRows={total_n}")
+                return rows
+            if ((total_n is not None and len(rows) >= total_n)
                     or (total_n is None and len(data) < page_size)):
                 return rows
             page += 1
         return rows
 
     def try_grid(self, path: str, *, page_size: int = PAGE_SIZE,
-                 params: dict[str, Any] | None = None) -> list[dict[str, Any]] | None:
+                 params: dict[str, Any] | None = None) -> Any:
         try:
             return self.grid(path, page_size=page_size, params=params)
-        except (OmadaError, httpx.HTTPStatusError):
-            return None
+        except OmadaError as e:
+            if e.code == _UNSUPPORTED_ERR:
+                return None
+            if e.code in _AUTH_ERRS:
+                raise
+            return FAILED
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code in (401, 403):
+                raise
+            return FAILED
 
-    def try_list(self, path: str, params: dict[str, Any] | None = None) -> list:
+    def try_list(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        """A list, None when unsupported, or FAILED when the read failed."""
         result = self.try_get(path, params=params)
-        return result if isinstance(result, list) else []
+        if isinstance(result, list):
+            return result
+        return result
 
 
 def resolve_site(api: _Api, wanted: str | None) -> tuple[str, str]:
@@ -261,13 +407,13 @@ def resolve_site(api: _Api, wanted: str | None) -> tuple[str, str]:
         if sid:
             sites.append((sid, name))
     if not sites:
-        raise OmadaError("sites: the answer lists no site")
+        raise UnknownSite("sites: the answer lists no site")
     if wanted and wanted.strip():
         key = wanted.strip().casefold()
         for sid, name in sites:
             if name.casefold() == key or sid.casefold() == key:
                 return sid, name or sid
-        raise OmadaError(f"sites: no site named {wanted.strip()!r}")
+        raise UnknownSite(f"sites: no site named {wanted.strip()!r}")
     if len(sites) == 1:
         return sites[0][0], sites[0][1] or sites[0][0]
     for sid, name in sites:
@@ -346,10 +492,15 @@ def _redact_json(value: Any, key: bytes, force: bool = False) -> Any:
     form as firewall config revisions: rotated secrets diff as a changed
     stamp, and re-encoding an already redacted document is idempotent."""
     if isinstance(value, dict):
-        return {
-            str(k): _redact_json(v, key, force or bool(_SECRET_JSON_KEY.search(str(k))))
-            for k, v in value.items()
-        }
+        pair_secret = (isinstance(value.get("name"), str)
+                       and bool(_SECRET_JSON_KEY.search(value["name"])))
+        out = {}
+        for k, v in value.items():
+            name = str(k)
+            secret = (force or bool(_SECRET_JSON_KEY.search(name))
+                      or (pair_secret and name == "value"))
+            out[name] = _redact_json(v, key, secret)
+        return out
     if isinstance(value, list):
         return [_redact_json(v, key, force) for v in value]
     return _stamp_scalar(value, key) if force else value
@@ -360,32 +511,56 @@ def _save_config_revision(conn: sqlite3.Connection, device: str, document: dict,
     """Store a new revision when the normalized, redacted JSON changed, then
     trim the device to its newest `keep` revisions."""
     key = db.redaction_key(conn)
-    text = json.dumps(_redact_json(document, key), indent=2, sort_keys=True,
+    canonical = _canonical_config(_redact_json(document, key))
+    text = json.dumps(canonical, indent=2, sort_keys=True,
                       ensure_ascii=False) + "\n"
     text, _ = redact.redact_xml(text, key)
     sha = hashlib.sha256(text.encode()).hexdigest()
     last = conn.execute(
-        "SELECT sha FROM config_revisions WHERE device = ? "
-        "ORDER BY fetched_at DESC, id DESC LIMIT 1", (device,)).fetchone()
+        "SELECT sha FROM config_revisions WHERE device = ? AND source = ? "
+        "ORDER BY fetched_at DESC, id DESC LIMIT 1", (device, NAME)).fetchone()
     if last and last["sha"] == sha:
         return False
     conn.execute(
-        "INSERT INTO config_revisions (device, fetched_at, sha, message, author, text) "
-        "VALUES (?, ?, ?, ?, ?, ?)", (device, db.now(), sha, message, NAME, text))
+        "INSERT INTO config_revisions "
+        "(device, fetched_at, sha, message, author, text, source) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)", (device, db.now(), sha, message, NAME, text, NAME))
     if keep:
         conn.execute(
-            "DELETE FROM config_revisions WHERE device = ? AND id NOT IN "
-            "(SELECT id FROM config_revisions WHERE device = ? "
+            "DELETE FROM config_revisions WHERE device = ? AND source = ? AND id NOT IN "
+            "(SELECT id FROM config_revisions WHERE device = ? AND source = ? "
             " ORDER BY fetched_at DESC, id DESC LIMIT ?)",
-            (device, device, keep))
+            (device, NAME, device, NAME, keep))
     return True
 
 
 def _port_config(port: dict) -> dict:
-    """The port settings from the overview row, without live status or
-    counters: a config revision changes when the port's configuration does."""
-    return {k: v for k, v in port.items()
-            if k not in ("portStatus", "connectedStatus", "linkSpeed", "duplex")}
+    """The port settings from an overview row, as an allowlist of config
+    fields: live status, counters, PoE draw and power state are excluded."""
+    return _filter_config(port, _PORT_CONFIG_FIELDS) or {}
+
+
+def _switch_port_names(ports: list[dict],
+                       existing: dict[str, str | None]) -> dict[int, str]:
+    """Port number -> interface name. A duplicated display label (two ports
+    named "Camera") falls back to Port{n}; the existing SNMP spelling wins
+    over Omada's case."""
+    labels: dict[int, str] = {}
+    counts: dict[str, int] = {}
+    for port in ports:
+        try:
+            pnum = int(port.get("port"))
+        except (TypeError, ValueError):
+            continue
+        label = _port_name(port)
+        labels[pnum] = label
+        counts[label.casefold()] = counts.get(label.casefold(), 0) + 1
+    fold = {name.casefold(): name for name in existing}
+    out: dict[int, str] = {}
+    for pnum, label in labels.items():
+        chosen = f"Port{pnum}" if counts[label.casefold()] > 1 else label
+        out[pnum] = fold.get(chosen.casefold(), chosen)
+    return out
 
 
 def _controller_role(controller: dict) -> str | None:
@@ -536,6 +711,8 @@ def _set_vlan_rows(conn: sqlite3.Connection, seen_vids: set[int],
 
 class OmadaCollector:
     name = NAME
+    kind = source_kinds.CONTROLLER
+    title = SOURCES[NAME].title
 
     def configured(self, settings: Settings) -> bool:
         return bool(settings.omada_url and settings.omada_client_id
@@ -551,9 +728,10 @@ class OmadaCollector:
             site_id, site_name = resolve_site(root, settings.omada_site)
             api = _Api(client, base, omadac_id, token, site_id)
 
-            controller = api.try_get(api._root(1, "system/setting/controller-status"))
-            if not isinstance(controller, dict):
-                controller = {}
+            controller_raw = api.try_get(
+                api._root(1, "system/setting/controller-status"))
+            site_failed = controller_raw is FAILED
+            controller = controller_raw if isinstance(controller_raw, dict) else {}
             devices_result = api.get(api._site(1, "devices/all"))
             if not isinstance(devices_result, list):
                 raise OmadaError("devices/all: the answer is not a device list")
@@ -569,16 +747,23 @@ class OmadaCollector:
             for network in networks:
                 nid = network.get("id")
                 if nid:
-                    detail = api.try_get(api._site(1, f"lan-networks/{quote(str(nid), safe='')}"))
-                    if detail is not None:
+                    detail = api.try_get(api._site(
+                        1, f"lan-networks/{quote(str(nid), safe='')}"))
+                    if detail is FAILED:
+                        site_failed = True
+                    elif isinstance(detail, dict):
                         network_details[str(nid)] = detail
 
             wlans = api.try_list(api._site(1, "wireless-network/wlans"),
                                  params={"page": 1, "pageSize": 50})
+            if wlans is FAILED:
+                site_failed = True
             ssid_groups = api.try_list(api._site(1, "wireless-network/ssids"),
                                        params={"page": 1, "pageSize": 100})
+            if ssid_groups is FAILED:
+                site_failed = True
             ssid_ids: dict[str, str] = {}
-            for group in ssid_groups:
+            for group in _rows(ssid_groups):
                 if not isinstance(group, dict):
                     continue
                 for ssid in group.get("ssidList") or []:
@@ -588,7 +773,9 @@ class OmadaCollector:
             for sid in sorted(ssid_ids):
                 detail = api.try_get(api._site(
                     1, f"wireless-network/ssids/{quote(sid, safe='')}"))
-                if detail is not None:
+                if detail is FAILED:
+                    site_failed = True
+                elif isinstance(detail, dict):
                     ssids[sid] = detail
 
             device_fetched: dict[str, dict[str, Any]] = {}
@@ -613,8 +800,6 @@ class OmadaCollector:
                 elif dtype == "ap":
                     entry["wired_uplink"] = api.try_get(api._site(
                         1, f"aps/{quote(str(mac), safe='')}/wired-uplink"))
-                    entry["wired_downlink"] = api.try_get(api._site(
-                        1, f"aps/{quote(str(mac), safe='')}/wired-downlink"))
                     entry["topology"] = api.try_get(api._site(
                         2, f"devices/{quote(str(mac), safe='')}/device-link-topology"))
                     entry["general_config"] = api.try_get(api._site(
@@ -644,14 +829,21 @@ class OmadaCollector:
         now_ts = db.now()
 
         url_host = urlparse(settings.omada_url).hostname
-        controller_name = str(controller.get("name") or url_host or "omada controller")
+        prev_ctrl = _load_state(conn, CONTROLLER_STATE_KEY)
+        stored_ctrl_name = prev_ctrl.get("name") if isinstance(prev_ctrl.get("name"), str) else None
+        if controller:
+            controller_name = str(controller.get("name") or stored_ctrl_name
+                                  or url_host or "omada controller")
+            ctrl_role = _controller_role(controller)
+        else:
+            controller_name = stored_ctrl_name or str(url_host or "omada controller")
+            ctrl_role = prev_ctrl.get("role")
         ctrl_model = " ".join(p for p in (controller.get("model"), controller.get("category"))
                               if p) or controller.get("model")
         ctrl_os = (f"omada {controller.get('controllerVersion')}"
                    if controller.get("controllerVersion") else
                    (f"omada {controller.get('firmwareVersion')}"
                     if controller.get("firmwareVersion") else None))
-        ctrl_role = _controller_role(controller)
         db.upsert_device(
             conn, name=controller_name, source=NAME, mgmt_ip=url_host,
             vendor="TP-Link", model=ctrl_model or None, os=ctrl_os,
@@ -663,6 +855,8 @@ class OmadaCollector:
             conn.execute(
                 "UPDATE devices SET role = NULL WHERE name = ? AND source = ?",
                 (controller_name, NAME))
+        db.set_state(conn, CONTROLLER_STATE_KEY,
+                     json.dumps({"name": controller_name, "role": ctrl_role}))
 
         existing_by_device: dict[str, dict[str, str | None]] = {}
         for row in conn.execute(
@@ -689,15 +883,9 @@ class OmadaCollector:
             sw_dev = device_by_mac.get(sw_mac)
             sw_name = (_client_name(sw_dev) if sw_dev
                        else (ports[0].get("switchName") if ports else ""))
-            existing = existing_by_device.get(canonical_name(sw_name), {})                 if sw_name else {}
-            fold = {name.casefold(): name for name in existing}
-            for port in ports:
-                try:
-                    pnum = int(port.get("port"))
-                except (TypeError, ValueError):
-                    continue
-                raw = _port_name(port)
-                port_name_by_num[(sw_mac, pnum)] = fold.get(raw.casefold(), raw)
+            existing = existing_by_device.get(canonical_name(sw_name), {}) if sw_name else {}
+            for pnum, pname in _switch_port_names(ports, existing).items():
+                port_name_by_num[(sw_mac, pnum)] = pname
 
         # networks: id -> (vlan id, name)
         network_vlan: dict[str, int] = {}
@@ -755,15 +943,21 @@ class OmadaCollector:
         port_vlan_rows: list[tuple[str, str, int, int]] = []
         device_vlan_rows: list[tuple[str, int]] = []
         failed_port_vlans: set[str] = set()
+        failed_config_devices: set[str] = set()
         topology_errors: dict[tuple[str, int], dict] = {}
-        topology_links: list[tuple[str, str, str, str]] = []
+        topology_pending: list[tuple[str, str, str, str, Any]] = []
         pending_links: list[tuple[str, str, str, str, str]] = []
         config_docs: list[tuple[str, dict, str]] = []
 
         n_ports = n_aps = n_switches = 0
         for device in devices:
             dtype = device.get("type")
-            if dtype not in DEVICE_ROLES and dtype not in ("ap", "switch"):
+            if dtype in ("gateway", "router"):
+                # gateways are skipped entirely until they have a model of
+                # their own: no device row, no interfaces, no empty box on
+                # the Routed map
+                continue
+            if dtype not in ("ap", "switch"):
                 continue
             dev_mac = _mac(device.get("mac"))
             dev_name = _client_name(device)
@@ -785,11 +979,6 @@ class OmadaCollector:
                 db.record_boot(conn, dev_name, NAME, ref=_mac(device.get("mac")),
                                uptime_s=uptime)
             fetched = device_fetched.get(str(device.get("mac")), {})
-
-            if dtype in ("gateway", "router"):
-                # gateways are not APs: skip them until they have a model
-                # of their own, rather than inventing an eth0 uplink
-                continue
 
             if dtype == "switch":
                 n_switches += 1
@@ -820,18 +1009,22 @@ class OmadaCollector:
                                 local_port = port_name_by_num.get((dev_mac, pnum),
                                                                   f"Port{pnum}")
                                 rport = (info.get("port") or {}).get("port") or "?"
-                                topology_links.append((dev_name, local_port,
-                                                       str(remote), str(rport)))
-                for port in sorted(ports_by_switch.get(dev_mac, []),
+                                topology_pending.append((dev_name, local_port,
+                                                         str(remote), smac, rport))
+                sw_ports = ports_by_switch.get(dev_mac, [])
+                sw_names = _switch_port_names(sw_ports, sw_existing)
+                for pnum_i, pname in sw_names.items():
+                    port_name_by_num[(dev_mac, pnum_i)] = pname
+                for port in sorted(sw_ports,
                                    key=lambda p: p.get("port") or 0):
                     pnum = port.get("port")
                     try:
                         pnum_i = int(pnum)
                     except (TypeError, ValueError):
                         pnum_i = None
-                    raw_pname = _port_name(port)
-                    pname = sw_fold.get(raw_pname.casefold(), raw_pname)
-                    port_name_by_num[(dev_mac, pnum_i)] = pname
+                    pname = sw_names.get(pnum_i) if pnum_i is not None else None
+                    pname = pname or sw_fold.get(
+                        _port_name(port).casefold(), _port_name(port))
                     ps = port.get("portStatus") or {}
                     oper = admin = speed = None
                     if live:
@@ -870,7 +1063,11 @@ class OmadaCollector:
 
                 # VLAN membership: ES network-overview is authoritative
                 overview = fetched.get("network_overview")
-                overview_rows = overview if isinstance(overview, list) else []
+                overview_failed = overview is FAILED
+                overview_rows = _rows(overview)
+                if overview_failed:
+                    failed_port_vlans.update((dev_name, canonical_name(dev_name)))
+                    failed_config_devices.add(canonical_name(dev_name))
                 if overview_rows:
                     for row in overview_rows:
                         if not isinstance(row, dict):
@@ -903,7 +1100,7 @@ class OmadaCollector:
                             "last_seen=excluded.last_seen, "
                             "name=COALESCE(vlans.name, excluded.name)",
                             (vid, row.get("name") or None, NAME, db.now()))
-                else:
+                elif not overview_failed:
                     # generic switches (and APs are separate): derive from the
                     # port profile, using the ES tagged list for ES switches
                     profile_by_id = {str(p.get("id")): p for p in profiles if p.get("id")}
@@ -939,7 +1136,7 @@ class OmadaCollector:
                                 seen_vids.add(vid)
 
                 # LLDP neighbors on the standard lldp tier
-                for neighbor in fetched.get("lldp") or []:
+                for neighbor in _rows(fetched.get("lldp")):
                     if not isinstance(neighbor, dict):
                         continue
                     try:
@@ -963,14 +1160,18 @@ class OmadaCollector:
                                           remote_port, NAME))
 
                 canon = canonical_name(dev_name)
+                if any(fetched.get(k) is FAILED
+                       for k in ("general_config", "network_overview")):
+                    failed_config_devices.add(canon)
                 config_docs.append((canon, {
                     "source": NAME, "kind": "switch", "device": canon,
                     "mac": device.get("mac"), "model": model, "firmware": firmware,
-                    "general_config": fetched.get("general_config"),
+                    "general_config": _filter_config(
+                        fetched.get("general_config"), _GENERAL_CONFIG_FIELDS),
                     "ports": [_port_config(p) for p in sorted(
                         ports_by_switch.get(dev_mac, []),
                         key=lambda p: p.get("port") or 0)],
-                    "network_overview": overview_rows or None,
+                    "network_overview": _overview_config(overview),
                 }, "omada api snapshot (switch)"))
                 continue
 
@@ -1068,7 +1269,7 @@ class OmadaCollector:
 
             # AP wired downlink ports (identity only: clients or port-vlans tell)
             ap_downlink_ports: set[str] = set()
-            for row in fetched.get("port_vlans") or []:
+            for row in _rows(fetched.get("port_vlans")):
                 if not isinstance(row, dict):
                     continue
                 for field in ("nativePorts", "untagPorts", "tagPorts"):
@@ -1091,9 +1292,11 @@ class OmadaCollector:
 
             # AP port_vlans rows (localVlanId -> native/untag/tag ports)
             port_vlans = fetched.get("port_vlans")
-            if port_vlans is None:
+            if not isinstance(port_vlans, list):
                 failed_port_vlans.update((dev_name, canonical_name(dev_name)))
-            for row in port_vlans or []:
+                if port_vlans is FAILED:
+                    failed_config_devices.add(canonical_name(dev_name))
+            for row in _rows(port_vlans):
                 if not isinstance(row, dict):
                     continue
                 try:
@@ -1118,13 +1321,17 @@ class OmadaCollector:
                     device_vlan_rows.append((dev_name, vid))
 
             canon = canonical_name(dev_name)
+            if any(fetched.get(k) is FAILED for k in (
+                    "general_config", "radio_config", "vlan_config", "port_vlans")):
+                failed_config_devices.add(canon)
             config_docs.append((canon, {
                 "source": NAME, "kind": "ap", "device": canon,
                 "mac": device.get("mac"), "model": model, "firmware": firmware,
-                "general_config": fetched.get("general_config"),
-                "radio_config": fetched.get("radio_config"),
-                "vlan_config": fetched.get("vlan_config"),
-                "port_vlans": fetched.get("port_vlans") or None,
+                "general_config": _filter_config(
+                    fetched.get("general_config"), _GENERAL_CONFIG_FIELDS),
+                "radio_config": _radio_config(fetched.get("radio_config")),
+                "vlan_config": _vlan_config(fetched.get("vlan_config")),
+                "port_vlans": _port_vlans_config(fetched.get("port_vlans")),
             }, "omada api snapshot (ap)"))
 
         # retire devices the controller forgot, scoped and guarded
@@ -1146,12 +1353,18 @@ class OmadaCollector:
                 continue
             db.upsert_link(conn, a_device=a_dev, a_interface=a_if,
                            b_device=b_dev, b_interface=b_if, source=source)
-        for a_dev, a_if, b_dev, b_if in topology_links:
+        for a_dev, a_if, b_dev, b_mac, b_port in topology_pending:
+            try:
+                b_if = port_name_by_num.get((b_mac, int(b_port)),
+                                            f"Port{int(b_port)}")
+            except (TypeError, ValueError):
+                b_if = str(b_port) if b_port not in (None, "") else "?"
             db.upsert_link(conn, a_device=a_dev, a_interface=a_if,
                            b_device=b_dev, b_interface=b_if, source=NAME)
 
         # VLANs: refresh only when the listings came back
-        if networks or port_vlan_rows or device_vlan_rows:
+        if devices and (networks or port_vlan_rows or device_vlan_rows
+                        or failed_port_vlans):
             # dedupe device rows; one row per (device, vid)
             _set_vlan_rows(conn, seen_vids, port_vlan_rows,
                            sorted(set(device_vlan_rows)), failed_port_vlans)
@@ -1218,6 +1431,9 @@ class OmadaCollector:
                                  vlan_i or 0))
         if clients:
             db.save_sightings(conn, source=NAME, kind="client", rows=sightings)
+            db.retire_clients(conn, source=NAME, keep=[
+                _mac(c.get("mac")) for c in clients
+                if c.get("mac") and c.get("wireless")])
             conn.execute("DELETE FROM fdb WHERE source = ?", (NAME,))
             conn.executemany(
                 "INSERT OR IGNORE INTO fdb "
@@ -1249,10 +1465,13 @@ class OmadaCollector:
         }
         new_revs = 0
         controller_canon = canonical_name(controller_name)
-        if _save_config_revision(conn, controller_canon, site_doc,
-                                 "omada api snapshot (site)", settings.config_keep):
+        if not site_failed and _save_config_revision(
+                conn, controller_canon, site_doc,
+                "omada api snapshot (site)", settings.config_keep):
             new_revs += 1
         for dev_key, document, message in config_docs:
+            if dev_key in failed_config_devices:
+                continue
             if _save_config_revision(conn, dev_key, document, message,
                                      settings.config_keep):
                 new_revs += 1
