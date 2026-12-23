@@ -481,6 +481,8 @@ def title(name: str) -> str:
 def anchor(name: str) -> str:
     if name in OWN_SECTIONS:
         return OWN_SECTIONS[name][1]
+    if name in store.SOURCE_SETTINGS:       # one section shows both
+        return "sources"
     return next((a for a, _, names in GROUPS if name in names), name)
 
 
