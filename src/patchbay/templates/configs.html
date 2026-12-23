@@ -7,7 +7,7 @@
 config from OPNsense or pfSense, and switch backups come from Oxidized. If you haven't added
 your source, add it under <a href="{{ settings_url('sources') }}">Data sources</a>.</p>
 {% else %}
-{# an Oxidized outage must not hide the firewall history patchbay stores itself #}
+{# an Oxidized outage must not hide the history patchbay stores itself #}
 {% if error %}
 <p><span class="dot down"></span>{% if oxidized_url %}Oxidized unreachable at
 <span class="mono">{{ oxidized_url }}</span>: {% endif %}<span class="muted">{{ error | settings_link("sources") }}</span></p>
@@ -72,6 +72,6 @@ The timeline starts no new Oxidized read after {{ "%g" | format(budget) }} secon
 </table></div>
 {% endif %}
 
-<p class="muted">Firewall config history keeps {{ keep_text }}. Change it on
+<p class="muted">The history that patchbay stores keeps {{ keep_text }}. Change it on
 <a href="{{ settings_url('config-history') }}">Settings</a>.</p>
 {% endblock %}

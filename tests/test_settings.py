@@ -746,7 +746,7 @@ def test_no_poll_runs_without_its_settings(path, client, source, capsys):
 def test_no_import_over_a_database_that_cant_be_read(path, client, capsys):
     put(path, {"cables": [{"from": "sw1:p1", "to": "nas"}]})
     f = settings_toml(path, "config_keep = 5\n")
-    pick = picks(settings_text(client))["Import Firewall config versions to keep: 5 versions"][0]
+    pick = picks(settings_text(client))["Import Config versions to keep: 5 versions"][0]
     damage(path)
     bad = Path(path).read_bytes()
     for args in (["import", str(f)], ["import", "--dry-run", str(f)], ["export"]):
@@ -822,7 +822,7 @@ capacity = "2G"
         "Import Cables: sw1:p3 to printer (note: from the file)": True,
         "Delete Cables: sw1:p2 to tv": False,
         "Import Lines slower than their port: sw1:p1 carries 2G": True,
-        "Delete Firewall config versions to keep: 7 versions": False}
+        "Delete Config versions to keep: 7 versions": False}
     printer = offered["Import Cables: sw1:p3 to printer (note: from the file)"][0]
     r = client.post("/settings/import", json={"picks": [printer]})
     assert r.json()["imported"] == 1

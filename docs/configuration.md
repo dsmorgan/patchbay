@@ -90,7 +90,7 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | Take a snapshot on a critical alert | `alert_snapshot` | `true` or `false` | `PATCHBAY_ALERT_SNAPSHOT` |
 | Wait between alert snapshots | `alert_snapshot_cooldown` | a number of minutes | `PATCHBAY_ALERT_SNAPSHOT_COOLDOWN` |
 | Alert snapshots to keep | `alert_snapshot_keep` | a whole number | `PATCHBAY_ALERT_SNAPSHOT_KEEP` |
-| Firewall config versions to keep | `config_keep` | a whole number | `PATCHBAY_CONFIG_KEEP` |
+| Config versions to keep | `config_keep` | a whole number | `PATCHBAY_CONFIG_KEEP` |
 
 In the settings file, a port is `device:interface`, such as `core1:1/0/3`.
 [Operator declarations](#operator-declarations), [Snapshots](#snapshots), and
@@ -790,12 +790,13 @@ counts. `config_diff` answers that Oxidized was too slow.
 
 ### Config history
 
-patchbay keeps the newest 50 config revisions of each firewall, and deletes older
-ones when a poll stores a new revision. To keep another number, change **Firewall
-config versions to keep** on **Settings**; `0` keeps everything.
+patchbay stores the config of an OPNsense firewall, and of each device whose config a
+[plugin](collectors.md#config-history) reports. It keeps the newest 50 revisions of
+each one, and deletes older ones when a poll stores a new revision. To keep another
+number, change **Config versions to keep** on **Settings**; `0` keeps everything.
 
 The **Configs** pages, snapshots, and `config_diff` show config text
-through the same scrubber, for the firewall revisions patchbay stores and
+through the same scrubber, for the revisions patchbay stores and
 for Oxidized text alike, so a secret that Oxidized's own filters or the
 collector's capture miss shows redacted everywhere. When the scrubber
 redacts anything, the page says how many lines or elements it redacted.

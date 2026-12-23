@@ -1,8 +1,9 @@
 """What the /configs pages show, built without a web framework.
 
-Config history has two sources. patchbay holds firewall config.xml
-revisions itself (#23): the opnsense collector pulls them over the device
-API and redacts them before they reach `config_revisions`. Oxidized holds
+Config history has two sources. patchbay holds the revisions that a
+collector stores (#23): the opnsense one pulls config.xml over the device
+API, and a plugin can store any device's config (db.save_config, #643). Both
+are redacted before they reach `config_revisions`. Oxidized holds
 everything else, and patchbay proxies it live: its configs are never
 stored here. Both merge into one /configs timeline.
 
@@ -39,7 +40,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import config_backup, config_repo, limits
+from . import config_backup, config_repo, db, limits, source_kinds
 from .config_repo import NoConfig, RepoProblem
 from .snapshot import scrub_config
 from .timefmt import local_time
@@ -67,7 +68,7 @@ _shown_lock = threading.Lock()
 def shown_text(text: str, keep_stamps: bool = False) -> tuple[str, int]:
     """(text, redactions): config text as patchbay shows it. The /configs
     pages, snapshots, and the MCP config tools all show config text
-    through this, for patchbay's stored firewall history and Oxidized's
+    through this, for patchbay's stored history and Oxidized's
     alike, so they apply the same redaction. Capture redacts only
     secret-bearing XML elements (to keyed stamps); this adds the
     scrubber's line rules, such as URL credentials and vendor secret
@@ -323,14 +324,40 @@ def ox_problem(exc: BaseException) -> str:
     return "Oxidized answered with an unexpected shape"
 
 
-# --- patchbay-held history (#23): firewall config.xml pulled over the device
-# API by the opnsense collector, redacted before storage. These nodes merge
+# --- patchbay-held history (#23): the configs that a collector stores, such as
+# OPNsense's config.xml, redacted before storage. These nodes merge
 # into the same /configs page and timeline as the Oxidized ones; the
 # snapshot embeds the latest revision, scrubbed a second time on the way in.
 
 def held_devices(conn: sqlite3.Connection) -> list[str]:
     return [r["device"] for r in conn.execute(
         "SELECT DISTINCT device FROM config_revisions ORDER BY device")]
+
+
+def held_histories(conn: sqlite3.Connection) -> list[dict]:
+    """One entry per device and source that stores its config: {device, source,
+    method, model, ts}, where `method` names the source on a page and `ts` is
+    the time of the newest revision."""
+    kinds = source_kinds.read(conn)
+    rows = conn.execute(
+        "SELECT cr.device, cr.source, cr.fetched_at, substr(ltrim(cr.text), 1, 1) AS head "
+        "FROM config_revisions cr JOIN (SELECT device, source, MAX(fetched_at) AS t "
+        "  FROM config_revisions GROUP BY device, source) latest "
+        "ON latest.device = cr.device AND latest.source IS cr.source AND latest.t = cr.fetched_at "
+        "ORDER BY cr.device, cr.source").fetchall()
+    found = {(r["device"], r["source"]): r for r in rows}
+    several = {d for d, _ in found if sum(1 for x, _ in found if x == d) > 1}
+    out = []
+    for (device, source), r in found.items():
+        # a row without a source is from before the column (#643)
+        firewall = source is None or kinds.kind(source) == source_kinds.FIREWALL
+        out.append({
+            "device": device, "source": source,
+            "method": "firewall API" if firewall and device not in several
+            else kinds.title(source or db.FIRST_WRITERS["config_revisions"]),
+            "model": {"<": "config.xml", "{": "JSON", "[": "JSON"}.get(r["head"], "text"),
+            "ts": r["fetched_at"]})
+    return out
 
 
 def canonical_label(name: str, canon: set[str]) -> str:
@@ -412,15 +439,23 @@ def canon_names(conn: sqlite3.Connection) -> set[str]:
 
 
 def held_versions(conn: sqlite3.Connection, device: str) -> list[dict]:
+    """A device's stored revisions, newest first. `prev` is the revision before
+    it from the same source: two sources' configs of one device don't compare."""
     rows = conn.execute(
-        "SELECT id, fetched_at, message, author FROM config_revisions "
+        "SELECT id, fetched_at, message, author, source FROM config_revisions "
         "WHERE device = ? ORDER BY fetched_at DESC, id DESC", (device,)).fetchall()
+    prev: list[str | None] = []
+    older: dict[str | None, str] = {}
+    for r in reversed(rows):
+        prev.append(older.get(r["source"]))
+        older[r["source"]] = str(r["id"])
+    prev.reverse()
     return [{
         "oid": str(r["id"]), "num": i + 1,
         "date": local_time(r["fetched_at"]),
         "ts": r["fetched_at"],
         "message": r["message"] or "", "author": r["author"],
-        "prev": str(rows[i + 1]["id"]) if i + 1 < len(rows) else None,
+        "source": r["source"], "prev": prev[i],
     } for i, r in enumerate(rows)]
 
 
@@ -446,7 +481,7 @@ def held_timeline(conn: sqlite3.Connection,
                             "oid": v["oid"], "prev": v["prev"],
                             "date": v["date"], "ts": v["ts"],
                             "message": v["message"], "author": v["author"],
-                            "href": href})
+                            "data_source": v["source"], "href": href})
     return entries
 
 
@@ -458,15 +493,12 @@ def held_overview(conn: sqlite3.Connection) -> dict:
     nodes = []
     mgmt_ips = dict(conn.execute(
         "SELECT name, mgmt_ip FROM devices WHERE mgmt_ip IS NOT NULL"))
-    for device in held_devices(conn):
-        latest = conn.execute(
-            "SELECT MAX(fetched_at) AS t FROM config_revisions WHERE device = ?",
-            (device,)).fetchone()
+    for h in held_histories(conn):
+        device = h["device"]
         nodes.append({"name": device, "label": device, "page": node_page(device),
-                      "ip": mgmt_ips.get(device),
-                      "model": "config.xml", "group": "api", "held": True,
-                      "status": "success",
-                      "time": local_time(latest["t"]) if latest and latest["t"] else None})
+                      "ip": mgmt_ips.get(device), "method": h["method"],
+                      "model": h["model"], "group": "api", "held": True,
+                      "status": "success", "time": local_time(h["ts"]) or None})
     return {"nodes": nodes, "entries": held_timeline(conn), "canon": canon_names(conn)}
 
 
@@ -549,7 +581,7 @@ def device_rows(nodes: list[dict], canon: set[str]) -> list[dict]:
     whose canonical name is the same device share a row, so a firewall that
     patchbay holds history for as "fw1" and Oxidized lists as
     "fw1.example.net" reads as one device. Each row lists its backups, the
-    firewall API first, each with its own time, status, and history page; the
+    ones that patchbay stores first, each with its own time, status, and history page; the
     row's dot is the worst status of them."""
     rows: dict[str, dict] = {}
     for n in nodes:
@@ -558,7 +590,7 @@ def device_rows(nodes: list[dict], canon: set[str]) -> list[dict]:
                                               "backups": []})
         row["ip"] = row["ip"] or n.get("ip")
         row["backups"].append({
-            "method": "firewall API" if n.get("held") else "config backup engine",
+            "method": n.get("method", "firewall API") if n.get("held") else "config backup engine",
             "api": bool(n.get("held")),
             # two nodes can share a canonical name: say which this is
             "node": n["name"] if n["name"] != label else None,
@@ -612,6 +644,10 @@ def held_node(conn: sqlite3.Connection, node: str, want: str | None,
     if node not in held_devices(conn):
         return None
     versions = held_versions(conn, node)
+    # say which source each version is from, when there's more than one
+    methods = {h["source"]: h["method"] for h in held_histories(conn) if h["device"] == node}
+    for v in versions:
+        v["method"] = methods.get(v["source"]) if len(methods) > 1 else None
     by_oid = {v["oid"]: v for v in versions}
     text, diff = None, None
     redacted = redacted_prev = None

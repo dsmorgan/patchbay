@@ -3176,7 +3176,7 @@ async def _body_text(request: Request) -> str:
 
 @app.post("/configs/{node}/delete")
 def config_revision_delete(node: str, body: str = Depends(_body_text)):
-    """Targeted removal of stored firewall config history: one revision
+    """Targeted removal of stored config history: one revision
     (form field v=oid) or every revision for the device (v=all). Only
     patchbay-held history — Oxidized's lives in its own git."""
     from fastapi.responses import RedirectResponse
@@ -5329,7 +5329,7 @@ def _pager_base(node: str, want, prev, src=None) -> str:
 @app.get("/configs/{node}", response_class=HTMLResponse)
 @waits_for_source
 def config_node(request: Request, node: str):
-    """One node's config history. A name can have two: firewall revisions
+    """One node's config history. A name can have two: the revisions
     patchbay stores, and Oxidized backups (#166). The stored one opens by
     default; ?src=oxidized opens Oxidized's, and ?src=patchbay pins the
     stored one. Otherwise a ?v= revision patchbay can't hold (stored ids
@@ -5341,7 +5341,7 @@ def config_node(request: Request, node: str):
     prev = request.query_params.get("prev")     # older oid => show a diff
     src = request.query_params.get("src")       # patchbay | oxidized | None
 
-    # patchbay-held firewall history resolves first — it's local and cheap
+    # patchbay-held history resolves first — it's local and cheap
     conn = _conn()
     try:
         db.init(conn)

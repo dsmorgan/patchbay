@@ -428,8 +428,8 @@ SINGLES: dict[str, Single] = {
         "patchbay keeps the newest ones, apart from your other snapshots. 0 keeps all of them.",
         Whole(), f"{ALERT_SNAPSHOT_KEEP_DEFAULT}", "snapshots", docs="configuration.md#snapshots"),
     "config_keep": Single(
-        "Firewall config versions to keep",
-        "For each firewall. The poll that stores a new version deletes the oldest ones past "
+        "Config versions to keep",
+        "For each device whose config patchbay stores, such as a firewall. The poll that stores a new version deletes the oldest ones past "
         "this number. 0 keeps all of them.", Whole(), f"{CONFIG_KEEP_DEFAULT}", "versions",
         docs="configuration.md#config-history"),
 }

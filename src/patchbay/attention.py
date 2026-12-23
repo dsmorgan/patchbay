@@ -1416,8 +1416,8 @@ def _expected_tunnel_missing(conn, now: float, checked: list[str]) -> list[dict]
 
 
 def _config_changed(conn, settings, now: float) -> list[dict]:
-    """config-changed (event): a stored revision that has a predecessor, so
-    a device's first capture is a baseline, not a change. The key carries
+    """config-changed (event): a stored revision that has a predecessor from
+    the same source, so a device's first capture is a baseline, not a change. The key carries
     the revision id and its hash: ids can be reused after a delete, and a
     config reverting to an earlier state repeats an earlier hash."""
     out = []
@@ -1425,6 +1425,7 @@ def _config_changed(conn, settings, now: float) -> list[dict]:
             "SELECT id, device, fetched_at, sha, message, author "
             "FROM config_revisions cr WHERE fetched_at >= ? AND EXISTS ("
             "  SELECT 1 FROM config_revisions p WHERE p.device = cr.device "
+            "  AND p.source IS cr.source "
             "  AND (p.fetched_at < cr.fetched_at "
             "       OR (p.fetched_at = cr.fetched_at AND p.id < cr.id))) "
             "ORDER BY fetched_at DESC, id DESC", (now - EVENT_WINDOW_S,)):

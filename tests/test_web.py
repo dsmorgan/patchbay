@@ -2628,8 +2628,9 @@ def test_only_config_view_calls_the_scrubber():
         return {name for name, text in code.items() if re.search(pattern, text)}
 
     assert files(r"\bscrub_config\(|\bstrip_stamps\(") == {
-        "config_view.py", "snapshot.py", "redact.py"}
-    # snapshot.py only defines the scrubber; redact.py only strip_stamps
+        "config_view.py", "config_document.py", "snapshot.py", "redact.py"}
+    # config_document.py redacts what goes into the stored history, and shows
+    # nothing; snapshot.py only defines the scrubber; redact.py only strip_stamps
     assert len(re.findall(r"\bscrub_config\(", code["snapshot.py"])) == 1
     assert len(re.findall(r"\bstrip_stamps\(", code["redact.py"])) == 1
     # raw Oxidized text: read by the two readers, config_view's web API one
@@ -3652,7 +3653,7 @@ def test_configs_keep_line_shows_when_oxidized_unreachable(clean_env, client):
     r = client.get("/configs")
     assert r.status_code == 200
     assert "unreachable" in r.text
-    assert "Firewall config history keeps 50 per device" in r.text
+    assert "The history that patchbay stores keeps 50 per device" in r.text
 
 
 # --- pagination (#68) --------------------------------------------------------
