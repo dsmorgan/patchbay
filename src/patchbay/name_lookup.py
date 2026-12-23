@@ -162,20 +162,25 @@ def hostname(text: Any) -> str | None:
 
 
 # the names that the container network's own DNS answers: the stack's services
-# (compose.yaml), its Podman units, and the host as a container sees it
+# and their aliases (compose.yaml and the Podman units, which a test compares
+# with this list), and the host as a container sees it
 _OWN = frozenset({
     "patchbay", "poller", "init", "monitor", "monitor-db", "monitor-cache", "monitor-poller",
-    "config-backup", "debug-proxy", "localhost", "host.docker.internal",
+    "config-backup", "debug-proxy", "librenms", "oxidized", "localhost", "host.docker.internal",
     "gateway.docker.internal", "host.containers.internal"})
+# what follows a container's name when it is written with its network: Compose's
+# <project>_default, the units' patchbay-default, and Podman's own domain. An
+# underscore is in no DNS domain
+_OWN_NETWORK = re.compile(r"[^.]*_[^.]*|[^.]*-(default|engines)|dns\.podman")
 
 
 def own_name(name: str) -> bool:
     """Whether `name` is one of the stack's own containers, not a device: only
     as a bare name, or with the container network's name after it
-    (monitor.patchbay_engines). monitor.example.net is a name like any other."""
+    (monitor.patchbay_engines, monitor.patchbay-engines). monitor.example.net is a name like any other."""
     key = dns_fallback.name_key(name)
     label, dot, rest = key.partition(".")
-    if dot and ("." in rest or "_" not in rest):
+    if dot and not _OWN_NETWORK.fullmatch(rest):
         return key in _OWN
     # what Compose calls the container: patchbay-monitor-1
     ours = re.fullmatch(r"patchbay[-_](.+?)([-_]\d+)?", label)

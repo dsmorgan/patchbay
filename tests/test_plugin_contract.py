@@ -1128,6 +1128,7 @@ ALLOWED = {
     "mcp_server.py:ConfigSource": _BACKUP,
     "mcp_server.py:config_changes": _BACKUP,
     "mcp_server.py:config_diff": _BACKUP,
+    "name_lookup.py:_OWN": "the aliases of the stack's own containers, not sources",
     "neighbors.py:_engine_devices": _PAYLOAD,
     "neighbors.py:_platforms": _PAYLOAD,
     "normalize.py:lost_ports": _PORTS,
