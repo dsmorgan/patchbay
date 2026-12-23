@@ -22,12 +22,11 @@ SKIPPED = [
     "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "GLIBC_TUNABLES",
     "GCONV_PATH", "OPENSSL_CONF", "OPENSSL_MODULES", "SSLKEYLOGFILE",
     "BASH_ENV", "BASH_FUNC_ls%%", "ENV", "SHELLOPTS", "BASHOPTS", "IFS", "PS4", "ZDOTDIR",
-    "PATH", "HOME", "XDG_CONFIG_HOME",
-    "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_COMMON_DIR",
-    "GIT_WORK_TREE"]
+    "PATH", "HOME"]
 COPIED = [
     "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "TZ", "LANG",
+    "FORWARDED_ALLOW_IPS",
     # a plugin's own, one that starts like a skipped one included
     "EXAMPLE_PLAIN_URL", "GIT_TOKEN", "GIT_URL", "PYTHONANYWHERE_TOKEN", "MY_PATH", "HOMELAB_URL",
     "ENVOY_URL", "PATHFINDER_TOKEN"]
@@ -92,6 +91,57 @@ def test_a_child_process_runs_no_code_that_the_env_file_names(tmp_path):
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "mine"       # the child did get the file's other variable
     assert not ran.exists()
+
+
+def test_the_build_labels_git_gets_none_of_the_env_file(tmp_path):
+    """For real: git runs the command that GIT_TEST_FSMONITOR names."""
+    repo, hook, ran = tmp_path / "repo", tmp_path / "hook", tmp_path / "ran"
+    repo.mkdir()
+    hook.write_text(f"#!/bin/sh\n: > '{ran}'\n")
+    hook.chmod(0o755)
+    (repo / "web.py").write_text("")
+    own = _process_env(tmp_path)
+
+    def git(*args, **more):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.net",
+                        "-c", "commit.gpgsign=false", *args], env={**own, **more}, check=True,
+                       capture_output=True, timeout=60)
+    git("init")
+    git("add", ".")
+    git("commit", "-m", "x")
+    git("status", GIT_TEST_FSMONITOR=str(hook))
+    assert ran.exists()         # this git does run it, so the check below means something
+    ran.unlink()
+    (tmp_path / ".env").write_text(f"GIT_TEST_FSMONITOR={hook}\n")
+    code = ("import os\n"
+            "from patchbay.config import load_settings\n"
+            "load_settings()\n"
+            "from patchbay import web\n"
+            "assert 'GIT_TEST_FSMONITOR' in os.environ\n"
+            f"web.__file__ = {str(repo / 'web.py')!r}\n"
+            "del os.environ['PATCHBAY_BUILD']\n"
+            "print(web._build_version())\n")
+    r = subprocess.run([sys.executable, "-c", code],
+                       env={**own, "PYTHONPATH": SRC, "PATCHBAY_BUILD": "imported"},
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "+" in r.stdout      # git still answered
+    assert not ran.exists()
+
+
+def test_a_name_that_no_environment_can_hold_is_skipped(env_file):
+    env_file("'EXAMPLE=x'", "EXAMPLE_PLAIN_URL")
+    load_settings()
+    assert not_copied(environment()) == ["EXAMPLE=x"]
+    assert os.environ["EXAMPLE_PLAIN_URL"] == CANARY and "EXAMPLE=x" not in os.environ
+
+
+def test_a_skipped_name_cant_forge_a_log_line(env_file, capsys):
+    env_file("'LD_A\n[ok]   forged\x1b[2K\u202e'", "LD_B")
+    cli._warn_not_copied()
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and err.endswith("\n") and "LD_B" in err
+    assert "\x1b" not in err and "\u202e" not in err and "LD_A\\n" in err
 
 
 def test_the_poller_names_them_once_and_not_on_every_poll(tmp_path):

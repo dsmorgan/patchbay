@@ -265,9 +265,13 @@ def _build_version() -> str:
         try:
             import subprocess
 
+            # git runs what its variables name, and this process's environment
+            # holds what load_settings copied from the env file (#664)
+            own = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
+
             def _git(*args: str) -> str:
                 return subprocess.run(
-                    ["git", "-C", str(Path(__file__).parent), *args],
+                    ["git", "-C", str(Path(__file__).parent), *args], env=own,
                     capture_output=True, text=True, timeout=3).stdout.strip()
 
             build = _git("rev-parse", "--short", "HEAD")
