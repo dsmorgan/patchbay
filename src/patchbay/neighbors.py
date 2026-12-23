@@ -306,6 +306,10 @@ def suggestions(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ())
         item["cables"] = list({(c["device"], c["port"]): c for c in item["cables"]}.values())
         item["slug"] = re.sub(r"[^a-z0-9._:-]", "-", key)
         item["address"] = _address(have, item)
+        # anyone on the network can give an address of theirs: one on the
+        # internet is shown, never filled in (#673)
+        if item["address"] and name_lookup.public(item["address"]):
+            item["public"], item["address"] = item["address"], ""
         item["esxi"] = bool(ESXI.search(item.get("platform", "")))
         (hidden if key in gone else shown).append(item)
     _hints(shown)
@@ -385,7 +389,7 @@ def look_up(page: Mapping[str, Any]) -> None:
     device can give itself any name, and the SNMP credential goes to the
     address you add. For the others, the row's **Look up** shows the answer."""
     wanted = {i["key"]: name for i in page["shown"] if i["kind"] == "name" and not i["address"]
-              and (name := name_lookup.hostname(i["name"]))}
+              and "public" not in i and (name := name_lookup.hostname(i["name"]))}
     found = name_lookup.many(wanted.values())
     for item in page["shown"]:
         answer = found.get(wanted.get(item["key"], ""))

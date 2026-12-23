@@ -37,6 +37,8 @@ even if you add the device again.</p>
     <input type="hidden" name="device" value="{{ login_for }}">
     {{ login_pick(logins, logins.boxes.get(login_for, {}), typed.login, typed.model, "oxidized-models-dev", typed) }}
     <datalist id="oxidized-models-dev">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
+    {% for d in logins.devices if d.name == login_for and public_address(d.address) %}
+    <label class="check"><input type="checkbox" name="confirm_public" value="{{ public_address(d.address) }}"> Send the password to <span class="mono">{{ d.address }}</span>, an address on the internet</label>{% endfor %}
     <p class="foot"><button type="submit" class="go">Save</button></p></fieldset>
   </form>
 </section>

@@ -35,6 +35,8 @@
         <option{{ " selected" if n == t.snmp }}>{{ n }}</option>{% endfor %}</select></label>
       <label class="in">Note (optional) <input name="note" value="{{ t.note }}"></label>
     </div>
+    {% set out = public_address(t.address) %}
+    {% if out %}<label class="check warn"><input type="checkbox" name="confirm_public" value="{{ out }}"{{ " checked" if t.confirm_public == out }}> Send the credentials to <span class="mono">{{ out }}</span>, an address on the internet</label>{% endif %}
     </fieldset>
     {% if logins is defined and logins and logins.editable %}
     {# its config backup login (#552): optional, saved with the device #}

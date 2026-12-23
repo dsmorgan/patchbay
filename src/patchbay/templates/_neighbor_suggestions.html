@@ -51,6 +51,7 @@
           <label class="in ad"><span>Address{% if n.address_from == "dns" %} <span class="tag">from DNS</span>{% endif %}</span><input name="address" spellcheck="false" autocapitalize="off" aria-label="Address for {{ n.name }}" value="{{ n.address }}" placeholder="e.g. 192.0.2.10"></label>
           <label class="in cr"><span>SNMP credential</span><select name="snmp" required aria-label="SNMP credential for {{ n.name }}">{% if dv.usable | length > 1 %}<option value="">Pick one</option>{% endif %}{% for c in dv.usable %}<option>{{ c }}</option>{% endfor %}</select></label>
         </div>
+        {% if n.public %}<span class="sub">patchbay has an internet address for it, <span class="mono">{{ n.public }}</span>. Enter it only if it is your device: the credentials go to it.</span>{% endif %}
         {% if n.dns is defined %}<span class="sub">{% if n.dns > 1 %}DNS has {{ n.dns }} addresses for this name: <b>Look up</b> to pick one.{% elif n.dns == 1 %}DNS gives an internet address for this name: <b>Look up</b> to see it.{% else %}DNS has no address for this name.{% endif %}</span>{% endif %}
         <div class="nbgo"><button type="submit" class="go">Add</button>
           {% if not n.address %}<button type="submit" class="lk" name="do" value="lookup" formnovalidate aria-label="Look up {{ n.name }}">Look up</button>{% endif %}

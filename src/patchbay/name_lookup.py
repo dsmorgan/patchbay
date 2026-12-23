@@ -154,7 +154,18 @@ def usable(address: Any) -> bool:
 
 def public(address: str) -> bool:
     """Whether `address` is one on the internet."""
-    return ipaddress.ip_address(address).is_global
+    try:
+        ip = ipaddress.ip_address(str(address).split("%")[0])
+    except ValueError:
+        return False
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_global
+
+
+def public_address(text: Any) -> str:
+    """`text` in an address's usual spelling when it is one on the internet,
+    or "": what a form asks you to confirm."""
+    ip = settings_store.ipaddress_text(str(text or "").strip())
+    return ip if ip and public(ip) else ""
 
 
 @dataclass(frozen=True)

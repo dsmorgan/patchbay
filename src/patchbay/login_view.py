@@ -23,7 +23,7 @@ import json
 import sqlite3
 from typing import Any, Mapping
 
-from . import config_backup, host_keys, settings_store as store
+from . import config_backup, host_keys, name_lookup, settings_store as store
 from .settings_view import TEXT_MAX, Refused
 from .vault import KeyProblem, Vault
 
@@ -216,6 +216,30 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     elif password:
         entered[name] = password
     return new, entered
+
+
+def confirm_public(old: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
+                   new: Mapping[str, Any], entered: Mapping[str, Any], confirmed: set[str],
+                   vault: Vault | None) -> None:
+    """Refuse a change that sends a login's password to an internet address
+    that no saved password goes to yet, unless that address is in
+    `confirmed` (#673): the engine signs in wherever the address leads."""
+    reached: list[list[str]] = []
+    for name in saved:
+        try:
+            reached += store.open_login_all(vault, name, saved[name][0])[0] if vault else []
+        except KeyProblem:
+            pass
+    ask = sorted({f"{device} at {address}"
+                  for name in {e["login"] for e in new.get("device_logins", ())}
+                  for device, address in store.login_targets(new, name)
+                  if name_lookup.public(address) and address not in confirmed
+                  and [device, address] not in reached
+                  and (name in entered or [device, address] not in store.login_targets(old, name))})
+    if ask:
+        raise Refused(f"Nothing was saved: {', '.join(ask)} is on the internet, and the login's "
+                      "password goes there. If it is your device, select the box for that "
+                      "address, and save again.")
 
 
 def remove(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],

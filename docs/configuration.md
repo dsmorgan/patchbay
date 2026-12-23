@@ -1011,9 +1011,12 @@ then outlives the engine: a new host gets its devices back from a backup.
   session, waits at most 3 seconds, and runs at most four at a time. It asks the
   resolver of the patchbay container, so a short name such as `sw2` resolves only
   with a search domain there. patchbay never fills in a loopback, link-local,
-  multicast, or reserved address, offers at most eight, and warns you about an
-  address on the internet, because the SNMP credential goes to the address you
-  add.
+  multicast, or reserved address, and offers at most eight.
+- **An internet address** takes a yes (#673): before patchbay sends an SNMP
+  credential to one, or a config backup login's password to one that no saved
+  password goes to yet, you select a box that names the address. This holds for
+  **Add a device**, a row's **Edit**, and the Logins form, however the address got
+  there.
 - **Deleting** a device asks first, because the engine deletes its graphs, ports,
   event log, and alert history with it. patchbay then deletes it from the engine and
   from its list, with its config backup login, if it has one.
@@ -1095,8 +1098,9 @@ backup keep it, and **Show again** undoes it. With a LibreNMS that you run yours
 the list is read-only.
 
 A row's address comes from what patchbay already stored: the neighbor's own
-address, or the one that IPAM, ARP, or DHCP ties to its name or MAC. Where there
-is none, **Settings** and the setup wizard ask DNS for the name, for at most two
+address, or the one that IPAM, ARP, or DHCP ties to its name or MAC. An internet
+address among those is shown on the row, not filled in, because a device on your
+network can report any address. Where there is none, **Settings** and the setup wizard ask DNS for the name, for at most two
 seconds for the whole list, and keep each answer for five minutes. An address
 that DNS gave is marked **from DNS**. patchbay fills it in only when DNS gives one
 address that isn't on the internet, because a device can give itself any name.

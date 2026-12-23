@@ -32,6 +32,8 @@
   {% if r and r.enable %}<label class="check"><input type="checkbox" name="no_enable"> Delete the saved enable password</label>{% endif %}
   {% if keep %}
   {% if r.devices %}<p class="hint">A password you enter here goes to: {% for d in r.devices %}{{ d.name }}{% if d.waits %} (waiting for it, at {{ d.waits }}){% endif %}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+  {% for d in r.devices if d.waits and public_address(d.waits) %}
+  <label class="check"><input type="checkbox" name="confirm_public" value="{{ public_address(d.waits) }}"> Send the password to {{ d.name }} at <span class="mono">{{ d.waits }}</span>, an address on the internet</label>{% endfor %}
   <p class="hint">Pick which devices use this login on <a href="{{ settings_url('devices') }}">Devices</a>.</p>
   {% elif L.devices %}
   <details class="give"{{ " open" if next or (r and r.picked) }}><summary>Give it to devices now (optional)</summary>
@@ -42,7 +44,8 @@
     {% set mine = r and d.name in r.picked %}
     <tr class="row"><td class="wrap" data-l="Device"><label class="check"><input type="checkbox" name="device" value="{{ d.name }}" {% if mine %}checked{% endif %}> {{ d.name }}</label>
       {% if d.login and (not r or d.login != r.old) %}<span class="muted">uses {{ d.login }} now</span>{% endif %}</td>
-      <td class="mono wrap" data-l="Address">{{ d.address }}</td>
+      <td class="mono wrap" data-l="Address">{{ d.address }}{% if public_address(d.address) %}
+        <label class="check"><input type="checkbox" name="confirm_public" value="{{ public_address(d.address) }}"> an internet address: send the password there</label>{% endif %}</td>
       <td class="wrap" data-l="Oxidized model"><input name="model.{{ d.name }}" list="oxidized-models" placeholder="e.g. ios" value="{{ r.models.get(d.name, '') if r else '' }}" spellcheck="false" aria-label="Model of {{ d.name }}"></td></tr>
     {% endfor %}
     </tbody></table></div></details>

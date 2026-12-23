@@ -327,6 +327,7 @@ templates.env.filters["source_title"] = lambda name, titles=None: (titles or {})
 templates.env.filters["silence_detail"] = lambda detail, key: silences.shown_detail(detail, key, CATEGORIES)
 # the address of a part of Settings, by the anchor that the single page had (#447)
 templates.env.globals["settings_url"] = settings_nav.url
+templates.env.globals["public_address"] = name_lookup.public_address
 templates.env.globals["group_url"] = settings_nav.group_url
 templates.env.filters["speed"] = human_speed
 # where an inferred unmanaged switch hangs, not its stored name (#584)
@@ -3460,13 +3461,27 @@ def _login_change(request: Request, edit, back: str | None = None, form=None,
                                               "Cache-Control": "no-store"})
 
 
+def _confirmed_public(edit, form: dict[str, list[str]]):
+    """`edit` of the logins, refused when it would send a password to a device
+    at an internet address that none went to before, without a yes for that
+    address (`confirm_public`, #673)."""
+    from . import login_view
+
+    def checked(doc, saved):
+        new, entered = edit(doc, saved)
+        login_view.confirm_public(doc, saved, new, entered,
+                                  set(form.get("confirm_public", ())), Vault(environment()))
+        return new, entered
+    return checked
+
+
 @app.post("/settings/logins")
 def settings_logins(request: Request, form: dict = Depends(_login_editor)):
     """Add a config backup login, or with `old` and `rid`, change it."""
     from . import login_view
 
-    return _login_change(request, lambda doc, saved: login_view.save(
-        doc, saved, form, Vault(environment())), _back(form.get("next", [""])[0]), form)
+    return _login_change(request, _confirmed_public(lambda doc, saved: login_view.save(
+        doc, saved, form, Vault(environment())), form), _back(form.get("next", [""])[0]), form)
 
 
 @app.post("/settings/logins/delete")
@@ -3979,7 +3994,7 @@ LOGIN_FIELDS = ("login", "model", "login_name", "login_user")
 
 
 # the add form's lookup (#673): what was looked up, and what the answer filled in
-LOOKUP_FIELDS = ("host", "looked", "filled_name", "filled_address", "pick")
+LOOKUP_FIELDS = ("host", "looked", "filled_name", "filled_address", "pick", "confirm_public")
 
 
 def _refill_device(f: dict[str, str], back: str | None, **view) -> dict:
@@ -4001,7 +4016,11 @@ def _device_target(f: dict[str, str]) -> tuple[dict[str, str], str | None]:
                 f[field] = ""
         f["pick"] = f["filled_name"] = f["filled_address"] = ""
         f["looked"] = ""
-    f["address"] = f.get("address") or f.get("pick", "")
+    # a picked address is a filled-in one: another pick or host replaces it,
+    # and only an address that you typed yourself stands over it
+    pick = f.get("pick", "")
+    if pick and (not f.get("address") or f["address"] == f.get("filled_address")):
+        f["address"] = f["filled_address"] = pick
     if not host:
         return f, None
     f["host"] = f["looked"] = host
@@ -4155,6 +4174,13 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
             why = f"patchbay can't read the login's saved password. {e}"
     if why:
         return refused(409, f"Nothing was saved. {why}")
+    # the credential, and a login's password, go to this address: one on the
+    # internet takes a yes for that very address (#673)
+    address = entry["address"]
+    if name_lookup.public(address) and f.get("confirm_public") != address:
+        return refused(409, f"Nothing was saved. {address} is an address on the internet, and "
+                            "the device's credentials go to it. If it is your device, select "
+                            "the box under the address, and add it again.")
 
     def edit(doc: dict) -> dict:
         # read again under the write lock: a change asked for since the check
@@ -4368,8 +4394,8 @@ def devices_login(request: Request, form: dict = Depends(_login_editor)):
     # a space can be part of a password
     f = {k: v[0] if k in ("password", "enable") else v[0].strip() for k, v in form.items()}
     name = f.get("device", "")
-    return _device_login_change(request, name, lambda doc, saved: login_view.give(
-        doc, saved, name, f, Vault(environment())), "Login not saved", "login=saved", f)
+    return _device_login_change(request, name, _confirmed_public(lambda doc, saved: login_view.give(
+        doc, saved, name, f, Vault(environment())), form), "Login not saved", "login=saved", f)
 
 
 # Neighbors that switches hear and nothing monitors yet (#355). The add goes
