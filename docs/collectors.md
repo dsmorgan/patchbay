@@ -4,6 +4,9 @@ A collector maps one data source into patchbay's shared model. Everything a
 collector needs to know is in this file; nothing in core has to change to add
 one.
 
+To start a plugin, copy the [starter plugin](../examples/starter-plugin/):
+a package, its tests, a made-up server to read, and a Dockerfile.
+
 ## The contract
 
 ```python
@@ -215,7 +218,7 @@ These remove what your source no longer lists. `keep` is what it lists now:
 |---|---|
 | `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names. Raises `ValueError` when you have devices and `keep` names none of them, because `keep` then probably holds IDs or labels. Another source's device doesn't count |
 | `db.retire_interfaces(conn, source=…, device=…, prefix=…, keep=[port, …])` | the device's ports whose names start with `prefix`, such as `Network adapter `. A port that LibreNMS reports stays. After a `prefix` that ends in a digit, a longer number doesn't match: `Network adapter 1` leaves `Network adapter 10` alone |
-| `db.retire_clients(conn, source=…, keep=[mac, …])` | nothing: it takes a wireless client that left off your access points. The client keeps its name and address |
+| `db.retire_clients(conn, source=…, keep=[mac, …])` | nothing: it takes a wireless client that left off your access points. The client keeps its name and address. Call it before `db.retire_devices`: it looks only at the access points that you still have, so a client of a retired one would stay on it until it ages out |
 
 **`None` and an empty list differ.** `None` means that you couldn't read it:
 nothing changes. An empty list means that the source answered and has none:
@@ -805,7 +808,9 @@ environment, or a small image of your own with the container
 ([Compose](deployment.md#install-a-plugin),
 [Podman](podman.md#install-a-plugin)). List what your package needs, but don't
 pin a library that patchbay uses to one version, or the two can't be installed
-together.
+together. Don't list `patchbay` itself: the package of that name on PyPI is
+another project's, and pip could install it. A plugin always runs where
+patchbay is installed already.
 
 **A plugin is trusted code.** It runs inside patchbay, with everything that
 patchbay can read: the database, the key file, and every other source's
@@ -860,3 +865,8 @@ HTTP layer stubbed. Assert on the resulting model rows, not on internals.
 only what this file describes and hold no SQL. To check
 fetch-then-write, have the stub assert `not conn.in_transaction` on every
 request, as `test_collectors_fetch_before_they_write` does.
+
+Outside this repository, the [starter plugin's
+tests](../examples/starter-plugin/tests/test_starter.py) show a way that uses
+only commands: set the plugin up with `patchbay settings import`, run
+`patchbay poll`, and read the result with `patchbay show`.

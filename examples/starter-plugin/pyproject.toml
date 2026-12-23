@@ -1,0 +1,29 @@
+[project]
+name = "patchbay-starter"
+version = "0.1.0"
+description = "A patchbay plugin to copy: a made-up network controller"
+readme = "README.md"
+requires-python = ">=3.11"
+# patchbay itself isn't listed, on purpose: the name "patchbay" on PyPI is
+# another project's, so pip or uv could install that one. A plugin always
+# runs where patchbay is installed already. List your other libraries here.
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+# how patchbay finds the plugin
+[project.entry-points."patchbay.collectors"]
+starter = "patchbay_starter:StarterCollector"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/patchbay_starter"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# for the tests to import made_up_server.py
+pythonpath = ["."]

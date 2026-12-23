@@ -1,0 +1,133 @@
+# patchbay starter plugin
+
+A complete [patchbay](https://github.com/dsmorgan/patchbay) plugin that you can
+copy. It reads a made-up network controller, which is included: switches and
+access points, their ports and uplinks, and wireless clients. You can try all of
+it with no real gear.
+
+[Writing a collector](https://github.com/dsmorgan/patchbay/blob/main/docs/collectors.md)
+is the reference for everything that the code does.
+
+| File | What it is |
+|---|---|
+| `pyproject.toml` | the package, and the entry point that patchbay finds it by |
+| `src/patchbay_starter/__init__.py` | the collector |
+| `made_up_server.py` | the made-up controller |
+| `tests/test_starter.py` | the tests |
+| `Dockerfile` | patchbay's image with the plugin in it |
+
+**What it connects to:** only the address that you enter, with `GET` requests
+that carry your token. A plugin is trusted code, which can read everything that
+patchbay can, so say in your README what yours connects to.
+
+## Copy it
+
+Copy this folder to a repository of your own. Nothing in it points back to
+patchbay's.
+
+```sh
+git clone --depth 1 https://github.com/dsmorgan/patchbay
+cp -R patchbay/examples/starter-plugin patchbay-acme
+```
+
+## Rename it
+
+For a product called Acme, change these. A name is 1 to 40 lowercase letters,
+digits, and hyphens, and [some are
+taken](https://github.com/dsmorgan/patchbay/blob/main/docs/collectors.md#names-you-cant-use).
+
+1. `pyproject.toml`: the project's `name` (`patchbay-acme`) and `description`.
+1. `pyproject.toml`: the entry point, `acme = "patchbay_acme:AcmeCollector"`.
+1. `pyproject.toml`: the folder under `packages`, `src/patchbay_acme`.
+1. The folder `src/patchbay_starter`: rename it to `src/patchbay_acme`.
+1. `__init__.py`: the class name, `name`, `title`, `vendor`, the `example`
+   address, and the text at the top.
+1. `tests/test_starter.py`: the two imports, `source = "starter"`,
+   `STARTER_TOKEN_SECRET`, and the file's name.
+1. `made_up_server.py`: the device and client names, which the tests expect.
+1. This README.
+
+Choose the name before anyone installs the plugin: the stored settings and
+everything that it reported are under it.
+
+## Change what it reads
+
+1. Set [`kind`](https://github.com/dsmorgan/patchbay/blob/main/docs/collectors.md#what-kind-of-source-it-is)
+   to what your product is.
+1. List what you need from the user in [`settings_fields`](https://github.com/dsmorgan/patchbay/blob/main/docs/collectors.md#declare-your-settings).
+1. In `_read`, ask your product's API. Send only reads.
+1. In `collect`, [write what you read](https://github.com/dsmorgan/patchbay/blob/main/docs/collectors.md#writing-into-the-model).
+   Read everything first, then write, and never write SQL.
+1. Make `made_up_server.py` answer as your product does, with made-up data. Never
+   commit real addresses, names, or tokens.
+
+## Test it
+
+You need Python 3.11 or later. Install patchbay from its repository first: the
+package named `patchbay` on PyPI is another project's.
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install "patchbay @ git+https://github.com/dsmorgan/patchbay"
+.venv/bin/pip install -e ".[test]"
+.venv/bin/python -m pytest
+```
+
+To test against one release, add `@v` and its version to the address, such as
+`…/patchbay@v1.0.0`.
+
+## Install it with Docker
+
+You need patchbay [installed with
+Compose](https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md), with
+sign-in on.
+
+1. Copy your plugin's folder to `plugins`, beside `compose.yaml`.
+1. Add the `compose.override.yaml` lines from [Install a
+   plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md#install-a-plugin).
+1. Build the image and start it:
+
+   ```sh
+   docker compose build --pull && docker compose up -d
+   ```
+
+To try it with the made-up controller, start that beside patchbay:
+
+```sh
+docker compose run -d --no-deps --name starter-server \
+  -v "$PWD/plugins/made_up_server.py:/srv/made_up_server.py:ro" \
+  --entrypoint python patchbay /srv/made_up_server.py --host 0.0.0.0
+```
+
+Remove it with `docker rm -f starter-server`.
+
+## Install it with Podman
+
+You need patchbay [installed with the Podman
+units](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md). Follow
+[Install a plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md#install-a-plugin),
+with your plugin's folder, `Dockerfile` included, as `~/patchbay-plugins`.
+
+To try it with the made-up controller, start that on patchbay's network, with the
+image that you built:
+
+```sh
+podman run -d --name starter-server --network patchbay-default \
+  -v "$HOME/patchbay-plugins/made_up_server.py:/srv/made_up_server.py:ro,z" \
+  --entrypoint python localhost/patchbay-plugins:$VERSION \
+  /srv/made_up_server.py --host 0.0.0.0
+```
+
+Remove it with `podman rm -f starter-server`.
+
+## Add its settings
+
+1. Open **Settings > Sources**, and select **Add a source**.
+1. Choose **Starter controller**.
+1. For the made-up controller, enter the address `http://starter-server:8000` and
+   the token `made-up-token`.
+1. Select **Test connection**, and then save.
+1. Poll: on **Ops**, or wait for the next poll. The devices `starter-sw1`,
+   `starter-ap1`, and `starter-ap2` appear on the map.
+
+If the plugin isn't in the list, **Settings > Sources** says why it didn't load.
