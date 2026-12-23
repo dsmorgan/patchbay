@@ -349,8 +349,9 @@ rm -r ~/.config/patchbay
 ```
 
 Stop the network and volume units first: they stay active after the
-containers stop, and a reinstall in the same session then fails because
-systemd doesn't remake a deleted network. With full copies for Podman 4.9,
+containers stop, so systemd doesn't run them again in the same session. With a
+bundle from 0.50.0 or earlier, a reinstall then fails, because nothing creates
+the deleted networks again. With full copies for Podman 4.9,
 also run `sudo rm -f /etc/containers/systemd/users/$(id -u)/patchbay*`.
 
 ## Troubleshoot
@@ -358,11 +359,26 @@ also run `sudo rm -f /etc/containers/systemd/users/$(id -u)/patchbay*`.
 - **`patchbay.service` doesn't exist after `daemon-reload`.** Read the
   generator's errors in `journalctl --user`: a unit with a key that your
   Podman doesn't know fails there.
-- **`unable to find network with name or ID patchbay-default` after a remove
-  and a reinstall.** A network unit from before the remove is still active.
-  Restart both, then start patchbay (a reboot or a new login also clears it):
+- **`unable to find network with name or ID patchbay-default`.** Your units are
+  from 0.50.0 or earlier, and a network unit is still active although its
+  network is gone, for example after a remove and a reinstall. Later units
+  create a missing network at each start, so [upgrade](#upgrade). To fix it on
+  the older units, restart both network units, then start patchbay (a reboot
+  also clears it):
 
   ```sh
+  systemctl --user restart patchbay-default-network.service patchbay-engines-network.service
+  systemctl --user start patchbay
+  ```
+
+- **A network lost the options from your drop-in or copy of its unit.** If a
+  network is deleted while its unit is active, the next start of a container
+  creates it with the release's options only (`patchbay-engines` stays
+  internal). To create it with yours:
+
+  ```sh
+  systemctl --user stop patchbay
+  podman network rm patchbay-default patchbay-engines
   systemctl --user restart patchbay-default-network.service patchbay-engines-network.service
   systemctl --user start patchbay
   ```

@@ -737,14 +737,28 @@ stop_stack
 restored=$(podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:ci patchbay restore /data/backups/ci-before-restore.db 2>&1) \
     || { echo "$restored"; fail "patchbay restore failed"; }
 echo "$restored"
+
+# (in the same stop, to spare a second stack start)
+step "both networks deleted under their active units: starting patchbay alone creates them again (#668)"
+for net in default engines; do
+    sctl is-active --quiet "patchbay-$net-network.service" || fail "the $net network unit isn't active with the stack stopped"
+    podman network rm "patchbay-$net" > /dev/null || fail "can't delete the $net network"
+done
 sctl start patchbay
 stack_up
+until_ok 300 "patchbay to be healthy on the new networks" is_healthy patchbay
+[ "$(podman network inspect --format '{{.Internal}}' patchbay-engines)" = true ] || fail "the recreated engines network isn't internal"
+[ "$(podman network inspect --format '{{.Internal}}' patchbay-default)" = false ] || fail "the recreated default network is internal"
+resolve_retry patchbay librenms
+networks_made() { podman network inspect --format '{{.Name}} {{.Created}}' patchbay-default patchbay-engines; }
+made=$(networks_made)
 signed_in || fail "the password doesn't sign in after a restore"
 
 step "refresh the units, as the guide does: remove the old ones, extract, daemon-reload, restart"
 install_bundle "$new_bundle" 1
 sctl restart patchbay || { sctl status patchbay --no-pager || true; fail "systemctl restart patchbay failed after the refresh"; }
 stack_up
+[ "$(networks_made)" = "$made" ] || fail "a restart replaced a network that existed: $(networks_made), was $made"
 signed_in || fail "the password doesn't sign in after the refresh"
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the refresh"
 [ "$(px patchbay python -c "import os; print(os.environ['container'])" | tr -d '\r')" = podman ] \

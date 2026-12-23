@@ -965,6 +965,26 @@ def test_a_unit_makes_the_env_file_it_reads_and_claims_no_4_9_drop_ins():
         assert "Podman 5.0 and later read a" in header and "Podman 4.9" in header
 
 
+def test_each_unit_creates_its_missing_networks_at_each_start():
+    create = "/usr/bin/podman network create --ignore "
+    default, engines = create + "patchbay-default", create + "--internal patchbay-engines"
+    got = {name[:-len(".container")]: [e for e in _ini(text)["Service"]["ExecStartPre"] if "network" in e]
+           for name, text in UNITS.items() if name.endswith(".container")}
+    assert got["patchbay"] == got["patchbay-poller"] == got["patchbay-config-backup"] == [default]
+    assert got["patchbay-monitor-db"] == got["patchbay-monitor-cache"] == [engines]
+    assert sorted(got["patchbay-monitor"]) == sorted(got["patchbay-monitor-poller"]) == sorted([default, engines])
+    assert got["patchbay-init"] == []
+
+
+@pytest.mark.parametrize("old, new", [
+    ("ExecStartPre=/usr/bin/podman network create --ignore --internal patchbay-engines\n", ""),
+    ("--ignore --internal patchbay-engines", "--ignore patchbay-engines"),
+])
+def test_parity_fails_when_a_unit_would_not_recreate_a_network_as_it_was(full, tmp_path, old, new):
+    failures = _parity(full, tmp_path, None, _edit("patchbay-monitor.container", old, new))
+    assert any(f.startswith("monitor: ExecStartPre must create its networks") for f in failures), failures
+
+
 # --- the debug proxy's forwarder (#339) ---------------------------------------
 
 PROXY_PASSWORD = "test-password-0123456789"

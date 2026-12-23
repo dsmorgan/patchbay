@@ -25,7 +25,8 @@ volumes (named, bind, and tmpfs) with their mount points and read-only flags;
 the published ports; the networks, with the aliases on each; the network mode;
 the capabilities dropped, no-new-privileges, the user, and the groups added;
 the entrypoint and the command; the stop timeout; the health check; the restart
-policy; and what the service waits for. For the stack: the volumes and the
+policy; what the service waits for; and that each start creates its missing
+networks. For the stack: the volumes and the
 networks that exist, and whether a network is internal. A key of either side
 that the check doesn't know is itself a difference, so a new `privileged: true`
 or `Mount=` can't pass unseen.
@@ -446,6 +447,19 @@ def check(compose: dict, quadlet: Path, allowed=None) -> tuple[list[str], list[s
         want = gen.INIT_ENV_FILE if name == gen.INIT_SERVICE else gen.ENV_FILE
         if "umask 077" not in pre or f'touch "{want}"' not in pre:
             failures.append(f"{name}: ExecStartPre must create {want} under umask 077")
+
+    # a unit creates each of its networks if it's missing, as the .network unit would (#668)
+    for name in sorted(set(services) & set(units)):
+        svc = services[name]
+        nets = [] if svc.get("network_mode") else list(svc.get("networks") or {"default": None})
+        want_create = sorted(
+            "/usr/bin/podman network create --ignore "
+            + ("--internal " if ((compose.get("networks") or {}).get(n) or {}).get("internal") else "")
+            + gen.unit_stem(n) for n in nets)
+        got_create = sorted(e for e in units[name].get("Service", {}).get("ExecStartPre", [])
+                            if "network create" in e)
+        if got_create != want_create:
+            failures.append(f"{name}: ExecStartPre must create its networks: want {want_create}, has {got_create}")
 
     # Podman ignores the image's HEALTHCHECK, so the units of the services that run
     # patchbay's image carry it (#348): the same command and timings as the Dockerfile.
