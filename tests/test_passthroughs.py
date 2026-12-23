@@ -469,3 +469,12 @@ def test_a_second_normalize_changes_nothing(net, seed):
         assert _state(net) == first
         assert net.execute("SELECT COUNT(*) FROM endpoints WHERE hostname IS NOT NULL"
                            ).fetchone()[0] == len(macs)
+
+
+@pytest.mark.parametrize("switch, want", [("sw1", FAR_B), ("sw2", None)])
+def test_a_settings_cable_with_no_port_takes_it_from_the_same_switch(net, switch, want):
+    pair(net)
+    cable(net, (switch, "1/0/5", "adapter-a", "eth"))
+    fdb(net, H1, switch=switch)
+    normalize(net, declared_links=[("sw1", "?", "adapter-a", "eth")])
+    assert at(net, H1) == want
