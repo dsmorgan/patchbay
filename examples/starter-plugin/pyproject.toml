@@ -5,8 +5,9 @@ description = "A patchbay plugin to copy: a made-up network controller"
 readme = "README.md"
 requires-python = ">=3.11"
 # patchbay itself isn't listed, on purpose: the name "patchbay" on PyPI is
-# another project's, so pip or uv could install that one. A plugin always
-# runs where patchbay is installed already. List your other libraries here.
+# another project's, so pip or uv outside the container could install that one.
+# A plugin always runs where patchbay is installed already, and the container's
+# wheel install excludes patchbay's own packages anyway. List other libraries here.
 dependencies = []
 
 [project.optional-dependencies]

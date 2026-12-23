@@ -162,34 +162,39 @@ units create an empty `.env` and `init.env` on first start.
 A plugin adds a data source that patchbay doesn't have. Read what it can
 access first: a plugin is trusted code, which can read everything that patchbay
 can, including every source's credential
-([Install a plugin](deployment.md#install-a-plugin)). The image installs it at
-startup from `plugins.requirements`, so no image of your own is needed.
+([Install a plugin](deployment.md#install-a-plugin)). The image installs a
+folder of wheels offline at startup, so no image of your own is needed.
 
-1. Create `~/patchbay-plugins/requirements.txt` with one requirement per line:
+1. Build the plugin's wheel with patchbay's image, into `~/patchbay-plugins`.
+   Run this with `my-plugin` replaced by the path to your plugin's folder or an
+   extracted GitHub archive:
 
-   ```text
-   patchbay-example==1.2.3
+   ```sh
+   mkdir -p ~/patchbay-plugins
+   podman run --rm --user "$(id -u):$(id -g)" \
+     -v "$PWD/my-plugin:/src:ro,z" -v "$HOME/patchbay-plugins:/out:z" \
+     --entrypoint uv ghcr.io/dsmorgan/patchbay:latest build --no-cache --wheel -o /out /src
    ```
 
-   Pin versions or commit SHAs. A `git+https` address works because the image
-   has `git`; the image has no compiler, so dependencies need wheels or a
-   pure-Python source build. For a plugin shipped as a folder, put it at
-   `~/patchbay-plugins/plugin` and add `/plugins` on a line in the file.
+   Put any dependency wheels that patchbay doesn't ship in the same folder:
+   the install is offline, with no package index, no builds, and no `git`. A
+   plugin may depend on patchbay's own libraries, and on `patchbay` itself:
+   those packages are excluded and stay at the versions the image shipped
+   with. The folder may hold two versions of a wheel or wheels for more than
+   one architecture; uv picks the compatible one.
 
-1. Mount the file in `patchbay` and `patchbay-poller`; the other units keep
-   theirs. With Podman 5.0 and later, use a drop-in for each:
+1. Mount the folder read-only in `patchbay` and `patchbay-poller`; the other
+   units keep theirs. With Podman 5.0 and later, use a drop-in for each:
 
    ```sh
    for unit in patchbay patchbay-poller; do
      dropin=~/.config/containers/systemd/$unit.container.d
      mkdir -p $dropin
-     printf '[Container]\nVolume=%s/requirements.txt:/data/plugins.requirements:ro,z\n' \
+     printf '[Container]\nVolume=%s:/plugins:ro,z\n' \
        "$HOME/patchbay-plugins" > $dropin/plugins.conf
    done
    ```
 
-   For a plugin folder, add
-   `Volume=%s/plugin:/plugins:ro,z` with the same path to those two files.
    With Podman 4.9, add the same `Volume=` lines to full copies of both
    units.
 
@@ -201,14 +206,16 @@ startup from `plugins.requirements`, so no image of your own is needed.
    systemctl --user restart patchbay
    ```
 
-On restart, each service installs the requirements before starting. If
-installation fails, `journalctl --user -u patchbay` has the error, the previous
-plugin set stays, and patchbay still starts.
+On restart, each service installs the wheels before starting. If a wheel
+fails, the others still install when they can; if none install, or a file is
+unreadable or the time limit passes, `journalctl --user -u patchbay` has the
+error and patchbay still starts without the plugins. A command run directly in
+the container, such as `podman exec patchbay patchbay poll --source starter`,
+sees the installed plugins too.
 
 At an [upgrade](#upgrade), no plugin image rebuild is needed: replace the
-units, reload, and restart as usual. After editing `requirements.txt`, restart
-both services. To remove a plugin, remove its line or empty the file and
-restart.
+units, reload, and restart as usual. After changing the wheels, restart both
+services. To remove a plugin, delete its wheel or empty the folder and restart.
 
 If you prefer an image with the plugin baked in, follow [Build a plugin image
 instead](deployment.md#build-a-plugin-image-instead), and set `Image=` on the

@@ -66,18 +66,8 @@ MSG
 fi
 # the database holds secrets and snapshots describe the network
 umask 077
-# Optional collector plugins: plugins.requirements beside the database names
-# what uv installs into plugins/site before the command starts. A missing or
-# empty file removes the installed set; a failed install keeps the previous
-# one and logs the error inside plugin_install.
-python_bin=${PATCHBAY_PYTHON:-/app/.venv/bin/python}
-plugins_dir="$data_dir/plugins"
-if [ -f "$data_dir/plugins.requirements" ] || [ -d "$plugins_dir" ]; then
-    "$python_bin" -m patchbay.plugin_install --data-dir "$data_dir" \
-        --constraints /app/patchbay-constraints.txt
-fi
-if [ -d "$plugins_dir/site" ]; then
-    PYTHONPATH="$plugins_dir/site${PYTHONPATH:+:$PYTHONPATH}"
-    export PYTHONPATH
-fi
+# Optional collector plugins: wheels mounted at /plugins are installed
+# offline into /var/lib/patchbay/plugins, which the image's .pth puts after
+# patchbay's own libraries. A failure logs and still starts the command.
+python -m patchbay.plugin_install || true
 exec "$@"
