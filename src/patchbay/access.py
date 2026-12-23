@@ -47,9 +47,8 @@ import time
 from dataclasses import dataclass
 from collections import ChainMap
 from typing import Mapping
-from urllib.parse import quote
 
-from . import settings_store
+from . import readonly, settings_store
 
 HASH_KEY = "password_hash"
 SET_KEY = "password_set"
@@ -245,8 +244,7 @@ def stored(db_path: str, *, timeout: float | None = None) -> State | _Unknown | 
             return fallback
         timeout = PEEK_TIMEOUT if held else FIRST_TIMEOUT
     try:
-        conn = sqlite3.connect(f"file:{quote(os.path.abspath(db_path))}?mode=ro", uri=True,
-                               timeout=timeout)
+        conn = readonly.connect(db_path, timeout)
         try:
             state = read(conn)
         finally:

@@ -23,9 +23,8 @@ import os
 import secrets
 import sqlite3
 import time
-from urllib.parse import quote
 
-from . import settings_store
+from . import readonly, settings_store
 
 HASH_KEY = "mcp_token_hash"
 CREATED_KEY = "mcp_token_created"
@@ -68,7 +67,7 @@ def stored(db_path: str) -> tuple[str, float] | None:
     if not os.path.exists(db_path):
         return None
     try:
-        conn = sqlite3.connect(f"file:{quote(os.path.abspath(db_path))}?mode=ro", uri=True, timeout=5)
+        conn = readonly.connect(db_path, 5)
         try:
             return read(conn)
         finally:

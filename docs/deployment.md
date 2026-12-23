@@ -1381,6 +1381,21 @@ container's environment sets it, such as through `environment:` in compose.
 A value set only in `data/.env` isn't checked at startup, so make sure the
 container's uid can write that directory.
 
+### After a kill or a power loss
+
+If patchbay is killed or loses power in the middle of a write, SQLite leaves
+`data/patchbay.db-journal` beside the database. You don't need to do anything:
+the next patchbay process that reads the database lets SQLite undo the
+unfinished write, logs `undid a write to ... that was cut off`, and goes on
+with what was last saved. **Never delete or rename the `-journal` file**, and
+if you copy the database file by hand, copy that file with it: without it, the
+database can be damaged.
+
+To undo the write, patchbay must be able to write the database, the `-journal`
+file, and their folder. If it can't, it logs `[fail]` with the reason and exits
+with status 1. Fix the owner or the permissions as this section describes, or
+the read-only mount or the full disk, and start it again.
+
 ## Back up and restore
 
 `./data/patchbay.db` holds state that nothing can regenerate: your settings,

@@ -33,7 +33,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import addresses, alert_view, alerting, db, expected_tunnels, known_cables, link_sources, silences, source_kinds, transports
-from . import access, config, mcp_token, rotation
+from . import access, config, mcp_token, readonly, rotation
 from . import devices as managed_devices
 from . import neighbors, snmp_rotation, wizard
 from .dns_fallback import name_key
@@ -1934,8 +1934,7 @@ def healthz():
         return PlainTextResponse("ok", headers={"Cache-Control": "no-store"})
     ts, changed, busy = None, 0, False
     try:
-        conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True,
-                               timeout=1)
+        conn = readonly.connect(settings.db_path, 1)
         try:
             conn.execute("BEGIN")     # one wait on the lock, not one per read
             row = conn.execute("SELECT value FROM app_state WHERE key = 'last_poll'"

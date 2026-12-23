@@ -24,7 +24,7 @@ from contextvars import ContextVar
 from typing import Any, Callable, Iterable, Iterator
 from urllib.parse import quote
 
-from . import config_document, redact, release, upgrade_notes
+from . import config_document, readonly, redact, release, upgrade_notes
 from .ports import link_rate
 
 log = logging.getLogger(__name__)
@@ -648,7 +648,7 @@ def backup(src_path: str, dest_path: str, *, force: bool = False) -> int:
         os.remove(tmp)  # a crashed earlier run; our own leftover
         os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     try:
-        src = sqlite3.connect(src_path, timeout=30)
+        src = readonly.connect(src_path, 30)
         dst = sqlite3.connect(tmp)
         try:
             src.backup(dst)

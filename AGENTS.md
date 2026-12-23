@@ -94,6 +94,9 @@ after the commit (`poll.deliver`). Change the cycle there, never in a
 caller. Pages write only on a POST (/settings, /ops, /alerts, map
 positions, deleting a snapshot or stored config history, sign-in, and
 /setup); the MCP tools and `/healthz` open the database read-only.
+Every `mode=ro` open goes through `readonly.py` (#663): after a kill in the
+middle of a write, it lets SQLite undo that write first, or no read-only
+connection could read again. Never delete a `-journal` file.
 
 - `collectors/` — one module per source (librenms, opnsense, pfsense, unifi,
   vsphere, phpipam, oxidized), writing raw observations through `db.py`'s
