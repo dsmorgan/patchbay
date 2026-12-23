@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import quote
 
-from . import __version__
+from . import __version__, readonly
 
 STATE_KEY = "db_release"
 
@@ -154,7 +154,8 @@ def record(conn: sqlite3.Connection, running: str | None = None) -> None:
 
 def assess(path: str, running: str | None = None) -> Start:
     """Judge starting `running` (default: this release) on the database at
-    `path`, without writing anything and without creating the file."""
+    `path`, without creating the file or writing anything: at most, SQLite
+    undoes a write that a kill or a power loss cut off (readonly.py)."""
     running = running or __version__
     own = parse(running)
     try:
@@ -162,6 +163,7 @@ def assess(path: str, running: str | None = None) -> Start:
     except sqlite3.Error:       # no file yet (a read-only open creates none)
         return Start("new", running)
     try:
+        conn = readonly.readable(conn, path, 10)
         # a crafted file's triggers and views mustn't call functions with side effects
         conn.execute("PRAGMA trusted_schema = OFF")
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone():
@@ -169,6 +171,8 @@ def assess(path: str, running: str | None = None) -> Start:
         text = recorded_release(conn)
     except sqlite3.Error as e:  # locked past the timeout, or not a database:
         # never guess "new" and migrate on a database that can't be judged
+        if isinstance(e, readonly.CantRollBack):
+            return Start("refused", running, refusal=f"{path}: {e}.")
         return Start("refused", running, refusal=f"can't read the database "
                      f"to check which release migrated it ({e}); nothing was changed.")
     finally:

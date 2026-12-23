@@ -115,7 +115,6 @@ import threading
 import time
 from datetime import datetime, timezone
 from typing import Iterator, NamedTuple
-from urllib.parse import quote
 
 try:
     import fcntl
@@ -123,7 +122,7 @@ except ImportError:     # Windows: a development run, never the image
     fcntl = None        # type: ignore[assignment]
     import msvcrt
 
-from . import access, db, mcp_token, release, wizard
+from . import access, db, mcp_token, readonly, release, wizard
 
 KEEP = 3
 LOCK_WAIT = 120.0           # seconds a waiting start tolerates no sign of life from the holder
@@ -137,7 +136,7 @@ LOCK_NAME = ".migrate.lock"
 IN_USE_NAME = ".in-use.lock"    # held shared by a running web service or poller
 BACKUP_DIR = "backups"
 PREFIX = "pre-upgrade-"
-MARKER_SUFFIX = ".migrating"
+MARKER_SUFFIX = readonly.MARKER_SUFFIX
 RESTORED_SUFFIX = ".restored"   # which backup a restore left, and its digest
 # a poll that finished this long after the migration started was not one an
 # older release's poller had under way at the upgrade: the database was used
@@ -707,6 +706,8 @@ def prepare(path: str, what: str, *, create: bool = True,
                 return None
             return _backup_and_migrate(path, what, start, beat)
     except LockTimeout as e:
+        if unreadable:      # that is the problem, not the lock to look again
+            return _fail(what, f"{start.refusal} patchbay couldn't look again: {e}.")
         return _fail(what, f"{e}. Nothing was changed; start again once it finishes.")
 
 
@@ -726,10 +727,9 @@ def _read_marker(path: str) -> tuple[dict | None, str | None]:
     return info, None
 
 
-def _state(path: str) -> tuple[str | None, float | None]:
+def _state(path: str, *, recovering: bool = False) -> tuple[str | None, float | None]:
     """The release the database records and when its last poll finished."""
-    with contextlib.closing(sqlite3.connect(
-            f"file:{quote(path)}?mode=ro", uri=True, timeout=30)) as conn:
+    with contextlib.closing(readonly.connect(path, 30, recovering=recovering)) as conn:
         conn.row_factory = sqlite3.Row
         recorded = release.recorded_release(conn)
         try:
@@ -784,11 +784,21 @@ def _recover(path: str, what: str, beat: _Beat) -> int | None:
             f"changed. Restore a backup of your own, or remove {marker} to start "
             f"on the database as it is."))
     backup = os.path.join(backup_dir(path), info["backup"])
+    # Before the read: it rolls back a write that was cut off (readonly.py),
+    # which dates the database now. The heartbeat dates the marker with it, or
+    # a kill right after would make the next start take that for someone's write.
+    written = _written_since(path, info)
+    if written is None:
+        beat.marker = marker
+        beat.touch()
     try:
-        recorded, polled = _state(path)
+        recorded, polled = _state(path, recovering=True)
     except sqlite3.Error as e:
         recorded, polled = None, None   # restore: that is what it's for
         _info(what, f"can't read the database ({e})")
+    if written is None:
+        beat.touch()
+        beat.marker = None
     finished = release.parse(recorded or "")
     goal = release.parse(str(info.get("to") or ""))
     if finished and goal and finished >= goal:
@@ -800,7 +810,6 @@ def _recover(path: str, what: str, beat: _Beat) -> int | None:
             return _fail(what, f"can't remove {marker}: {e}")
         _info(what, f"{cut} after it finished; removed {marker}")
         return None
-    written = _written_since(path, info)
     if written is not None:
         when = datetime.fromtimestamp(written, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         return _fail(what, (
@@ -1101,14 +1110,16 @@ def not_a_database(path: str) -> str | None:
     if not os.path.isfile(path):
         return f"{path} is not a file"
     try:
-        with contextlib.closing(sqlite3.connect(
-                f"file:{quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=30)) as conn:
-            conn.execute("PRAGMA trusted_schema = OFF")     # a crafted file's views and triggers
+        # trusted_schema is off there: a crafted file's views and triggers
+        with contextlib.closing(readonly.connect(path, 30)) as conn:
             verdict = conn.execute("PRAGMA integrity_check").fetchone()[0]
             if verdict != "ok":
                 return f"{path} failed its integrity check: {verdict}"
             have = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except readonly.CantRollBack as e:
+        return (f"{path} can't be read: {e}. If it is on a read-only mount, copy it "
+                f"and its -journal file into the data directory first")
     except sqlite3.Error as e:
         return (f"{path} is not a SQLite database that can be read ({e}). If it "
                 f"is on a read-only mount, copy it into the data directory first")

@@ -72,11 +72,10 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
-from urllib.parse import quote
 
 from python_multipart.multipart import MultipartParseError, MultipartParser, parse_options_header
 
-from . import access, config_backup, db, premigrate, release, settings_store, vault, wizard
+from . import access, config_backup, db, premigrate, readonly, release, settings_store, vault, wizard
 
 BACKUP_MAX = 4 * 1024 ** 3          # the largest backup the page takes
 KEY_MAX = 1000                      # vault reads no more of a key file
@@ -356,9 +355,7 @@ def _check_key(path: str, raw: bytes | None) -> tuple[bytes | None, int, int]:
         except vault.KeyProblem:
             raise Refused("That isn't a patchbay key file: choose the patchbay.key "
                           "that you copied from the install that made the backup.") from None
-    with contextlib.closing(sqlite3.connect(
-            f"file:{quote(path)}?mode=ro", uri=True, timeout=10)) as conn:
-        conn.execute("PRAGMA trusted_schema = OFF")     # a crafted backup's views and triggers
+    with contextlib.closing(readonly.connect(path, 10)) as conn:
         opened, total = vault.readable(conn, key)
     if total and key is None:
         raise Refused(f"The backup holds {total} saved credential{'s' if total > 1 else ''} "

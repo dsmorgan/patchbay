@@ -86,7 +86,8 @@ included.
 ## Decision 5 — read-only by construction
 
 Tools open the database `mode=ro`, as `/healthz` does, and never run
-`db.init` or `stamp_first_seen`. Every tool carries `readOnlyHint`. Until
+`db.init` or `stamp_first_seen`. At most, SQLite first undoes a write that a
+kill cut off (`readonly.py`, #663). Every tool carries `readOnlyHint`. Until
 1.0, no tool changes settings, silences, or devices; adding one takes a new
 ADR.
 

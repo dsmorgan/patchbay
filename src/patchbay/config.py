@@ -21,7 +21,7 @@ from typing import Any, Mapping
 
 from dotenv.main import DotEnv
 
-from . import access, managed, plugin_settings, settings_store, sources
+from . import access, managed, plugin_settings, readonly, settings_store, sources
 
 log = logging.getLogger(__name__)
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
@@ -83,7 +83,7 @@ def stored_settings(db_path: str, timeout: float = 10) -> settings_store.Stored:
     except OSError as e:
         raise DeclarationReadError(str(e)) from e
     try:
-        conn = sqlite3.connect(db_path, timeout=timeout)
+        conn = readonly.connect(db_path, timeout)
         try:
             return settings_store.read(conn)
         finally:

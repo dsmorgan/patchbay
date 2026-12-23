@@ -32,6 +32,7 @@ from pydantic import Field, field_validator
 from . import __version__, alert_view, alerting, attention, config_view, db, device_view
 from . import find as find_mod
 from . import routed as routed_mod
+from . import readonly
 from .config import load_settings
 from .find import iso_utc
 from .place import unmanaged_label
@@ -83,10 +84,22 @@ READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False,
 DB_TIMEOUT = 5.0
 
 
+def _open(path: Path, timeout: float) -> sqlite3.Connection:
+    try:
+        return readonly.connect(str(path), timeout)
+    except readonly.CantRollBack as e:
+        raise ToolError(str(e)) from e
+    except sqlite3.OperationalError as e:
+        if db.is_busy(e):
+            raise ToolError(db.BUSY_TEXT) from e
+        raise
+
+
 @contextlib.contextmanager
 def _read_only(settings):
     """The database opened `mode=ro`, as /healthz does: no tool can write,
-    migrate (db.init), or create the file.
+    migrate (db.init), or create the file. At most, SQLite undoes a write that
+    was cut off (readonly.py).
 
     Every tool passes the settings it loaded, so this is also where a busy
     read of the stored settings is caught: load_settings waits out a
@@ -97,9 +110,9 @@ def _read_only(settings):
         raise ToolError("patchbay has no database yet: start the poller "
                         "and wait for its first poll")
     if not settings.declarations_readable:
+        _open(path, 0).close()      # a write that can't be undone says so
         raise ToolError(db.BUSY_TEXT)
-    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True,
-                           timeout=DB_TIMEOUT)
+    conn = _open(path, DB_TIMEOUT)
     conn.row_factory = sqlite3.Row
     try:
         yield conn

@@ -45,10 +45,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Mapping
-from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import sources
+from . import readonly, sources
 
 STATE_KEY = "remembered_addresses"
 
@@ -346,8 +345,7 @@ def _stored(path: str | None, name: str, ipam_ok: bool) -> tuple[dict | None, li
     if not path:
         return None, []
     try:
-        conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True,
-                               timeout=1.0)
+        conn = readonly.connect(path, 1.0)
     except (sqlite3.Error, ValueError, OSError):
         return None, []
     try:
