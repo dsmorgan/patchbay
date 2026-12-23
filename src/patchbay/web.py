@@ -38,7 +38,7 @@ from . import devices as managed_devices
 from . import neighbors, snmp_rotation, wizard
 from .dns_fallback import name_key
 from .normalize import canonical_name
-from . import config_backup, config_view, device_view, dns_fallback, limits, name_lookup, routed, settings_nav, settings_store, settings_view, shortcuts
+from . import config_backup, config_view, device_form, device_view, dns_fallback, limits, name_lookup, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
 from .attention import (CATEGORIES, DEVICE_ROLES, default_routes, device_dot, device_dot_title, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
@@ -1699,7 +1699,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         sub = nb.get("platform") or nb["address"] or "not monitored"
         nodes.append({
             "name": nb["name"], "role": "neighbor", "rank": RANK["neighbor"],
-            "key": nb["slug"], "label": nb["name"][:40] + ("…" if len(nb["name"]) > 40 else ""),
+            "key": nb["key"], "label": nb["name"][:40] + ("…" if len(nb["name"]) > 40 else ""),
             "w": max(min(len(nb["name"]), 41) * 7.6 + 26, min(len(sub), 41) * 6.6) + 48,
             "sub": sub, "status": "unmonitored",
             "title": f"{nb['name']} · discovered neighbor, not monitored",
@@ -3706,6 +3706,11 @@ def _back(raw: str | None) -> str | None:
 
 
 def _device_page(request: Request, status: int = 200, **view) -> Response:
+    # reached from the setup wizard: its steps stay on the page (#673)
+    if view.get("back"):
+        state = _wizard_state() or wizard.State()
+        view = {"step": view["back"].rpartition("/")[2], "order": wizard.steps(load_settings()),
+                "titles": wizard.TITLES, "seen": state.steps, "wizard_base": wizard.BASE, **view}
     response = templates.TemplateResponse(request, "device_action.html",
                                           {"heading": "Devices", "back": None, **view},
                                           status_code=status)
@@ -3993,105 +3998,12 @@ def _refill(f: dict[str, str], fields: tuple[str, ...], **view) -> dict:
 LOGIN_FIELDS = ("login", "model", "login_name", "login_user")
 
 
-# the add form's lookup (#673): what was looked up, and what the answer filled in
-LOOKUP_FIELDS = ("host", "looked", "filled_name", "filled_address", "pick", "confirm_public")
-
-
 def _refill_device(f: dict[str, str], back: str | None, **view) -> dict:
-    return _refill(f, ("name", "address", "snmp", "note", *LOOKUP_FIELDS, *LOGIN_FIELDS),
-                   next=back, **view)
-
-
-def _device_target(f: dict[str, str]) -> tuple[dict[str, str], str | None]:
-    """The add form with its name and address, from **Hostname or IP
-    address** where their own fields are empty (#673), and why they can't be
-    used yet, or None. A name or address that a lookup filled in is dropped
-    once you look for something else: it was that one's."""
-    f = dict(f)
-    host = f.get("host", "").strip().strip("[]")
-    looked = f.get("looked", "")
-    if looked and host != looked:
-        for field in ("name", "address"):
-            if f.get(field) and f[field] == f.get(f"filled_{field}"):
-                f[field] = ""
-        f["pick"] = f["filled_name"] = f["filled_address"] = ""
-        f["looked"] = ""
-    # a picked address is a filled-in one: another pick or host replaces it,
-    # and only an address that you typed yourself stands over it
-    pick = f.get("pick", "")
-    if pick and (not f.get("address") or f["address"] == f.get("filled_address")):
-        f["address"] = f["filled_address"] = pick
-    if not host:
-        return f, None
-    f["host"] = f["looked"] = host
-    if (ip := settings_store.ipaddress_text(host)) is not None:
-        field, value = "address", ip
-    elif name := name_lookup.hostname(host):
-        field, value = "name", name
-    else:
-        return f, "Enter a hostname, such as core1.example.net, or an IP address."
-    if not f.get(field):    # marked as filled in: it goes if you change the host
-        f[field] = f[f"filled_{field}"] = value
-    return f, None
-
-
-def _device_lookup(f: dict[str, str]) -> tuple[dict[str, str], dict]:
-    """Fill in the add form from DNS (#673): an address for a hostname, or a
-    name for an address. Returns the form and what to say on it. A query to
-    the resolver is all that leaves: nothing goes to the device or the engine,
-    and nothing is saved. What you typed yourself stays."""
-    f = dict(f)
-    host = f.get("host") or f.get("name") or f.get("address") or ""
-    note: dict[str, Any] = {"picks": [], "warn": False}
-
-    def fill(field: str, value: str) -> None:
-        if not f.get(field) or f[field] == f.get(f"filled_{field}"):
-            f[field] = f[f"filled_{field}"] = value
-
-    ip = settings_store.ipaddress_text(host)
-    name = None if ip else name_lookup.hostname(host)
-    if not ip and not name:
-        return f, {**note, "warn": True,
-                   "text": "Enter a hostname, such as core1.example.net, or an IP address."}
-    f["host"] = f["looked"] = host
-    try:
-        if ip:
-            fill("address", ip)
-            found = name_lookup.name_of(ip)
-            if found:
-                fill("name", found)
-                note["text"] = f"Reverse DNS names {ip} {found}, and that name leads back to it."
-            else:
-                note["text"] = (f"DNS has no name for {ip} that leads back to it. Give the "
-                                "device a name.")
-        else:
-            fill("name", name)
-            answer = name_lookup.addresses(name)
-            if len(answer.addresses) == 1:
-                fill("address", answer.addresses[0])
-                note["text"] = f"DNS gives {answer.addresses[0]} for {name}."
-            elif answer.addresses:
-                if f.get("address") == f.get("filled_address"):
-                    f["address"] = f["filled_address"] = ""
-                note["picks"] = list(answer.addresses)
-                note["text"] = f"DNS gives several addresses for {name}. Pick one."
-            else:
-                note["warn"] = True
-                note["text"] = (f"DNS answers {name} only with addresses that a device can't "
-                                "have. Enter its address." if answer.unusable else
-                                f"DNS has no address for {name}. Enter its address.")
-            if any(name_lookup.public(a) for a in answer.addresses):
-                note["text"] += (" An address here is on the internet. Add it only if it is your "
-                                 "device: the SNMP credential goes to it.")
-                note["warn"] = True
-    except name_lookup.TimedOut:
-        note["warn"] = True
-        note["text"] = ("DNS didn't answer in time. Try again, or enter "
-                        + ("a name." if ip else "the address."))
-    except name_lookup.Busy:
-        note["warn"] = True
-        note["text"] = "Other lookups are still waiting on DNS. Try again in a moment."
-    return f, note
+    """The add form again. A login's password never goes back to the page:
+    `retype` says that one was there."""
+    return _refill(f, ("host", "name", "address", "snmp", "note", "pick", "confirm_public",
+                       *device_form.MARKERS, *LOGIN_FIELDS), next=back,
+                   retype=bool(f.get("password") or f.get("enable")), **view)
 
 
 @app.post("/settings/devices/add")
@@ -4108,22 +4020,22 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
 
     settings = _device_settings()
     back = _back(f.get("next"))
-    looking = f.get("do") == "lookup"
-    f, unusable = _device_target(f)
-    # an address that you haven't seen is never saved or sent: without one, or
-    # without a name, look it up, and show the form again
-    if looking or (unusable is None and (f.get("host") or f.get("name") or f.get("address"))
-                   and not (f.get("name") and f.get("address"))):
-        f, note = _device_lookup(f)
-        return _device_page(request, heading="Add a device", back=back,
-                            **_refill_device(f, back, lookup=note))
+    adding = not f.get("do") and not f.get("use")
+    # the one gate to the engine: unless the form's fields agree on a name and an
+    # address that you have seen, the page comes back and nothing is sent (#673)
+    settled = device_form.settle(f)
+    f = settled.form
 
     def refused(status: int, error: str) -> Response:
         return _device_page(request, status, heading="Device not added", back=back,
-                            error=error, **_refill_device(f, back))
+                            error=error, **_refill_device(device_form.seeded(f), back))
 
-    if unusable:
-        return refused(400, f"Nothing was saved. {unusable}")
+    if settled.error:
+        return refused(400, f"Nothing was saved. {settled.error}")
+    if not settled.ready:
+        return _device_page(request, 409 if settled.ask and adding else 200,
+                            heading="Add a device", back=back,
+                            **_refill_device(f, back, lookup=settled))
     raw = {k: f[k] for k in ("name", "address", "snmp", "note") if f.get(k)}
     if not raw.get("snmp"):
         return refused(400, "Nothing was saved. Pick an SNMP credential.")

@@ -238,7 +238,7 @@ def _heard(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     return heard
 
 
-def _platforms(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
+def _platforms(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     """What the monitoring engine's last link list says of each neighbor:
     its platform and the protocol it was heard by (LLDP or CDP), by the
     neighbor's identity key."""
@@ -250,12 +250,14 @@ def _platforms(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
         links = json.loads(row[0]) if row else []
     except ValueError:
         links = []
-    out: dict[str, dict[str, str]] = {}
+    out: dict[str, dict[str, Any]] = {}
     for l in links if isinstance(links, list) else ():
         ident = identity(l.get("remote_hostname")) if isinstance(l, dict) else None
         if ident is None:
             continue
-        got = out.setdefault(ident[1], {})
+        got = out.setdefault(ident[1], {"protocols": set()})
+        if isinstance(l.get("protocol"), str):
+            got["protocols"].add(l["protocol"].strip().lower())
         for src, dst in (("remote_platform", "platform"), ("protocol", "protocol")):
             if isinstance(l.get(src), str) and l[src].strip():
                 got.setdefault(dst, l[src].strip()[:80])
@@ -304,7 +306,10 @@ def suggestions(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ())
         item["seen"] = _distinct(item["seen"])
         # one cable heard by both LLDP and CDP is still one cable
         item["cables"] = list({(c["device"], c["port"]): c for c in item["cables"]}.values())
-        item["slug"] = re.sub(r"[^a-z0-9._:-]", "-", key)
+        # a name that DNS can be asked for: not "sw 1", and not one of the stack's
+        # own containers, which would answer with an address inside the stack
+        name = name_lookup.hostname(item["name"]) if item["kind"] == "name" else None
+        item["lookup"] = name if name and not name_lookup.own_name(name) else ""
         item["address"] = _address(have, item)
         # anyone on the network can give an address of theirs: one on the
         # internet is shown, never filled in (#673)
@@ -348,38 +353,61 @@ def _address(have: Known, item: dict[str, Any]) -> str:
 ESXI = re.compile(r"\besxi\b|vmware\s+esx", re.IGNORECASE)
 
 
-def _same_port(a: Mapping[str, Any], b: Mapping[str, Any], heard: int) -> bool:
-    """Whether two neighbors on one port look like one device under two
-    names: one address, one far-end port, or, when they are the only two
-    there, one by name and the other by MAC or address."""
+def _far_port(text: str) -> tuple[str, tuple[str, ...]] | None:
+    """A far-end port as (type, numbers), so that "Gi1/0/1" is
+    "GigabitEthernet1/0/1". None for one that names no port: nothing, or the
+    MAC or address that some devices give as their port's ID."""
+    text = text.strip().lower()
+    ident = identity(text)
+    if ident is None or ident[0] != "name":
+        return None
+    m = re.fullmatch(r"([a-z-]*)\s*(\d+(?:[/:]\d+)*)", text)
+    return (m[1][:2], tuple(re.split("[/:]", m[2]))) if m else (text, ())
+
+
+def _one_port(a: tuple[str, tuple[str, ...]], b: tuple[str, tuple[str, ...]]) -> bool:
+    """Whether two far-end ports can be one: the type may be left out, and so
+    may the stack unit (1/0/14 is 0/14)."""
+    if a[0] and b[0] and a[0] != b[0]:
+        return False
+    short, long = sorted((a[1], b[1]), key=len)
+    return short == long or (len(short) > 1 and long[-len(short):] == short)
+
+
+def _look_alike(a: Mapping[str, Any], b: Mapping[str, Any], port: tuple[str, str]) -> bool:
+    """Whether the only two neighbors on `port` look like one device under two
+    names. A device that speaks both protocols can give a different name in
+    each, so: one address, or one heard by LLDP and the other by CDP, with
+    far-end ports that don't differ. "eth0" on both says nothing when both
+    have a name of their own: that is also two cameras behind a switch that
+    patchbay can't see."""
     if a["address"] and a["address"] == b["address"]:
         return True
-    theirs = {(c["device"], c["port"]): c["remote_port"] for c in b["cables"]}
-    for c in a["cables"]:
-        other = theirs.get((c["device"], c["port"]))
-        if other is None:
-            continue
-        if other and other == c["remote_port"]:
-            return True
-    return heard == 2 and (a["kind"] == "name") != (b["kind"] == "name")
+    if {frozenset(i.get("protocols", ())) for i in (a, b)} != {
+            frozenset({"lldp"}), frozenset({"cdp"})}:
+        return False
+    ports = [_far_port(c["remote_port"]) for i in (a, b) for c in i["cables"]
+             if (c["device"], c["port"]) == port]
+    given = [p for p in ports if p]
+    if len(given) == 2 and not _one_port(*given):
+        return False
+    return (a["kind"] != "name" or b["kind"] != "name"
+            or any(len(numbers) > 1 for _, numbers in given))
 
 
 def _hints(items: list[dict[str, Any]]) -> None:
-    """Mark the entries heard on one port that may be the same device (`same`,
-    the others' names): a hint only, nothing is merged."""
+    """Mark two entries heard on one port that may be the same device (`same`,
+    the other's name): a hint only, nothing is merged."""
     ports: dict[tuple[str, str], list[dict]] = {}
     for item in items:
+        item["same"] = []
         for c in item["cables"]:
             ports.setdefault((c["device"], c["port"]), []).append(item)
-    same: dict[str, set[str]] = {}
-    for there in ports.values():
-        for i, a in enumerate(there):
-            for b in there[i + 1:]:
-                if _same_port(a, b, len(there)):
-                    same.setdefault(a["key"], set()).add(b["name"])
-                    same.setdefault(b["key"], set()).add(a["name"])
-    for item in items:
-        item["same"] = sorted(same.get(item["key"], ()))
+    for port, there in ports.items():
+        if len(there) == 2 and _look_alike(*there, port):
+            for one, other in (there, there[::-1]):
+                if other["name"] not in one["same"]:
+                    one["same"].append(other["name"])
 
 
 def look_up(page: Mapping[str, Any]) -> None:
@@ -388,8 +416,8 @@ def look_up(page: Mapping[str, Any]) -> None:
     in only when DNS gives exactly one, and it isn't on the internet: any
     device can give itself any name, and the SNMP credential goes to the
     address you add. For the others, the row's **Look up** shows the answer."""
-    wanted = {i["key"]: name for i in page["shown"] if i["kind"] == "name" and not i["address"]
-              and "public" not in i and (name := name_lookup.hostname(i["name"]))}
+    wanted = {i["key"]: i["lookup"] for i in page["shown"]
+              if i["lookup"] and not i["address"] and "public" not in i}
     found = name_lookup.many(wanted.values())
     for item in page["shown"]:
         answer = found.get(wanted.get(item["key"], ""))

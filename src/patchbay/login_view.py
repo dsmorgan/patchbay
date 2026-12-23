@@ -336,7 +336,18 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                     for d in doc.get("devices", ())],
         "engine": engine, "models": MODELS, "host_keys": keys,
         "by_device": devices_column(conn, doc, engine, keys),
+        "ask_public": _ask_public(addresses, opened),
     }
+
+
+def _ask_public(addresses: Mapping[str, str],
+                opened: Mapping[str, tuple[list[list[str]], bool] | None]) -> dict[str, str]:
+    """The devices whose forms offer to confirm an internet address (#673):
+    device -> address, for those that no saved password goes to yet. The same
+    test as confirm_public's."""
+    reached = [t for got in opened.values() if got for t in got[0]]
+    return {device: address for device, address in addresses.items()
+            if name_lookup.public(address) and [device, address] not in reached}
 
 
 def _asks(doc: Mapping[str, Any], opened: Mapping[str, tuple[list[list[str]], bool] | None],

@@ -1001,22 +1001,35 @@ then outlives the engine: a new host gets its devices back from a backup.
   nothing unless the engine took the device. With several credentials, none is
   preselected.
 - **Hostname or IP address** (#673) is the field that **Add a device** starts
-  with. Select **Look up**, and patchbay asks DNS: for a hostname, it fills in
-  the name and the address; for an IP address, the name from reverse DNS, only if
-  that name resolves back to the address. Otherwise, you type the name. With
-  several addresses, you pick one. With none, you type it. Both fields stay
-  editable. A lookup adds and saves nothing, and sends nothing to the device: if
-  you select **Add this device** before the form has a name and an address,
-  patchbay looks them up and shows the form again. A lookup takes a signed-in
-  session, waits at most 3 seconds, and runs at most four at a time. It asks the
-  resolver of the patchbay container, so a short name such as `sw2` resolves only
-  with a search domain there. patchbay never fills in a loopback, link-local,
-  multicast, or reserved address, and offers at most eight.
+  with. Select **Look up** or **Add this device**, and patchbay asks DNS and shows
+  a name and an address before anything is added: for a hostname, its address; for
+  an IP address, the name from reverse DNS, only if that name resolves back to the
+  address. With several addresses, you pick one. With none, you type it. A
+  hostname in **Address** is looked up too. For a name in other than ASCII letters,
+  enter its `xn--` form.
+- **When the fields disagree**, patchbay sends nothing to the engine and asks which
+  one to use (#673). They disagree when **Hostname or IP address** holds one
+  address and **Address** another, or one hostname and **Name** another (`sw1` and
+  `sw1.example.net` agree), and when **Address** holds an address that you typed
+  before you changed the hostname, and DNS doesn't give it for the new one. What
+  patchbay filled in for the last hostname or address, it replaces by itself, and
+  shows you. An address that you type after the lookup is used as you typed it.
+- **A lookup** adds and saves nothing, and sends nothing to the device. It takes a
+  signed-in session, waits at most 3 seconds, and always asks DNS again. At most
+  four run at a time, and one of those is kept for **Look up**. It asks the resolver
+  of the patchbay container, so a short name such as `sw2` resolves only with a
+  search domain there. patchbay offers at most eight addresses, and never fills in
+  a loopback, link-local, multicast, or reserved address, one in `0.0.0.0/8`, or an
+  IPv6 address that stands for an IPv4 one (6to4, Teredo, or NAT64). It doesn't
+  look up the names of the stack's own containers, such as `monitor`: enter the
+  device's full name or its address.
 - **An internet address** takes a yes (#673): before patchbay sends an SNMP
   credential to one, or a config backup login's password to one that no saved
   password goes to yet, you select a box that names the address. This holds for
   **Add a device**, a row's **Edit**, and the Logins form, however the address got
-  there.
+  there. A 6to4, Teredo, or NAT64 address counts as one, because it can lead to any
+  IPv4 address. `100.64.0.0/10`, which carriers and VPNs use inside their own
+  networks, counts as private.
 - **Deleting** a device asks first, because the engine deletes its graphs, ports,
   event log, and alert history with it. patchbay then deletes it from the engine and
   from its list, with its config backup login, if it has one.
@@ -1101,12 +1114,15 @@ A row's address comes from what patchbay already stored: the neighbor's own
 address, or the one that IPAM, ARP, or DHCP ties to its name or MAC. An internet
 address among those is shown on the row, not filled in, because a device on your
 network can report any address. Where there is none, **Settings** and the setup wizard ask DNS for the name, for at most two
-seconds for the whole list, and keep each answer for five minutes. An address
+seconds for the whole list, and keep each answer for five minutes. If DNS doesn't
+answer in that time, the list doesn't ask again for two minutes. An address
 that DNS gave is marked **from DNS**. patchbay fills it in only when DNS gives one
 address that isn't on the internet, because a device can give itself any name.
 Otherwise, select **Look up** on the row to see what DNS answers. A row that says
-it **may be the same device** as another was heard on the same port: check which
-it is, and add only one. patchbay merges nothing on that guess. For a VMware ESXi
+it **may be the same device** as another was heard on the same port: the two have
+one address, or one was heard over LLDP and the other over CDP, and their far-end
+ports don't differ. If they are one device, add only one. patchbay merges nothing on
+that guess. For a VMware ESXi
 host, the row also suggests the [vSphere data source](#data-sources).
 
 The Topology map draws each neighbor in the list as a dotted "not monitored" node,

@@ -1,35 +1,49 @@
 {# Add a device (#354): Settings and the setup wizard (#358). Takes `dv`, and
    `next`, where to go back to after the add. A pill opens the framed editor, as everywhere on
-   Settings (#542); `adder_open` leaves it open, as the wizard does for the screen's own task.
+   Settings (#542); with `adder_open` there is only the form, as for the wizard's own task.
    `typed` fills it again after a refused add (#619): never a password.
-   **Hostname or IP address** (#673) fills the name and address from DNS, on a
-   request that adds nothing; `lookup` is what that found. Without a script:
-   both buttons submit the form. #}
+   The first form asks for **Hostname or IP address** (#673). A lookup, on a request that adds
+   nothing, answers with the name and the address: `lookup`, a device_form.Settled. Without a
+   script: every button submits the form. The first one, which nobody sees, is what Enter
+   presses, so Enter in any field does what **Add this device** does. #}
 {% from "_login_pick.html" import login_pick with context %}
 {% set t = typed or {} %}
-<details class="adder" id="add-device"{{ " open" if adder_open }}>
-  <summary class="go">Add a device</summary>
+{% set found = lookup if lookup is defined and lookup else none %}
+{% set both = found or t.name or t.address %}
+{% set shown = typed or adder_open %}
+{% if shown %}<div class="adder" id="add-device">{% else %}
+<details class="adder" id="add-device">
+  <summary class="go">Add a device</summary>{% endif %}
   <form method="post" action="/settings/devices/add" class="devform edbox" autocomplete="off">
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  <button type="submit" class="sr" tabindex="-1" aria-hidden="true" formnovalidate>Add this device</button>
     <fieldset class="f"><legend class="sr">Add a device</legend>
+    {% if found and found.ask %}
+    <div class="which" role="alert"><p class="said no">Nothing was added. {{ found.ask }} Which one is right?</p>
+      <p>{% for use, label in found.choices %}<button type="submit" class="go" name="use" value="{{ use }}" formnovalidate>{{ label }}</button> {% endfor %}</p></div>
+    {% endif %}
     <div class="ins host">
       <label class="in">Hostname or IP address <input name="host" spellcheck="false" autocapitalize="off" placeholder="e.g. new-switch.example.net" value="{{ t.host }}"></label>
       <button type="submit" class="go" name="do" value="lookup" formnovalidate>Look up</button>
     </div>
-    {% if lookup is defined and lookup %}
-    <p class="hint said{{ ' no' if lookup.warn }}" role="status">{{ lookup.text }}</p>
-    {% if lookup.picks %}
-    <fieldset class="f picks"><legend class="sr">Address</legend>{% for a in lookup.picks %}
+    {% if found and found.text %}
+    <p class="hint said{{ ' no' if found.warn }}" role="status">{{ found.text }}{% if found.complete %} Nothing is added yet. Check it, then select <b>Add this device</b>.{% endif %}</p>
+    {% if found.picks %}
+    <fieldset class="f picks"><legend class="sr">Address</legend>{% for a in found.picks %}
       <label class="check"><input type="radio" name="pick" value="{{ a }}"{{ " checked" if a == t.pick }}> <span class="mono">{{ a }}</span></label>{% endfor %}
     </fieldset>
     {% endif %}
     {% endif %}
+    {% if both %}
     <input type="hidden" name="looked" value="{{ t.looked }}">
     <input type="hidden" name="filled_name" value="{{ t.filled_name }}">
     <input type="hidden" name="filled_address" value="{{ t.filled_address }}">
+    {% endif %}
     <div class="ins">
-      <label class="in">Name <input name="name" spellcheck="false" autocapitalize="off" placeholder="filled in by Look up" value="{{ t.name }}"></label>
-      <label class="in">{{ "Another address" if lookup is defined and lookup and lookup.picks else "Address" }} <input name="address" spellcheck="false" autocapitalize="off" placeholder="filled in by Look up" value="{{ t.address }}"></label>
+      {% if both %}
+      <label class="in">Name <input name="name" spellcheck="false" autocapitalize="off" placeholder="e.g. new-switch.example.net" value="{{ t.name }}"></label>
+      <label class="in">{{ "Another address" if found and found.picks else "Address" }} <input name="address" spellcheck="false" autocapitalize="off" placeholder="e.g. 192.0.2.10" value="{{ t.address }}"></label>
+      {% endif %}
       <label class="in">SNMP credential <select name="snmp" required>{% if dv.usable | length > 1 %}
         <option value="">Pick one</option>{% endif %}{% for n in dv.usable %}
         <option{{ " selected" if n == t.snmp }}>{{ n }}</option>{% endfor %}</select></label>
@@ -43,12 +57,11 @@
     <fieldset class="f backup"><legend>Config backup (optional)</legend>
     {{ login_pick(logins, logins.boxes_new, t.login or "", t.model or "", "oxidized-models-add", t) }}
     <datalist id="oxidized-models-add">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
-    <p class="hint">You can give the device a login later.</p></fieldset>
+    {% if retype %}<p class="hint said no">Enter the config backup password again. patchbay never sends a password back to the page.</p>
+    {% else %}<p class="hint">You can give the device a login later.</p>{% endif %}</fieldset>
     {% endif %}
-    <p class="hint">The engine checks the device over SNMP before it takes it, which can take up to a
-      minute. patchbay saves the name and the address, and adds the device by its address, so the
-      engine keeps monitoring it when DNS is down. <b>Look up</b> only asks DNS: nothing goes to the
-      device before you select <b>Add this device</b>. patchbay itself never connects to a device.</p>
+    <p class="hint">patchbay's monitoring software, LibreNMS, must reach the device over SNMP before
+      anything is saved, which can take up to a minute.</p>
     <p class="foot"><button type="submit" class="go">Add this device</button></p>
   </form>
-</details>
+{{ "</div>" | safe if shown else "</details>" | safe }}

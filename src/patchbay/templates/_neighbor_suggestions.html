@@ -2,17 +2,13 @@
    Included by settings.html at the top of the Devices section; takes neighbor_list
    and device_list (dv). The add form posts to the Devices add route. The setup
    wizard (#358) includes it too, with `next` (its screen, where each form
-   goes back to) and `devices_href`. Each neighbor is two rows: what was heard, and the
-   add form under it, wide enough to read (#673). An address that only DNS gave is marked. #}
+   goes back to) and `devices_href`. Each neighbor is one line, which opens to its
+   add form (#673). An address that only DNS gave is marked. #}
 {% set nb = neighbor_list %}
 <section class="set" id="neighbors" aria-labelledby="h-neighbors">
   <h3 id="h-neighbors">Discovered neighbors{% if nb.shown %} <b>{{ nb.shown | length }}</b>{% endif %}</h3>
-  <p class="help">Devices that your switches hear over LLDP or CDP and that match no device patchbay
-    knows, by name, by address, or by MAC. The list comes from what the polls already stored:
-    patchbay doesn't scan, and sends nothing to a neighbor. Where it has no address, it asks DNS
-    for the name's. The
-    <a href="/topology">Topology map</a> draws each one as not monitored. Adding one asks the monitoring engine to
-    check it over SNMP, as <a href="{{ devices_href | default('#devices') }}">Add a device</a> does.</p>
+  <p class="help">Devices that your switches hear over LLDP or CDP and that patchbay doesn't know yet, also on
+    the <a href="/topology">Topology map</a>.{% if dv.editable %} Open one to monitor it or to dismiss it.{% endif %}</p>
   {% if dv.replaced %}
   {% call box("Read-only: your LibreNMS source replaces the stack's monitoring engine", "neighborslocked", "--line") %}
     <p>patchbay adds devices only to the engine that the stack file runs. Add these to your own
@@ -29,43 +25,39 @@
   {% endcall %}
   {% endif %}
   {% if nb.shown %}
-  <div class="tbl"><table class="rows nbs" aria-label="Discovered neighbors">
-    <thead><tr><th scope="col">Neighbor</th><th scope="col">Heard on</th><th scope="col">Platform</th>
-    </tr></thead>
-    <tbody>
-    {% for n in nb.shown %}
-    <tr class="row nbrow" id="neighbor-{{ n.slug }}">
-      <td class="mono wrap" data-l="Neighbor">{{ n.name }}{% if n.kind != "name" %} <span class="tag">{{ n.kind }}</span>{% endif %}
-        {% if n.same %}<span class="sub">May be the same device as {{ n.same | join(", ") }}: heard on the same port. Add only one.</span>{% endif %}
-        {% if n.esxi and not nb.esxi_covered %}<span class="sub">A VMware ESXi host. Also add the <a href="{{ wizard_base ~ '/finish' if next else settings_url('sources') }}">vSphere data source</a>, which reads its VMs and their network cards.</span>{% endif %}</td>
-      <td class="wrap" data-l="Heard on">{% for s in n.seen[:nb.max_seen] %}{{ s.device }} <span class="mono">{{ s.port }}</span>{{ ", " if not loop.last }}{% endfor %}{% if n.seen | length > nb.max_seen %}, and {{ n.seen | length - nb.max_seen }} more{% endif %}</td>
-      <td class="muted" data-l="Platform">{{ n.platform or "" }}{% if n.protocol %} <span class="tag">{{ n.protocol }}</span>{% endif %}</td>
-    </tr>
-    {% if dv.editable %}
-    <tr class="row nbadd"><td colspan="3" class="long">
+  <div class="nbs" role="list" aria-label="Discovered neighbors">
+  {% for n in nb.shown %}
+  {% set line %}<span class="mono nm">{{ n.name }}{% if n.kind != "name" %} <span class="tag">{{ n.kind }}</span>{% endif %}{% if n.same %} <span class="tag warn">maybe a duplicate</span>{% endif %}</span>
+      <span class="on">{% for s in n.seen[:nb.max_seen] %}{{ s.device }} <span class="mono">{{ s.port }}</span>{{ ", " if not loop.last }}{% endfor %}{% if n.seen | length > nb.max_seen %}, and {{ n.seen | length - nb.max_seen }} more{% endif %}</span>
+      <span class="muted pf" title="{{ n.platform or '' }}">{{ n.platform or "" }}{% if n.protocol %} <span class="tag">{{ n.protocol }}</span>{% endif %}</span>{% endset %}
+  {# the id is inside the details: a link to it, as the Topology panel has, opens them #}
+  <div role="listitem">{% if dv.editable or n.same or n.esxi %}<details class="nb"><summary>{{ line }}</summary>
+    <div class="nbadd" id="neighbor-{{ n.key }}">{% else %}<div class="nb line" id="neighbor-{{ n.key }}">{{ line }}</div>{% endif %}
+      {% if n.same %}<p class="sub">May be the same device as {{ n.same | join(", ") }}: heard on the same port. If they are one device, add only one.</p>{% endif %}
+      {% if n.esxi and not nb.esxi_covered %}<p class="sub">A VMware ESXi host. Also add the <a href="{{ wizard_base ~ '/finish' if next else settings_url('sources') }}">vSphere data source</a>, which reads its VMs and their network cards.</p>{% endif %}
+      {% if dv.editable %}
       {% if dv.usable %}
       <form method="post" action="/settings/devices/add" class="devform" autocomplete="off">
         {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
         <div class="ins">
-          <label class="in nm"><span>Name</span><input name="name" required spellcheck="false" autocapitalize="off" aria-label="Name for {{ n.name }}" value="{{ n.name if n.kind == 'name' else '' }}" placeholder="name"></label>
+          <label class="in nm"><span>Name</span><input name="name" required spellcheck="false" autocapitalize="off" aria-label="Name for {{ n.name }}" value="{{ n.name if n.kind == 'name' else '' }}" placeholder="e.g. new-switch.example.net"></label>
           <label class="in ad"><span>Address{% if n.address_from == "dns" %} <span class="tag">from DNS</span>{% endif %}</span><input name="address" spellcheck="false" autocapitalize="off" aria-label="Address for {{ n.name }}" value="{{ n.address }}" placeholder="e.g. 192.0.2.10"></label>
           <label class="in cr"><span>SNMP credential</span><select name="snmp" required aria-label="SNMP credential for {{ n.name }}">{% if dv.usable | length > 1 %}<option value="">Pick one</option>{% endif %}{% for c in dv.usable %}<option>{{ c }}</option>{% endfor %}</select></label>
         </div>
         {% if n.public %}<span class="sub">patchbay has an internet address for it, <span class="mono">{{ n.public }}</span>. Enter it only if it is your device: the credentials go to it.</span>{% endif %}
         {% if n.dns is defined %}<span class="sub">{% if n.dns > 1 %}DNS has {{ n.dns }} addresses for this name: <b>Look up</b> to pick one.{% elif n.dns == 1 %}DNS gives an internet address for this name: <b>Look up</b> to see it.{% else %}DNS has no address for this name.{% endif %}</span>{% endif %}
         <div class="nbgo"><button type="submit" class="go">Add</button>
-          {% if not n.address %}<button type="submit" class="lk" name="do" value="lookup" formnovalidate aria-label="Look up {{ n.name }}">Look up</button>{% endif %}
-          <button type="submit" class="lk del" form="dismiss-{{ n.slug }}" aria-label="Dismiss {{ n.name }}">Dismiss</button></div>
+          {% if n.lookup and not n.address %}<button type="submit" class="lk" name="do" value="lookup" formnovalidate aria-label="Look up {{ n.name }}">Look up</button>{% endif %}
+          <button type="submit" class="lk del" form="dismiss-{{ loop.index }}" aria-label="Dismiss {{ n.name }}">Dismiss</button></div>
       </form>
       {% endif %}
-      <form method="post" action="/settings/devices/neighbors/dismiss" class="nbdismiss" id="dismiss-{{ n.slug }}">
+      <form method="post" action="/settings/devices/neighbors/dismiss" class="nbdismiss" id="dismiss-{{ loop.index }}">
         <input type="hidden" name="key" value="{{ n.key }}"><input type="hidden" name="name" value="{{ n.name }}">{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
         {% if not dv.usable %}<button type="submit" class="lk del" aria-label="Dismiss {{ n.name }}">Dismiss</button>{% endif %}</form>
-    </td></tr>
-    {% endif %}
-    {% endfor %}
-    </tbody>
-  </table></div>
+      {% endif %}
+    {% if dv.editable or n.same or n.esxi %}</div></details>{% endif %}</div>
+  {% endfor %}
+  </div>
   {% if dv.editable and not dv.usable %}
   <p class="help">Add an SNMP credential first{{ " (below)" if not next }}, and then these devices.</p>
   {% endif %}

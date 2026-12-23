@@ -73,21 +73,37 @@
   .devform .ins.host .in { flex-basis: 16rem; }
   .devform .picks label { display: flex; gap: 0.3rem; align-items: center; }
   .edbox .hint.said.no { color: var(--warn); }
-  /* a discovered neighbor: its add form in a row of its own under it (#673) */
-  .rows.nbs tr.nbrow:has(+ tr.nbadd) td { border-bottom: 0; }
-  .rows.nbs tr.nbadd td { padding-top: 0; padding-bottom: 0.8rem; }
+  .edbox .which { border-left: 3px solid var(--warn); padding-left: 0.7rem; margin: 0 0 0.7rem; }
+  .edbox .which p { display: flex; flex-wrap: wrap; gap: 0.4rem 0.6rem; margin: 0.2rem 0 0.4rem; }
+  /* a discovered neighbor: one line, which opens to its add form (#673) */
+  .nbs { border-bottom: 1px solid var(--grid); }
+  .nbs > div { border-top: 1px solid var(--grid); }
+  .set .nbs details { margin: 0; }
+  .nb.line, .set .nb > summary { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 4fr) minmax(0, 4fr) 1rem;
+    gap: 0 0.9rem; align-items: baseline; padding: 0.4rem 0.2rem; font-size: 0.83rem; color: var(--ink);
+    list-style: none; overflow-wrap: anywhere; }
+  .nb > summary::-webkit-details-marker { display: none; }
+  .nb > summary::after { content: ""; width: 6px; height: 6px; border: solid var(--accent); border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg); align-self: center; justify-self: end; margin-right: 0.3rem; }
+  .nb[open] > summary::after { transform: rotate(225deg); }
+  .nb .tag { font-family: var(--font-ui); }
+  .nb > summary:hover { background: var(--hover); }
+  .nb .pf { font-size: 0.78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nbadd { padding: 0.1rem 0.2rem 0.8rem; scroll-margin-top: 3.5rem; }
+  .nbadd .sub { display: block; color: var(--muted); font-size: 0.78rem; margin: 0 0 0.4rem; }
   .nbadd form.devform { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.4rem 0.8rem; margin: 0; }
   .nbadd .devform .ins { flex: 1 1 100%; max-width: 46rem; margin: 0; }
   .nbadd .in.nm { flex: 2 1 15rem; }
   .nbadd .in.ad { flex: 2 1 14rem; }
   .nbadd .in.cr { flex: 1 1 10rem; }
   .nbadd .devform > .sub { flex-basis: 100%; margin: 0; }
-  .rows.nbs td .sub { font-family: var(--font-ui); }
   .nbgo { display: flex; gap: 0.8rem; align-items: center; }
   .nbadd .nbdismiss { margin: 0; }
   @media (max-width: 760px) {
-    .rows.nbs tr.nbrow:has(+ tr.nbadd) { border-bottom: 0; }
-    .rows.nbs tr.nbadd { border-top: 0; }
+    .nb.line, .set .nb > summary { grid-template-columns: minmax(0, 1fr) 1rem; }
+    .nb .on, .nb .pf { grid-column: 1; }
+    .nb .pf:empty { display: none; }
+    .nb > summary::after { grid-column: 2; grid-row: 1; }
   }
   .devform [hidden] { display: none; }
   .sw { display: inline-flex; align-items: center; gap: 0.4rem; background: none; border: 0;

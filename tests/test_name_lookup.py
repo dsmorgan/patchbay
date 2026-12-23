@@ -175,7 +175,7 @@ def test_a_name_with_no_address_says_so_and_takes_a_typed_one(engine, signed_in,
 def test_loopback_from_dns_is_never_filled_in(engine, signed_in, dns):
     form_credential(signed_in, V2C)
     r = post(signed_in, host="lo.example.net", snmp="switches")
-    assert field(r.text, "address") == "" and "can&#39;t have" in r.text and engine.seen == []
+    assert field(r.text, "address") == "" and "doesn&#39;t fill in" in r.text and engine.seen == []
 
 
 @pytest.mark.parametrize("ip,name", [("192.0.2.10", "sw1.example.net"), ("192.0.2.50", "")])
@@ -184,7 +184,7 @@ def test_an_ip_offers_its_reverse_name_or_asks_for_one(engine, signed_in, dns, i
     r = post(signed_in, host=ip, snmp="switches")
     assert field(r.text, "address") == ip and field(r.text, "name") == name
     assert engine.seen == []
-    assert name or "Give the device a name" in r.text
+    assert name or "Enter a name" in r.text
 
 
 def test_a_name_without_an_address_is_never_sent(engine, signed_in, dns):
@@ -206,7 +206,7 @@ def test_a_lookup_takes_the_editor_and_this_site(engine, signed_in, dns):
 def test_a_lookup_that_times_out_says_so(engine, signed_in, monkeypatch):
     form_credential(signed_in, V2C)
 
-    def slow(name, timeout=0):
+    def slow(name, timeout=0, fresh=False):
         raise name_lookup.TimedOut
     monkeypatch.setattr(name_lookup, "addresses", slow)
     r = post(signed_in, host="sw1.example.net", do="lookup")
@@ -287,13 +287,20 @@ def test_a_stored_address_needs_no_dns(conn, dns):
     assert dns == []
 
 
+def protocols(conn, by_name):
+    from patchbay import db
+    db.save_raw(conn, source="librenms", endpoint="resources/links", payload=[
+        {"remote_hostname": n, "protocol": p} for n, p in by_name.items()])
+
+
 def test_two_names_on_one_port_may_be_the_same_device(conn):
     device(conn, "core", "192.0.2.1")
     heard(conn, "core", "Gi1", "esx1.example.net", "vmnic0")
-    heard(conn, "core", "Gi1", "02:00:5e:99:00:02", "vmnic0", source="cdp")
+    heard(conn, "core", "Gi1", "02:00:5e:99:00:02", "vmnic0")
     heard(conn, "core", "Gi2", "pc1", "eth0")
     heard(conn, "core", "Gi2", "pc2", "eth1")
-    conn.execute("UPDATE links SET source = 'lldp'")
+    protocols(conn, {"esx1.example.net": "cdp", "02:00:5e:99:00:02": "lldp",
+                     "pc1": "lldp", "pc2": "cdp"})
     got = {i["name"]: i["same"] for i in neighbors.suggestions(conn)["shown"]}
     assert got["esx1.example.net"] == ["02:00:5e:99:00:02"]
     assert got["02:00:5e:99:00:02"] == ["esx1.example.net"]
@@ -395,3 +402,404 @@ def test_a_stored_internet_address_is_shown_and_not_filled_in(conn, dns, interne
     assert sorted((i["address"], i["public"]) for i in page["shown"]) == [
         ("", "203.0.113.10"), ("", "203.0.113.9")]
     assert dns == []
+
+
+# --- the fields disagree: nothing goes to the engine (review of #674) ----------------------
+
+def asked(page):
+    """The answers that the page offers: `use` -> the button's words."""
+    return dict(re.findall(r'name="use" value="([^"]+)" formnovalidate>([^<]+)</button>', page))
+
+
+def tried(engine):
+    return [(p["hostname"], p["overwrite_ip"]) for p in engine.posts()]
+
+
+@pytest.fixture(params=["/setup/wizard/neighbors", None], ids=["wizard", "devices"])
+def refused_row(request, engine, signed_in, dns):
+    """A neighbor's row, sent as its page draws it, that the engine refused."""
+    from patchbay import db, wizard
+    from patchbay.config import load_settings
+    form_credential(signed_in, V2C)
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        device(c, "core", "192.0.2.1")
+        heard(c, "core", "Gi1", "core1")
+        wizard.mark_new(c)
+        c.commit()
+    page = signed_in.get(request.param or "/settings/devices").text
+    form = page[page.index('id="neighbor-core1"'):].split("</form>")[0]
+    data = {n: v for n, v in re.findall(r'<input[^>]*? name="(\w+)"[^>]*? value="([^"]*)"', form)}
+    data |= {"address": "192.0.2.66", "snmp": "switches"}
+    assert data.get("next") == request.param and "host" not in data
+    engine.refuse = (400, "Could not connect to core1 using ICMP.")
+    r = post(signed_in, **data)
+    assert r.status_code == 502 and tried(engine) == [("core1", "192.0.2.66")]
+    engine.refuse = None
+    engine.seen.clear()
+    data = {} if request.param is None else {"next": request.param}
+    return lambda page, **changes: resubmit(signed_in, page, **{**data, **changes}), r.text
+
+
+def test_a_refused_row_seeds_the_main_field_and_its_marks(refused_row):
+    _, page = refused_row
+    assert (field(page, "host") == field(page, "looked") == field(page, "filled_address")
+            == field(page, "address") == "192.0.2.66")
+    assert field(page, "name") == "core1" and field(page, "filled_name") == ""
+
+
+def test_a_corrected_address_after_a_refused_row_is_the_one_that_is_sent(engine, refused_row):
+    again, page = refused_row
+    assert "Device added" in again(page, host="192.0.2.67").text
+    assert tried(engine) == [("core1", "192.0.2.67")]
+
+
+def test_look_up_of_a_corrected_address_shows_it(engine, refused_row):
+    again, page = refused_row
+    r = again(page, host="192.0.2.67", do="lookup")
+    assert field(r.text, "address") == "192.0.2.67" and field(r.text, "name") == "core1"
+    assert tried(engine) == []
+    again(r.text)
+    assert tried(engine) == [("core1", "192.0.2.67")]
+
+
+@pytest.mark.parametrize("do", [{}, {"do": "lookup"}])
+@pytest.mark.parametrize("host,address", [("sw1.example.net", "192.0.2.10"), ("sw2", "192.0.2.20")])
+def test_another_hostname_after_a_refused_row_asks(engine, refused_row, host, address, do):
+    again, page = refused_row
+    r = again(page, host=host, **do)
+    assert tried(engine) == [] and f'value="{address}"' not in r.text and "Which one is right?" in r.text
+    assert r.status_code == (200 if do else 409)
+    assert asked(r.text) == {"main": f"Use {host}", "fields": "Use core1 at 192.0.2.66"}
+    assert field(r.text, "name") == "core1" and field(r.text, "address") == "192.0.2.66"
+    assert tried(engine) == [] and again(r.text).status_code == 409      # not answered: asked again
+    assert tried(engine) == []
+    main = again(r.text, use="main")
+    assert tried(engine) == [] and field(main.text, "address") == address
+    assert field(main.text, "name") == host
+    kept = again(r.text, use="fields")
+    assert tried(engine) == [] and field(kept.text, "host") == "192.0.2.66"
+    again(kept.text)
+    again(main.text)
+    assert tried(engine) == [("core1", "192.0.2.66"), (host, address)]
+
+
+def test_a_post_whose_addresses_differ_is_asked_about(engine, signed_in, dns):
+    form_credential(signed_in, V2C)
+    r = post(signed_in, host="192.0.2.66", name="core1", address="192.0.2.67", snmp="switches",
+             note="rack 1")
+    assert r.status_code == 409 and engine.seen == [] and not stored().doc.get("devices")
+    assert "says 192.0.2.66, and Address says 192.0.2.67" in r.text
+    assert field(r.text, "note") == "rack 1"
+    r = resubmit(signed_in, r.text, use="main")
+    assert engine.seen == [] and field(r.text, "address") == "192.0.2.66"
+    assert field(r.text, "name") == "core1" and asked(r.text) == {}
+
+
+@pytest.mark.parametrize("data", [
+    # what a browser could send, with every mark set to whatever suits it
+    {"host": "192.0.2.66", "looked": "192.0.2.66", "address": "192.0.2.67",
+     "filled_address": "192.0.2.67"},
+    {"host": "192.0.2.66", "looked": "192.0.2.67", "address": "192.0.2.67"},
+    {"host": "sw1.example.net", "looked": "sw1.example.net", "name": "core1",
+     "address": "192.0.2.66"},
+    {"host": "sw1.example.net", "name": "sw1.example.net", "address": "192.0.2.66"},
+    {"host": "none.example.net", "name": "none.example.net", "address": "192.0.2.66"},
+    {"host": "192.0.2.66", "address": "sw1.example.net"},
+    {"host": "sw1.example.net", "name": "sw1.example.net", "address": "sw2"},
+    {"host": "192.0.2.66", "name": "192.0.2.67"},
+    {"address": "192.0.2.66", "pick": "192.0.2.67"},
+])
+def test_no_form_whose_fields_disagree_is_sent(engine, signed_in, dns, data):
+    form_credential(signed_in, V2C)
+    r = post(signed_in, **{"name": "core1", "snmp": "switches", **data})
+    assert engine.seen == [] and r.status_code == 409 and asked(r.text)
+    for use in asked(r.text):           # an answer never sends either, and it settles it
+        got = resubmit(signed_in, r.text, use=use, pick=data.get("pick", ""))
+        assert engine.seen == [] and asked(got.text) == {}
+
+
+def test_an_address_typed_for_one_name_never_goes_with_the_next(engine, signed_in, dns):
+    form_credential(signed_in, V2C)
+    r = post(signed_in, host="none.example.net", snmp="switches")
+    engine.refuse = (400, "no")
+    r = resubmit(signed_in, r.text, address="192.0.2.77")
+    engine.refuse = None
+    engine.seen.clear()
+    r = resubmit(signed_in, r.text, host="sw2")
+    assert engine.seen == [] and asked(r.text)["main"] == "Use 192.0.2.20"
+    r = resubmit(signed_in, r.text, use="main")
+    resubmit(signed_in, r.text)
+    assert tried(engine) == [("sw2", "192.0.2.20")]
+
+
+def test_an_emptied_main_field_leaves_no_address_behind(engine, signed_in, dns):
+    form_credential(signed_in, V2C)
+    r = post(signed_in, host="sw1.example.net", snmp="switches")
+    r = resubmit(signed_in, r.text, host="", name="sw2")
+    assert engine.seen == [] and field(r.text, "address") == "192.0.2.20"
+
+
+def test_an_edited_name_is_asked_about_and_an_edited_address_is_yours(engine, signed_in, dns):
+    form_credential(signed_in, V2C)
+    r = post(signed_in, host="sw1.example.net", snmp="switches")
+    e = resubmit(signed_in, r.text, name="sw2")
+    assert engine.seen == [] and asked(e.text)["fields"] == "Use sw2 at 192.0.2.10"
+    resubmit(signed_in, r.text, name="sw1", address="192.0.2.12")    # the same name, shorter
+    assert tried(engine) == [("sw1", "192.0.2.12")]
+
+
+# --- a hostname in Address ------------------------------------------------------------------
+
+@pytest.mark.parametrize("name,shown", [("sw1.example.net", "sw1.example.net"), ("", "sw1.example.net"),
+                                        ("core1", "core1")])
+def test_a_hostname_in_address_is_looked_up(engine, signed_in, dns, name, shown):
+    form_credential(signed_in, V2C)
+    r = post(signed_in, name=name, address="sw1.example.net", snmp="switches")
+    assert r.status_code == 200 and engine.seen == []
+    assert field(r.text, "address") == "192.0.2.10" and field(r.text, "name") == shown
+    resubmit(signed_in, r.text)
+    assert tried(engine) == [(shown, "192.0.2.10")]
+
+
+def test_a_hostname_in_address_with_several_or_none(engine, signed_in, dns):
+    form_credential(signed_in, V2C)
+    r = post(signed_in, name="core1", address="two.example.net", snmp="switches")
+    assert 'name="pick"' in r.text and engine.seen == []
+    resubmit(signed_in, r.text, pick="192.0.2.30")
+    assert tried(engine) == [("core1", "192.0.2.30")]
+    r = post(signed_in, name="core2", address="none.example.net", snmp="switches")
+    assert field(r.text, "address") == "none.example.net" and "DNS has no address" in r.text
+
+
+# --- hints, ids, and addresses ----------------------------------------------------------------
+
+@pytest.mark.parametrize("a,b,same", [
+    (("sw3", "Gi1/0/1"), ("fdo2130a0bc", "GigabitEthernet1/0/1"), True),
+    (("sw3", "1/0/14"), ("4gx1234567", "0/14"), True),
+    (("sw3", "02:00:5e:99:00:07"), ("fdo2130a0bc", "0/14"), True),
+    (("sw3", ""), ("fdo2130a0bc", "0/14"), True),
+    (("sw3", "Gi1/0/1"), ("fdo2130a0bc", "Te1/0/1"), False),
+    (("sw3", "1/0/14"), ("fdo2130a0bc", "0/15"), False),
+    (("cam1", "eth0"), ("cam2", "eth0"), False),
+    (("cam1", ""), ("cam2", ""), False),
+    (("esx1", "vmnic0"), ("02:00:5e:99:00:02", "vmnic0"), True)])
+def test_one_device_under_two_names(conn, a, b, same):
+    device(conn, "core", "192.0.2.1")
+    heard(conn, "core", "Gi1", *a)
+    heard(conn, "core", "Gi1", *b)
+    for pa, pb in (("lldp", "cdp"), ("lldp", "lldp")):
+        conn.execute("DELETE FROM raw_payloads")
+        protocols(conn, {a[0]: pa, b[0]: pb})
+        got = {i["name"]: i["same"] for i in neighbors.suggestions(conn)["shown"]}
+        assert got == ({a[0]: [b[0]], b[0]: [a[0]]} if same and pa != pb else {a[0]: [], b[0]: []})
+
+
+def test_more_than_two_on_a_port_say_nothing(conn):
+    device(conn, "core", "192.0.2.1")
+    for n in ("sw3", "sw4", "sw5"):
+        heard(conn, "core", "Gi1", n, "1/0/14")
+    protocols(conn, {"sw3": "lldp", "sw4": "cdp", "sw5": "cdp"})
+    assert not any(i["same"] for i in neighbors.suggestions(conn)["shown"])
+
+
+def seeded_page(signed_in, *names):
+    from patchbay import db
+    from patchbay.config import load_settings
+    form_credential(signed_in, V2C)
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        device(c, "core", "192.0.2.1")
+        for i, n in enumerate(names):
+            heard(c, "core", f"Gi{i}", n)
+        c.commit()
+    return signed_in.get("/settings/devices").text
+
+
+def test_dismiss_hides_its_own_neighbor(engine, signed_in, dns):
+    names = ["sw 1", "sw-1", "sw(1", "\uc2a4\uc704", "\u30d7\u30ea"]
+    page = seeded_page(signed_in, *names)
+    ids = re.findall(r' id="([^"]+)"', page)
+    assert len(ids) == len(set(ids))
+    for n in names:
+        form = re.search(r'form="(dismiss-[^"]+)" aria-label="Dismiss ' + re.escape(n) + '"', page)[1]
+        key = page.split(f'id="{form}">')[1].split("</form>")[0]
+        assert f'name="key" value="{n}"' in key
+
+
+def test_a_row_is_one_line_and_offers_a_lookup_only_for_a_name(engine, signed_in, dns):
+    page = seeded_page(signed_in, "none.example.net", "sw 1", "02:00:5e:99:00:01", "monitor")
+    assert page.count('<details class="nb"><summary>') == 4
+    assert re.findall(r'aria-label="Look up ([^"]+)"', page) == ["none.example.net"]
+    assert "monitor" not in dns
+
+
+@pytest.mark.parametrize("address", ["2002:c000:204::1", "2001:0:c000:204::1", "64:ff9b::c000:204",
+                                     "64:ff9b:1::c000:204"])
+def test_an_address_that_hides_an_ipv4_one_takes_a_yes(engine, signed_in, monkeypatch, address):
+    monkeypatch.setattr(name_lookup, "_resolve", lambda n: [address])
+    form_credential(signed_in, V2C)
+    r = post(signed_in, host="tunnel.example.net", snmp="switches")
+    assert field(r.text, "address") == "" and "doesn&#39;t fill in" in r.text
+    r = post(signed_in, name="t1", address=address, snmp="switches")
+    assert r.status_code == 409 and engine.seen == [] and 'name="confirm_public"' in r.text
+    r = post(signed_in, name="t1", address=address, snmp="switches", confirm_public=address)
+    assert "Device added" in r.text
+
+
+def test_which_addresses_are_usable_and_public():
+    assert not name_lookup.usable("0.1.2.3") and not name_lookup.usable("0.0.0.0")
+    assert name_lookup.usable("100.64.0.1") and not name_lookup.public("100.64.0.1")
+    assert name_lookup.usable("fd00::1") and not name_lookup.public("fd00::1")
+
+
+@pytest.mark.parametrize("name,own", [
+    ("monitor", True), ("Monitor-DB.", True), ("patchbay", True), ("patchbay-monitor-1", True),
+    ("patchbay-config-backup", True), ("monitor.patchbay_engines", True),
+    ("host.docker.internal", True), ("monitor.example.net", False), ("monitor-1", False),
+    ("sw1", False), ("patchbay-sw1", False)])
+def test_the_stacks_own_names(name, own):
+    assert name_lookup.own_name(name) is own
+
+
+def test_a_container_name_fills_in_nothing(engine, signed_in, dns, monkeypatch):
+    form_credential(signed_in, V2C)
+    monkeypatch.setitem(DNS, "monitor", ["192.0.2.200"])
+    r = post(signed_in, host="monitor", snmp="switches")
+    assert field(r.text, "address") == "" and "own containers" in r.text and dns == []
+
+
+# --- a resolver that hangs, fails, or changes its mind ------------------------------------------
+
+def test_a_hung_resolver_leaves_look_up_a_slot_and_the_page_fast(engine, signed_in, monkeypatch):
+    release = threading.Event()
+    asked_for = []
+
+    def hang(name):
+        asked_for.append(name)
+        if name == "sw1.example.net":
+            return ["192.0.2.10"]
+        release.wait(20)
+        return []
+    monkeypatch.setattr(name_lookup, "_resolve", hang)
+    monkeypatch.setattr(name_lookup, "_slots", threading.BoundedSemaphore(name_lookup.SLOTS))
+    monkeypatch.setattr(name_lookup, "_list_slots",
+                        threading.BoundedSemaphore(name_lookup.LIST_SLOTS))
+    monkeypatch.setattr(name_lookup.many, "__defaults__", (0.2,))
+    try:
+        seeded_page(signed_in, *(f"nb{i}" for i in range(12)))
+        assert len(asked_for) == name_lookup.LIST_SLOTS
+        signed_in.get("/settings/devices")
+        assert len(asked_for) == name_lookup.LIST_SLOTS     # quiet: the list doesn't ask
+        r = post(signed_in, host="sw1.example.net", do="lookup")
+        assert field(r.text, "address") == "192.0.2.10"
+    finally:
+        release.set()
+
+
+def test_look_up_asks_again_whatever_the_cache_holds(engine, signed_in, monkeypatch):
+    form_credential(signed_in, V2C)
+    answers = {"new.example.net": []}
+    monkeypatch.setattr(name_lookup, "_resolve", lambda n: answers[n])
+    assert "DNS has no address" in post(signed_in, host="new.example.net", do="lookup").text
+    answers["new.example.net"] = ["192.0.2.5"]
+    r = post(signed_in, host="new.example.net", do="lookup")
+    assert field(r.text, "address") == "192.0.2.5"
+
+
+def test_no_answer_is_not_no_address(engine, signed_in, monkeypatch):
+    import socket
+
+    from patchbay import dns_fallback
+    monkeypatch.setattr(name_lookup, "_resolve", dns_fallback.resolve)
+    form_credential(signed_in, V2C)
+    code = [socket.EAI_AGAIN]
+
+    def fail(*a, **k):
+        raise socket.gaierror(code[0], "no")
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
+    monkeypatch.setattr(dns_fallback, "_original", None)
+    r = post(signed_in, host="sw1.example.net", do="lookup")
+    assert "DNS didn&#39;t answer" in r.text and "has no address" not in r.text
+    assert dns_fallback.lookup("sw1.example.net") == frozenset()    # as its other callers expect
+    code[0] = socket.EAI_NONAME
+    r = post(signed_in, host="sw1.example.net", do="lookup")
+    assert "DNS has no address for sw1.example.net" in r.text
+
+
+def test_a_thread_that_cant_start_gives_its_slot_back(monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(name_lookup, "_slots", slots)
+    start = threading.Thread.start
+
+    def fail(self):
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(threading.Thread, "start", fail)
+    with pytest.raises(name_lookup.Busy):
+        name_lookup.addresses("a.example.net")
+    assert not name_lookup._flying
+    monkeypatch.setattr(threading.Thread, "start", start)
+    assert name_lookup.addresses("a.example.net") == name_lookup.Answer(())
+
+
+# --- the page -----------------------------------------------------------------------------------
+
+def test_a_lookup_never_echoes_a_password_and_says_to_type_it_again(engine, signed_in, dns):
+    from patchbay import login_view
+    form_credential(signed_in, V2C)
+    data = {"host": "sw1.example.net", "snmp": "switches", "model": "ios",
+            "login": login_view.NEW, "login_name": "backup", "login_user": "ro"}
+    for secret in ("password", "enable"):
+        r = post(signed_in, **data, **{secret: "typedCANARY"})
+        assert "typedCANARY" not in r.text and "Enter the config backup password again" in r.text
+        assert field(r.text, "login_user") == "ro"
+    assert "password again" not in post(signed_in, **data).text
+
+
+def test_the_first_form_asks_for_one_thing_and_enter_adds(engine, signed_in, dns):
+    form_credential(signed_in, V2C)
+    form = signed_in.get("/settings/devices").text.split('id="add-device"')[1].split("</form>")[0]
+    assert 'name="host"' in form and 'name="name"' not in form and 'name="address"' not in form
+    assert "<button" in form and re.search(r"<button[^>]*>", form)[0].count("name=") == 0
+    r = post(signed_in, host="sw1.example.net", snmp="switches")
+    form = r.text.split('id="add-device"')[1].split("</form>")[0]
+    assert ("DNS gives 192.0.2.10 for sw1.example.net. Nothing is added yet. Check it, then select "
+            "<b>Add this device</b>.") in form
+    assert 'name="address"' in form and "<summary" not in r.text.split('id="add-device"')[0][-200:]
+    assert re.search(r"<button[^>]*>", form)[0].count("name=") == 0
+
+
+def test_a_hostname_in_other_letters_says_how(engine, signed_in, dns):
+    form_credential(signed_in, V2C)
+    for data in ({"host": "b\u00fccher.example"}, {"name": "b\u00fccher", "address": "192.0.2.5"}):
+        r = post(signed_in, snmp="switches", **data)
+        assert r.status_code == 400 and "xn--" in r.text and engine.seen == []
+
+
+@pytest.mark.parametrize("refuse", [False, True])
+def test_the_wizards_steps_stay_on_the_page(engine, signed_in, dns, refuse):
+    form_credential(signed_in, V2C)
+    back = {"next": "/setup/wizard/device", "snmp": "switches"}
+    if refuse:
+        engine.refuse = (400, "no")
+        r = post(signed_in, name="sw1", address="192.0.2.10", **back)
+    else:
+        r = post(signed_in, host="sw1.example.net", **back)
+    assert 'aria-label="Setup screens"' in r.text and 'aria-current="step"' in r.text
+    assert 'name="next" value="/setup/wizard/device"' in r.text
+    assert 'aria-label="Setup screens"' not in post(signed_in, host="sw2", snmp="switches").text
+
+
+def test_the_edit_form_asks_for_an_internet_address_only_until_a_password_goes_there(
+        engine, signed_in, dns, internet):
+    form_credential(signed_in, V2C)
+    post(signed_in, **OUTSIDE, confirm_public="203.0.113.7")
+
+    def boxes(path="/settings/devices"):
+        return signed_in.get(path).text.count('name="confirm_public"')
+    assert boxes() == 1 and boxes("/settings/logins") == 1
+    from patchbay import login_view
+    r = signed_in.post("/settings/devices/login", headers=SAME, data={
+        "device": OUTSIDE["name"], **LOGIN, "login": login_view.NEW, "confirm_public": "203.0.113.7"})
+    assert r.status_code == 303
+    assert boxes() == 0 and boxes("/settings/logins") == 0

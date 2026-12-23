@@ -478,7 +478,8 @@ install that you upgraded, moved, or restored has its devices already, and
 doesn't show the wizard.
 
 1. **Your first switch.** Add an SNMP credential (a v2c community, or a v3
-   user), then the switch, by name and address. patchbay asks the monitoring
+   user), then the switch, by hostname or IP address: patchbay looks the other
+   one up in DNS and shows you both before anything is added. patchbay asks the monitoring
    engine to add it, monitored by that address, and shows what the engine
    found: its name, operating system, and hardware. The engine checks the
    switch over SNMP first, which can take up to a minute. For config backup,
