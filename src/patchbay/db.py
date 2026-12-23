@@ -1877,7 +1877,7 @@ def writing_as(name: str, mask: Callable[[str], str] | None = None,
     plugin's own secrets, which `mask` takes out of a text. `present` names the
     sources that are configured now (_gone_sources)."""
     tokens = _WRITER.set(name), _MASK.set(mask), _PRESENT.set(frozenset(present))
-    unplaced = _UNPLACED.set(set())
+    unplaced = _UNPLACED.set({})
     try:
         yield
     finally:
@@ -2085,9 +2085,10 @@ def upsert_endpoint(conn: sqlite3.Connection, *, mac: str, source: str, **fields
     fields = {k: v for k, v in fields.items() if v is not None}
     seen = (source, _padded_mac(mac))
     if "device" in fields:
-        _unplaced().discard(seen)
+        _unplaced()[seen] = False
     else:
-        _unplaced().add(seen)
+        # a second write of a client, such as its lease, takes no place back
+        _unplaced().setdefault(seen, True)
     if "hostname" in fields:
         fields["hostname_lent"] = 0
     cols = ["mac", "source", "last_seen", *fields]
@@ -3012,16 +3013,16 @@ def _wifi_records(conn: sqlite3.Connection) -> dict[str, dict]:
     return out
 
 
-# the MACs that a source wrote with no device since its last retire_clients:
-# their rows keep a place that the source didn't give
-_UNPLACED: ContextVar[set[tuple[str, str]] | None] = ContextVar("patchbay_unplaced",
-                                                               default=None)
+# whether a source has written each MAC with no device since its last
+# retire_clients: such a row keeps a place that the source didn't give
+_UNPLACED: ContextVar[dict[tuple[str, str], bool] | None] = ContextVar(
+    "patchbay_unplaced", default=None)
 
 
-def _unplaced() -> set[tuple[str, str]]:
+def _unplaced() -> dict[tuple[str, str], bool]:
     found = _UNPLACED.get()
     if found is None:
-        found = set()
+        found = {}
         _UNPLACED.set(found)
     return found
 
@@ -3078,8 +3079,9 @@ def retire_clients(conn: sqlite3.Connection, *, source: str,
     elsewhere = {m for r in records.values() if 0 <= now() - r["at"] <= limit
                  for m, place in r["on"].items() if place}
     unplaced = _unplaced()
-    blank = {m for m in macs if (source, m) in unplaced}
-    unplaced -= {(source, m) for m in blank}
+    blank = {m for m in macs if unplaced.get((source, m))}
+    for seen in [s for s in unplaced if s[0] == source]:
+        del unplaced[seen]
     own = {r[0] for r in conn.execute(
         "SELECT name FROM devices WHERE source = ? AND role = 'ap'", (source,))}
     gone = {m for m, (device, _) in at.items()

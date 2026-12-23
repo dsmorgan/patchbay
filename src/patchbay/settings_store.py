@@ -1415,7 +1415,7 @@ def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str],
             one = len(kept) == 1
             why.append(f"patchbay runs the {'engine' if one else 'engines'} for "
                        f"{src.titles(kept)} and keeps polling {'it' if one else 'them'}. If you "
-                       "never polled one of your own, go on with the managed "
+                       "don't use one of your own, go on with the managed "
                        f"{'engine' if one else 'engines'}.")
         return Held(" ".join(why), without)
     try:
