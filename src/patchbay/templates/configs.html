@@ -15,11 +15,12 @@ your source, add it under <a href="{{ settings_url('sources') }}">Data sources</
 <h2>What changed</h2>
 {% if entries %}
 <div class="scroll"><table class="rows">
-  <thead><tr><th>when</th><th>device</th><th>message</th><th></th></tr></thead>
+  <thead><tr><th>when</th><th>device</th>{% if histories %}<th>source</th>{% endif %}<th>message</th><th></th></tr></thead>
   {% for e in entries %}
   <tr class="row">
     <td class="muted">{{ e.date or "" }}</td>
     <td><a href="{{ e.page }}">{{ e.label or e.node }}</a></td>
+    {% if histories %}<td class="muted">{{ e.history or "" }}</td>{% endif %}
     <td class="muted long">{{ e.message }}</td>
     <td><a href="{{ e.href }}">{{ "diff" if e.prev else "view" }}</a></td>
   </tr>

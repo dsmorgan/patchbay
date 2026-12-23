@@ -6,6 +6,7 @@ import ast
 import json
 import re
 import sqlite3
+import types
 from importlib import metadata
 from pathlib import Path
 
@@ -597,6 +598,41 @@ def test_a_plugin_that_raises_stops_nothing(install, clean_env, tmp_path, monkey
     seen = caplog.text + "".join(capsys.readouterr()) + "".join(r.text for r in texts)
     assert "hunter2" not in seen
     assert caplog.text.count(type(error).__name__ + "\n") == 1     # once, not per page
+
+
+@pytest.mark.parametrize("returning", [False, True])
+def test_a_source_is_there_during_its_own_first_poll(install, clean_env, conn, returning):
+    """The stored list is the last poll's, which doesn't have it yet (#643)."""
+    install()
+
+    def rows(self, settings, conn):
+        return str(pdb.save_gateways(conn, source=self.name, rows=[{"name": "WAN", "status": self.name}]))
+    cols = {n: plugin(name=n, collect=rows) for n in ("acme-a", "acme-b")}
+
+    def poll_all(*names):
+        poll.run_cycle(conn, load_settings(), {n: cols[n] for n in names}, poll.Report(),
+                       configured=list(names), full=True)
+        return [r[0] for r in conn.execute("SELECT source FROM gateways")]
+    if returning:
+        assert poll_all("acme-a") == ["acme-a"]
+        conn.execute("DELETE FROM gateways")
+    assert poll_all("acme-b") == ["acme-b"]
+    conn.execute("DELETE FROM gateways")
+    # b runs after a, and must not take over what a has just stored
+    assert [poll_all("acme-a", "acme-b") for _ in range(2)] == [["acme-a"]] * 2
+    assert poll_all("acme-b") == ["acme-a"]     # the last list still has it
+    assert poll_all("acme-b") == ["acme-b"]     # now it's gone
+
+
+@pytest.mark.parametrize("checks", [True, False])
+def test_a_check_that_no_longer_runs_isnt_broken(monkeypatch, checks):
+    """A plugin whose settings someone clears is turned off, not broken."""
+    monkeypatch.setattr(collectors, "_CHECK_LOGGED", {"acme"})
+    declared = types.SimpleNamespace(fields=("url",), checks=checks)
+    monkeypatch.setattr(collectors, "declaration", lambda c: declared)
+    settings = types.SimpleNamespace(plugins={} if checks else {"acme": {}})
+    assert collectors.check_configured("acme", object(), settings) == (not checks, None)
+    assert collectors.failed_checks() == frozenset()
 
 
 @pytest.mark.parametrize("loaded_before", [True, False])

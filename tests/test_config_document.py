@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 
 import pytest
 
@@ -61,6 +62,24 @@ SECRET = [
     {"name": "db", "sensitive": True, "value": S}, {"name": "db", "secret": True, "value": {"a": S}},
     # names that OPNsense's rules don't have
     {"snmp": {"communities": [S]}}, {"communities": {S: "ro"}}, {"bearer": S}, {"wep_key_1": S},
+    # a label that is one only with a text, or a list of them (_TEXT_LABELS)
+    {"tag": "password", "text": S}, {"tagName": "psk", "text": S}, {"tag": "psk", "children": [S]},
+    {"element": "psk", "body": S}, {"node": "password", "string": S}, {"node": ["wifi", 5, "psk"], "to": S},
+    {"op": "replace", "path": "/wifi/psk", "old": S, "new": S}, {"path": ["wifi", "psk"], "new": W},
+    {"xpath": "//wifi/psk", "to": S}, {"prompt": "Password:", "answer": S}, {"question": "psk?", "reply": S},
+    {"column": "password", "cell": S}, {"item": "password", "cell": S}, {"definition": "psk", "current": S},
+    {"columns": ["user", "password"], "rows": [["bob", S]]}, {"node_path": "a/psk", "to": {"b": [S]}},
+    # a label that holds the name one level down
+    {"attribute": {"password": "text"}, "current": S}, {"field": {"psk": {"min": 8}}, "current": S},
+    {"fields": {"password": True}, "current": S}, {"fields": {"psk": None}, "current": S},
+    {"fields": {"password": "text"}, "value": S}, {"fields": [{"name": "psk"}], "current": S}, {"fields": {"a": {"text": "psk"}}, "current": S},
+    # more names, and tokens that nothing names
+    {"cred": S}, {"wifiCreds": {"u": "bob", "v": S}}, {"phrase": S}, {"pmk": S}, {"wpa_pmk2": S},
+    {"sae": W}, {"wpa3SaeGroup": W}, {"session_id": S}, {"sessionId": S}, {"csrf": S}, {"XCsrfValue": S},
+    {"activation_code": S}, {"activationCode": S}, {"creds": W}, {"x": f"cred {W}"},
+    {"wpa": S}, {"wpa2_personal": S}, {"sid": W}, {"ticket": f"PVE:{S}"},
+    {"x": f"eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.{S}"}, {"x": f"ghp_{L}"}, {"x": f"a AKIA{'EXAMPLE9' * 2} {S}"},
+    {"x": f"Basic {L}"}, {"x": f"basic {L}=="}, {f"Basic {L}": 1},
     # a name in a list
     ["password", S], ["--password", S, "--user", "bob"], ["wpa2_psk", S],
     ["set", "password", "5", S], ["set", "password", {"to": {S: 1}}],
@@ -139,6 +158,15 @@ def test_one_secret_doesnt_hide_the_other_sections():
     ({"cmds": {f"enable password {S}": 1, "hostname r1": 1}}, ["hostname r1"]),
     ([["password", S], ["mtu", 1500]], ["password", "mtu", "1500"]),
     ({"url": f"https://bob:{S}@h.example.net/x"}, ["h.example.net/x"]),
+    # what an inventory adds to a device, and a tree of nodes, are no labels
+    ({"name": "sw1", "site": "hq", "custom_fields": {"psk": S, "owner": "bob"}}, ["sw1", "hq", "bob"]),
+    ({"nodes": {"pve1": {"vm": [{"psk": S}]}}, "storage": "local"}, ["pve1", "local"]),
+    ({"node": {"pve1": {"psk": S, "mtu": 1500}}, "storage": "local"}, ["pve1", "1500", "local"]),
+    ({"items": [{"psk": S, "mtu": 1500}], "count": 1}, ["1500", "count"]),
+    ({"tag": "psk", "text": S}, ["psk"]),
+    # words that only begin like a name, or hold one by chance
+    ({"psk": S, "ssid": "home", "session-idle-timeout": 1801, "credit": "x7", "x": "Basic configuration"},
+     ["home", "1801", "x7", "Basic configuration"]),
 ])
 def test_the_names_around_a_secret_stay_readable(document, readable):
     text = prepared(document)
@@ -146,9 +174,11 @@ def test_the_names_around_a_secret_stay_readable(document, readable):
 
 
 @pytest.mark.parametrize("document", [
-    {"note": S}, {"pin": S}, {"columns": ["user", "password"], "rows": [["bob", S]]},
+    {"note": S}, {"pin": S}, [["psk"], S], {"cmd": "set password", "arg": S},
+    {"command": "password", "args": [S]}, {"description": "the psk", "current": S}, {"fields": {"password": "text"}, "current": S},
+    {"custom_fields": {"psk": "x"}, "note": S}, {"nodes": {"a": {"psk": "x"}}, "note": S},
     [["user", "password"], ["bob", S]], [{"name": "password"}, {"value": S}],
-    [S, "password", "x"], {"prompt": "Password:", "answer": S},
+    [S, "password", "x"],
     {"proxy": f"bob:{S}@h.example.net"}, {"argv": ["mysql", "-p", S]},
 ])
 def test_what_nothing_names_stays_readable(document):
@@ -194,7 +224,7 @@ def test_every_listed_name_is_one():
 # every way that the rules know to say that something is a secret, with one in it
 NAMES = ["guest_psk", "wpaPassphrase", "x-api-key", "communities", "jwt", "PIN", "the pre-shared key"] + [
     f"my_{w}" for w in (*redact.SECRET_TAG_WORDS, *redact.SECRET_TAG_NAMES)]
-LABELS = [*config_document._LABELS, "n", "k", "optionName", "field_id", "purpose", "path"]
+LABELS = [*config_document._LABELS, *config_document._TEXT_LABELS, "n", "k", "optionName", "field_id", "purpose", "path"]
 VALUES = [*config_document._VALUES.split("|"), "v", "$", "_", "#text", "currentValue", "values"]
 MARKERS = ["is_secret", "isSecret", "secret", "sensitive", "is-sensitive", "encrypted", "password_set"]
 SHAPES = [lambda s: s, lambda s: [s], lambda s: {"a": s}, lambda s: {s: 1}, lambda s: [[s], {"q": 1}],
@@ -202,6 +232,10 @@ SHAPES = [lambda s: s, lambda s: [s], lambda s: {"a": s}, lambda s: {s: 1}, lamb
           lambda s: json.dumps({"a": [s]})]
 SAID = [lambda n: n, lambda n: ["wifi", n], lambda n: {"en": n}, lambda n: [{"what": n}],
         lambda n: {"a": [{"b": [n]}]}, lambda n: {n: 1}, lambda n: f"the {n} here"]
+
+
+# a label decides alone, whatever the key beside it is called
+BESIDE = ["current", "text", "answer", "rows", "old"]
 
 
 def generated():
@@ -225,6 +259,16 @@ def generated():
                     if label != value:
                         secret = "".join(rnd.choices("gjqxz", k=12))
                         yield {label: said(rnd.choice(NAMES)), value: shape(secret), "note": secret, "mtu": 1}, secret
+    for beside in BESIDE:
+        for shape in SHAPES:
+            for label in (*LABELS, *(f"{label}s" for label in config_document._LABELS)):
+                texts = label in ("purpose", *config_document._TEXT_LABELS)
+                for said in (*SAID[:2], SAID[6]) if texts else SAID:
+                    if label != "purpose":
+                        secret = "".join(rnd.choices("gjqxz", k=12))
+                        yield {label: said(rnd.choice(NAMES)), beside: shape(secret), "mtu": 1}, secret
+    for value in VALUES:
+        for shape in SHAPES:
             for marker in MARKERS:
                 for on in (True, 1, "yes", {"by": "x"}):
                     secret = "".join(rnd.choices("gjqxz", k=12))
@@ -486,6 +530,19 @@ def test_configs_names_a_plugins_history(conn, clean_env, tmp_path):
     client = TestClient(web.app)
     page = client.get("/configs").text
     assert "acme-plc" in page and "JSON" in page
+    changed = page.split("What changed")[1].split("Devices and their last")[0]
+    rows = [re.sub(r"\s+", " ", re.sub("<[^>]+>", " ", r)) for r in changed.split("<tr")[1:]]
+    assert "source" in rows[0] and len(rows) == 4
+    # only fw1 has two histories to tell apart
+    assert [("acme-fw" in r, "OPNsense" in r) for r in rows if "fw1" in r] == [(True, False), (False, True)]
+    assert "acme-plc" not in next(r for r in rows if "plc-a" in r)
+    with db.connect(str(tmp_path / "t.db")) as c:
+        c.execute("DELETE FROM config_revisions WHERE source = 'opnsense'")
+        c.commit()
+    assert "<th>source</th>" not in client.get("/configs").text
+    with db.connect(str(tmp_path / "t.db")) as c:
+        opnsense.save_config_revision(c, "fw1", "<a>1</a>")
+        c.commit()
     one = client.get("/configs/plc-a?v=current").text
     assert "1500" in one and S not in one and "<th>source</th>" not in one
     assert "<th>source</th>" in client.get("/configs/fw1").text
