@@ -998,7 +998,22 @@ then outlives the engine: a new host gets its devices back from a backup.
   address, and an SNMP credential. When you add one, patchbay adds it to the engine
   with the address as its IP override, so the engine monitors it by address even
   when DNS is down. The page shows what the engine found, or its error, and saves
-  nothing unless the engine took the device.
+  nothing unless the engine took the device. With several credentials, none is
+  preselected.
+- **Hostname or IP address** (#673) is the field that **Add a device** starts
+  with. Select **Look up**, and patchbay asks DNS: for a hostname, it fills in
+  the name and the address; for an IP address, the name from reverse DNS, only if
+  that name resolves back to the address. Otherwise, you type the name. With
+  several addresses, you pick one. With none, you type it. Both fields stay
+  editable. A lookup adds and saves nothing, and sends nothing to the device: if
+  you select **Add this device** before the form has a name and an address,
+  patchbay looks them up and shows the form again. A lookup takes a signed-in
+  session, waits at most 3 seconds, and runs at most four at a time. It asks the
+  resolver of the patchbay container, so a short name such as `sw2` resolves only
+  with a search domain there. patchbay never fills in a loopback, link-local,
+  multicast, or reserved address, offers at most eight, and warns you about an
+  address on the internet, because the SNMP credential goes to the address you
+  add.
 - **Deleting** a device asks first, because the engine deletes its graphs, ports,
   event log, and alert history with it. patchbay then deletes it from the engine and
   from its list, with its config backup login, if it has one.
@@ -1046,6 +1061,14 @@ then outlives the engine: a new host gets its devices back from a backup.
   credential that no device uses saves the new secret at once. The history records
   that a change was asked for and how it ended, never a value.
 
+When the engine can't reach a device that you add, the page names the address and
+the SNMP credential that were tried, and says which check failed. **Didn't answer
+a ping**: check the address, that the device is on, and that nothing drops ping
+from the patchbay host; the engine didn't try SNMP. **Answered a ping, but not
+SNMP**: check that SNMP is on, that the community, or the user, level, and
+passwords, match, and that the device's SNMP access list allows the patchbay
+host. For any other refusal, the page shows the engine's own words.
+
 The scope is add, delete, pause, and credentials. Everything else about a device
 stays in the engine. A device is never edited: to change its address or its credential,
 delete it and add it again. A credential's version, user, level, and protocols
@@ -1060,7 +1083,8 @@ nothing to it. patchbay itself never connects to a device: the engine does.
 
 **Discovered neighbors** (the first part of the Devices section) lists devices that
 your switches hear over LLDP or CDP (or that UniFi reports) and that match no device patchbay knows. It reads only what
-earlier polls stored; patchbay scans nothing and sends nothing to a neighbor. A
+earlier polls stored; patchbay scans nothing and sends nothing to a neighbor (for an
+address, it may ask DNS, as below). A
 neighbor is known when it matches a device by name (case ignored, with or without its
 domain), by any address patchbay holds for the device (ports, the engine's list, the
 Settings list, and what ARP, DHCP, and IPAM tie to its name or MACs), or by a MAC of
@@ -1069,6 +1093,17 @@ adds the neighbor through the same add route as **Add a device**, or dismisses i
 dismissal lives in the database (the `neighbor_dismissals` table), so a restart and a
 backup keep it, and **Show again** undoes it. With a LibreNMS that you run yourself,
 the list is read-only.
+
+A row's address comes from what patchbay already stored: the neighbor's own
+address, or the one that IPAM, ARP, or DHCP ties to its name or MAC. Where there
+is none, **Settings** and the setup wizard ask DNS for the name, for at most two
+seconds for the whole list, and keep each answer for five minutes. An address
+that DNS gave is marked **from DNS**. patchbay fills it in only when DNS gives one
+address that isn't on the internet, because a device can give itself any name.
+Otherwise, select **Look up** on the row to see what DNS answers. A row that says
+it **may be the same device** as another was heard on the same port: check which
+it is, and add only one. patchbay merges nothing on that guess. For a VMware ESXi
+host, the row also suggests the [vSphere data source](#data-sources).
 
 The Topology map draws each neighbor in the list as a dotted "not monitored" node,
 with the cable that the switch reports. Its status is `unmonitored`, never up or down,

@@ -211,3 +211,13 @@ def _end_raw_servers():
     yield
     while RAW_STOPS:
         RAW_STOPS.pop()()
+
+
+@pytest.fixture(autouse=True)
+def _no_dns_lookups(monkeypatch):
+    """A page that looks a name up (#673) gets no answer: no test asks a real
+    resolver. A test that needs one patches these again."""
+    from patchbay import name_lookup
+    monkeypatch.setattr(name_lookup, "_resolve", lambda name: [])
+    monkeypatch.setattr(name_lookup, "_reverse", lambda ip: "")
+    name_lookup.clear()

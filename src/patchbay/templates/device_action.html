@@ -42,7 +42,7 @@ even if you add the device again.</p>
 </section>
 {% elif typed %}
 <section class="set">
-  <p class="help">What you typed is still here, except passwords.</p>
+  {% if lookup is not defined or typed.login %}<p class="help">What you typed is still here, except passwords.</p>{% endif %}
   {% set adder_open = true %}
   {% include "_device_add_form.html" %}
 </section>
