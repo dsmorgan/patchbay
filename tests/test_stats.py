@@ -86,12 +86,12 @@ def test_grafana_panels_and_units_follow_graph_type(clean_env):
                           ("port_errors", "2"), ("device_processor", "3"),
                           ("device_temperature", "4")):
         grafana._render(s, "up", 24, 620, 20, panel_id=grafana.PANEL_IDS[gtype],
-                        title="AP Office eth0.1", client=client)
+                        title="AP Kueche eth0.1", client=client)
         params = parse_qs(seen[-1].url.query.decode())
         assert params["panelId"] == [panel]
-        assert params["var-title"] == ["AP Office eth0.1"]
+        assert params["var-title"] == ["AP Kueche eth0.1"]
 
-    upkts = grafana._port_upkts("ap-office", "eth0.1", 24)
+    upkts = grafana._port_upkts("ap-kueche", "eth0.1", 24)
     assert '-1 *' in upkts and 'series", "Out"' in upkts
 
 
@@ -100,7 +100,7 @@ def test_grafana_titles_describe_health_graphs():
     assert grafana._title("opnsense", None, "device_mempool") == "opnsense memory utilization"
     assert grafana._title("opnsense", None, "device_storage") == "opnsense storage utilization"
     assert grafana._title("opnsense", None, "device_temperature") == "opnsense temperature"
-    assert grafana._title("AP Office", "eth0.1", "port_bits") == "AP Office eth0.1"
+    assert grafana._title("AP Kueche", "eth0.1", "port_bits") == "AP Kueche eth0.1"
 
 
 def test_grafana_without_data_returns_none_without_rendering(clean_env):

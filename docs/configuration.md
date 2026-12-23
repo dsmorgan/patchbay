@@ -2031,10 +2031,8 @@ datasource (for example VictoriaMetrics) through Grafana.
   (`{{series}}` as the legend): `panelId=1` for bits/s (`Bps`, port traffic),
   `panelId=2` for packets/s (`pps`, unicast packets, errors, and discards),
   `panelId=3` for percent (CPU, memory, storage), and `panelId=4` for Celsius
-  (temperature). The dashboard is provided as a reference template in
-  [grafana-dashboard.json](grafana-dashboard.json) (Grafana's v2 dashboard
-  schema, UID `patchbay`); it is meant to be provisioned or recreated in
-  Grafana, not imported as a classic dashboard yet. Patchbay passes the full PromQL in `var-expr` and the
+  (temperature). Import [grafana-dashboard.json](grafana-dashboard.json) for
+  this dashboard; its UID is `patchbay`. Patchbay passes the full PromQL in `var-expr` and the
   device/interface name in `var-title`; TX/Out traffic is negated in the query
   so it draws below the axis. If the backend is unreachable or has no data for
   a device/interface, the graph or section is omitted; snapshots embed rendered
