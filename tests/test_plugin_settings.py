@@ -780,6 +780,28 @@ def test_a_server_that_echoes_the_secret_leaves_it_nowhere(opened, client, use, 
         assert "FAKE-ec" not in text, where
 
 
+@pytest.mark.parametrize("secret", ['FAKE-ec"ho\\ canary', "471100815", "gjqxz"])
+def test_a_config_never_holds_the_secret(opened, client, use, secret, tmp_path, capsys):
+    """Nothing names it here: only the declaration says that it's one (#643)."""
+    def collect(self, settings, conn):
+        t = settings.values_for(NAME)["token"]
+        for n in range(2):
+            pdb.save_config(conn, source=NAME, device="fw1", keep=0, message=f"by {t}", author=t, document={
+                "n": n, "note": t, "x": [f"got {t} back", {"y": quote(t, safe="")}], t: 1, "mtu": 1500,
+                "blob": json.dumps({"z": [t]}), "seen": int(t) if t.isdigit() else 0, "host": "r1",
+                "basic": base64.b64encode(f"bob:{t}".encode()).decode()})
+        return "saved"
+    use(version(*F.values(), collect=collect))
+    saved(client, token=secret)
+    assert "saved" in poll(opened)
+    with sqlite3.connect(opened) as c:
+        rows = c.execute("SELECT text, message, author FROM config_revisions").fetchall()
+    assert len(rows) == 2 and '"mtu": 1500' in rows[0][0] and '"host": "r1"' in rows[0][0]
+    basic = base64.b64encode(f"bob:{secret}".encode()).decode()
+    for form in (secret, quote(secret, safe=""), json.dumps(secret)[1:-1], basic):
+        assert form not in repr(rows) and form not in "".join(sum(rows, ()))
+
+
 def test_a_failed_poll_doesnt_quote_the_secret(opened, client, use, caplog):
     def collect(self, settings, conn):
         raise RuntimeError(f"bad header {settings.values_for(NAME)['token']!r}")

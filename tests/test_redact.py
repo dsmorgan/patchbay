@@ -94,7 +94,7 @@ def test_strip_stamps():
 # fingerprint must bump REDACTION_VERSION (so db.init re-redacts stored history)
 # and add the new pair here. 3 also covers a plugin's documents (#643), which no
 # release stored before it had their rules.
-RULE_FINGERPRINTS = {2: "b05e56ab5e2a5d35", 3: "996a9949e99ad23a"}
+RULE_FINGERPRINTS = {2: "b05e56ab5e2a5d35", 3: "24c9ed548db2c44f"}
 
 
 def _code(node) -> str:

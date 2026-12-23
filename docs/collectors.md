@@ -744,7 +744,8 @@ plain text. patchbay doesn't load a plugin with a declaration that it can't use,
   and in the lines that a poll prints: as it is, as a URL, Python, and JSON spell it, and in
   a Basic header's base64. A secret of fewer than 3 characters isn't, because that would
   remove ordinary text. The limit is 4 characters in the support bundle, and 5 bytes in
-  base64. patchbay doesn't recognize a hash of a secret, or another encoding. Don't write a
+  base64. patchbay doesn't recognize a hash of a secret, or another encoding. In
+  `db.save_config`, the whole text that holds the secret becomes a stamp. Don't write a
   secret to any other table, or in your summary.
 - **patchbay reads your attributes once**, when it loads the plugin: the name, kind, title,
   and fields. A later change to one does nothing.
@@ -802,8 +803,10 @@ counts as a failed poll of your source, like any other exception. For an error
 while your plugin loads, one in `configured()`, and a `sys.exit()`, the log and
 the page name the exception's class and never its message, which can hold a
 credential. **The message of an exception that `collect()` raises does show**, in
-the log and on **Ops**. Keep credentials out of it: an HTTP library's own message
-can have the whole URL, with a token in its query.
+the log and on **Ops**. patchbay masks the secrets that you declare in
+`settings_fields` and logins in URLs there, and nothing else. Keep any other
+credential out of it: an HTTP library's own message can have the whole URL, with a
+token in its query.
 
 patchbay also doesn't load a plugin that has no `collect` method, or no `configured`
 and no declared settings, takes a [name it can't

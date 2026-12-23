@@ -40,12 +40,13 @@ import json
 import math
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from .redact import _ALREADY, _SECRET_NAME_RE, _is_secret, stamp
 
 MAX_DEPTH = 100
+Mask = Callable[[str], str] | None
 _WANTED = ("a config document must be a dict or a list, or text that holds a JSON object or "
            "array. Parse any other text first, and leave out what you can't. Pass None when "
            "the source couldn't read the config")
@@ -176,15 +177,16 @@ def _plain(value: Any, room: int = MAX_DEPTH) -> Any:
 
 # --- redacting ----------------------------------------------------------------
 
-def prepare(document: Any, key: bytes, secrets: Iterable[str] = ()) -> str:
+def prepare(document: Any, key: bytes, secrets: Iterable[str] = (), mask: Mask = None) -> str:
     """The text to store for a document: sorted JSON, so that another order of
-    an object's keys is no change. `secrets` are more names of secrets."""
-    return _dump(_Rules(key, secrets).value(read(document)), indent=2)
+    an object's keys is no change. `secrets` are more names of secrets. `mask`
+    takes known secrets out of a text: what it changes is stamped whole."""
+    return _dump(_Rules(key, secrets, mask).value(read(document)), indent=2)
 
 
-def prepare_text(text: str, key: bytes, secrets: Iterable[str] = ()) -> str:
+def prepare_text(text: str, key: bytes, secrets: Iterable[str] = (), mask: Mask = None) -> str:
     """A string beside the document, such as a commit's message."""
-    return _Rules(key, secrets).string(_text(text))
+    return _Rules(key, secrets, mask).string(_text(text))
 
 
 def prepare_again(text: str, key: bytes) -> str:
@@ -220,8 +222,8 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 class _Rules:
-    def __init__(self, key: bytes, secrets: Iterable[str] = ()) -> None:
-        self.key, secrets = key, list(secrets)
+    def __init__(self, key: bytes, secrets: Iterable[str] = (), mask: Mask = None) -> None:
+        self.key, self.mask, secrets = key, mask, list(secrets)
         self.room = 80      # for documents in strings: half for the first, and so on
         more = [w for s in secrets for w in (
             rf"(?<![^\W_]){re.escape(s)}s?(?![^\W_])",
@@ -264,7 +266,10 @@ class _Rules:
             return self.array(value, hide)
         if isinstance(value, str):
             return self.string(value, hide)
-        return stamp(str(value), self.key) if hide else value
+        return stamp(str(value), self.key) if hide or self.masked(str(value)) else value
+
+    def masked(self, text: str) -> bool:
+        return self.mask is not None and self.mask(text) != text
 
     def object(self, value: dict, hide: bool) -> dict:
         beside, shown = (True, None) if hide else self.beside(value)
@@ -307,7 +312,7 @@ class _Rules:
 
         if not text or _ALREADY.fullmatch(text):
             return text
-        if hide or _is_secret("", text):
+        if hide or _is_secret("", text) or self.masked(text):
             return stamp(text, self.key)
         if (inner := self.inner(text)) is not None:
             return inner
