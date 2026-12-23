@@ -414,13 +414,15 @@ class UnifiCollector:
                 "INSERT OR IGNORE INTO fdb (device, interface, mac, source) VALUES (?, ?, ?, 'unifi')",
                 fdb_rows,
             )
-            # a client absent from the controller's current station list
+            # a client absent from the controller's current wireless stations
             # is no longer on any of these APs: clear the stale AP
             # attribution but keep the endpoint — its identity (and any
             # ARP-refreshed liveness) is still real. Without this, a
             # laptop that went wired kept counting as a wireless client
             # until the endpoint TTL fired.
-            seen_macs = {(c.get("mac") or "").lower() for c in clients}
+            # one listed as wired is on none of them either
+            seen_macs = {(c.get("mac") or "").lower() for c in clients
+                         if not c.get("is_wired")}
             ap_names = [d["name"] for d in conn.execute(
                 "SELECT name FROM devices WHERE source = ? AND role = 'ap'",
                 (NAME,))]
