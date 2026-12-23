@@ -10,6 +10,7 @@ put.
 
 ### Added
 - The OPNsense poll reads leases from every enabled lease backend (ISC DHCPv4 and Dnsmasq) and combines the answers, so ISC static mappings no longer hide Dnsmasq leases. Expired Dnsmasq leases are skipped, IPv6 leases are kept in the address lists without overwriting an endpoint's IPv4 address, and its `*` placeholder hostname is treated as no name. Two new settings under **Settings > Data sources**, **Query ISC DHCPv4 leases** and **Query Dnsmasq leases**, choose which backends patchbay asks. Both are on by default, so both lease endpoints are called until you turn one off. For Dnsmasq leases, grant **Services: Dnsmasq DNS/DHCP: Settings**. A firewall with no active ISC leases can get a 403 note on each poll until you grant it or turn **Query Dnsmasq leases** off. A 403 from another lease backend stays out of the poll summary when one supplied active leases, but stays when it supplied only static mappings. (#609)
+- A plugin can be installed without building a container image: put its requirements in `plugins.requirements` beside the database (`/data/plugins.requirements` in the container), and patchbay installs them at startup. A requirement can name a package version, a `git+https` commit, a wheel or source address, or a mounted folder. The image's own packages are pinned as constraints, a failed install keeps the previous plugins and logs the error, and an empty file removes them. The Docker and Podman install guides use this path, with a derived image kept as an alternative. (#660)
 
 ## [0.52.0] — 2026-12-25
 
