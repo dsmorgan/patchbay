@@ -74,7 +74,7 @@ same object:
 |---|---|---|
 | `devices` | name, role, vendor/model/OS, mgmt IP, status, `parent` (VM→host) | all |
 | `interfaces` | per-port oper/admin status, speed, MAC, description, IP | NMS, firewall, hypervisor |
-| `links` | A-side ↔ B-side port pairs, each with an evidence `source`: `lldp`, `unifi`, `vsphere-hint`, `fdb-uplink`, `fdb-inference`, or `declared` | NMS, wireless controller, normalizer, operator |
+| `links` | A-side ↔ B-side port pairs, each with an evidence `source`: `lldp`, `unifi`, `vsphere-hint`, a plugin's name, `fdb-uplink`, `fdb-inference`, or `declared` | NMS, wireless controller, normalizer, operator |
 | `endpoints` | MAC-keyed things *on* the network: IP, hostname, port or SSID, VLAN | wireless, IPAM, firewall |
 | `address_sightings` | every address a source saw each MAC at, and how: `lease`, `static`, `arp`, or `client`, with the device's DHCP hostname; drift picks each address's holder, and the hostname it compares with IPAM's, from these | firewall, wireless |
 | `fdb` | raw MAC→port learning table, keyed with the VLAN each MAC was learned in (0 when the platform doesn't say) | NMS |
@@ -86,6 +86,7 @@ same object:
 | `gateways` | WAN/gateway state | firewall |
 | `rate_history` | per-port in/out samples (feeds the 24 h-peak load view), plus error rates for the port canaries and discard rates, which are collected but not judged | NMS (error and discard rates), wireless controller (switch ports and AP uplinks; error and discard rates for switch ports only, by delta of `rx_errors`/`tx_errors` and `rx_dropped`/`tx_dropped`) |
 | `config_revisions` | firewall `config.xml` revisions, with secret-bearing elements replaced by keyed stamps | firewall (OPNsense) |
+| `source_kinds` | what each polled source says about itself: its kind and title, so that a copy of the database reads the same without the plugin | the poll |
 | `raw_payloads` | cached raw API responses, for debugging collectors | all |
 
 Rows carry their **evidence source**, and the normalizer resolves conflicts by
@@ -93,16 +94,24 @@ precedence — see below.
 
 ## The collector contract
 
-A collector is one Python module implementing a three-member protocol and registering
+A collector is one Python module implementing a small protocol and registering
 itself ([collectors/\_\_init\_\_.py](../src/patchbay/collectors/__init__.py)):
 
 ```python
 class Collector(Protocol):
     name: str
+    # optional: kind, title, contract_version
     def configured(self, settings: Settings) -> bool: ...
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
         """Run one poll cycle; returns a short human-readable summary."""
 ```
+
+`kind` says which of the categories below the source belongs to: `monitoring`,
+`controller`, `firewall`, `hypervisor`, `ipam`, `dhcp-dns`, `cable`, or `other`.
+Core goes by the kind, never by a source's name, so a plugin ranks in a merge, wins or
+yields a port, and looks on the maps as a built-in source of its kind does
+([ADR-0008](adr/0008-plugin-contract.md)). `contract_version` keeps a plugin that needs a
+newer patchbay from loading.
 
 `available()` returns only collectors whose source is set up, on the Settings page or in
 the env file —
@@ -116,8 +125,10 @@ authoring guide):
 - **Out-of-tree** (no core changes): ship your own package exposing the
   collector through the `patchbay.collectors` entry-point group; it is
   discovered at startup, and listed, with any load error, on Settings > Sources.
+  To add one to the container, see [Install a plugin](deployment.md#install-a-plugin). It is
+  trusted code: it can read everything that patchbay can.
   Your env vars are your own, read via `os.environ`.
-- **In-tree**: new module in `src/patchbay/collectors/` with `name`,
+- **In-tree**: new module in `src/patchbay/collectors/` with `name`, `kind`, `title`,
   `configured()`, `collect()`; add its address,
   credential, and env vars to `SOURCES` in `sources.py`, its inputs to `source_view.py`,
   its read to `source_check.py`, and its env vars to `.env.example`; add the module to the lazy-import list in
@@ -139,6 +150,7 @@ kind of evidence; the reference implementation is the one this site runs.
 | **IPAM** | phpIPAM | `subnets`, `ipam_addresses` (the "documented" side of drift); optional UI object ids for deep links from drift findings | **NetBox**, Nautobot, a CSV even | New collector; the UI already says "IPAM", not "phpIPAM"; a collector that stores no object ids gets no deep links |
 | **Firewall / router** | OPNsense | interface IPs (routed-VLAN evidence), gateways/WAN, DHCP leases, ARP/ND | pfSense (same API family), VyOS, RouterOS | New collector |
 | **Hypervisor** | vSphere (pyVmomi) | hosts, VMs as `devices` with `parent`, guest IPs, vNIC→physical-NIC hints | **XCP-ng/XenServer (XAPI)**, Proxmox VE (REST), libvirt | New collector |
+| **Cables** | none | cables that neither LLDP nor a MAC table shows, such as a powerline pair | a plugin of kind `cable` | New collector |
 | **Wireless controller** | UniFi | APs and UniFi switches with uplinks and port rates, wireless clients as `endpoints` with SSID + VLAN | Omada, Ruckus Unleashed, standalone-AP SNMP | New collector |
 
 ### What about the switches themselves?
@@ -228,9 +240,10 @@ sharpens it rather than being required.
 **XCP-ng instead of vSphere.** Write `collectors/xcpng.py` against XAPI (or the `xo-cli`
 / Xen Orchestra REST API): pools → hosts as `devices` (role `hypervisor`), VMs as
 `devices` with `parent=<host>`, guest-tools IPs → `mgmt_ip`, PIFs → `interfaces` (their
-MACs let LLDP/FDB tie host NICs to switch ports). Register it, add `XCPNG_URL/USER/PASS`
-to config. The topology, VM containment, and VLAN propagation views work unchanged
-because they only read `devices.parent` and `interfaces`.
+MACs let LLDP/FDB tie host NICs to switch ports), and each virtual adapter's VLAN →
+`vnic_vlans`. Set `kind = "hypervisor"`. Ship it as a plugin, or register it and add
+`XCPNG_URL/USER/PASS` to config. The topology, VM containment, and VLAN propagation views work unchanged
+because they read `devices.parent`, `interfaces`, and the source's kind.
 
 **NetBox instead of phpIPAM.** Write `collectors/netbox.py`: `/api/ipam/prefixes/` →
 `subnets` (with VLAN bindings), `/api/ipam/ip-addresses/` → `ipam_addresses` (map

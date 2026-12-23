@@ -79,7 +79,7 @@
     <tbody>
     {% for p in sources.plugins %}
     <tr class="row" id="plugin-{{ p.name }}">
-      <td data-l="Plugin">{{ p.name }}</td>
+      <td data-l="Plugin">{{ p.title or p.name }}</td>
       <td class="wrap" data-l="Entry point"><span class="mono">{{ p.target }}</span></td>
       <td class="wrap" data-l="State">{% if p.failed_check %}{{ chipped(p.error) }}
         {%- elif p.error %}{{ chipped("not loaded: " ~ p.error) }}

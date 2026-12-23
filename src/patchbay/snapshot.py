@@ -23,7 +23,7 @@ from pathlib import Path
 
 import httpx
 
-from . import addresses, db, device_view, spare_ports
+from . import addresses, db, device_view, link_sources, spare_ports
 from . import routed
 from .attention import DEVICE_STALE_S
 from .config import Settings
@@ -352,6 +352,7 @@ def generate(settings: Settings) -> str:
         # treat-as-sensitive one — nothing in it is real
         is_demo = db.get_state(conn, "demo_seed") == "1"
         graph = web.build_topology_graph(conn, settings)
+        reporters = link_sources.read(conn)
         graph_json, peak_ready = web.topology_json(graph), graph["peak_ready"]
         # the routed view rides along (#50): same builder and template as
         # /routed, the way the map reuses the topology's
@@ -370,6 +371,7 @@ def generate(settings: Settings) -> str:
             # ports always, other logical ones only while up
             if port_kind(r["name"]) in ("physical", "kernel") or r["oper_status"] == "up":
                 ports_by_dev.setdefault(r["dev"], []).append(dict(r))
+        map_vars = reporters.for_map(conn)
         links = [dict(r) for r in conn.execute(
             "SELECT * FROM links ORDER BY a_device, a_interface")]
         # the 802.1Q column and its backup time, from the device page's own
@@ -501,7 +503,8 @@ def generate(settings: Settings) -> str:
         endpoints=endpoints, gateways=gateways, configs=configs,
         configs_error=configs_error,
         n_ipam=n_ipam, is_demo=is_demo, font_url=font_url, totals=totals,
-        tunnel_labels=web.TUNNEL_TYPE_LABEL, now=db.now())
+        tunnel_labels=web.TUNNEL_TYPE_LABEL, now=db.now(),
+        link_label=reporters.label, source_titles=reporters.kinds.titles, **map_vars)
 
 
 class DeliveryError(Exception):

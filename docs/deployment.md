@@ -323,6 +323,78 @@ services:
     mem_limit: 512m
 ```
 
+### Install a plugin
+
+A plugin adds a data source that patchbay doesn't have
+([Writing a collector](collectors.md)). It's a Python package, and the image has
+no way to add one while it runs, so you build a small image on top of
+patchbay's.
+
+> **A plugin is trusted code.** It runs inside patchbay and can read
+> everything that patchbay can: the database, the key file, and the address and
+> credential of every source. Install only a plugin whose author you trust,
+> and pin its version.
+
+1. Beside `compose.yaml`, create `plugins/Dockerfile`. Replace the package and
+   version in the last `RUN` line with your plugin's:
+
+   ```dockerfile
+   ARG PATCHBAY_VERSION=latest
+   FROM ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION}
+   USER root
+   # keep every library that patchbay uses at the version it was tested with
+   RUN uv pip freeze --python /app/.venv/bin/python | grep -v '^patchbay' > /tmp/pins.txt
+   RUN uv pip install --python /app/.venv/bin/python --no-cache --constraints /tmp/pins.txt \
+       patchbay-example==1.2.3
+   USER 10001:10001
+   ```
+
+   For a plugin that isn't on PyPI, copy its folder in (`COPY my-plugin
+   /tmp/my-plugin`) and install `/tmp/my-plugin`.
+
+1. Add this to `compose.override.yaml`. Both services need the plugin: the
+   poller runs it, and the web service lists it and runs the **Poll** button.
+
+   ```yaml
+   x-plugins: &plugins
+     image: patchbay-plugins:${PATCHBAY_VERSION:-latest}
+     pull_policy: never
+     build:
+       context: plugins
+       args:
+         PATCHBAY_VERSION: ${PATCHBAY_VERSION:-latest}
+
+   services:
+     patchbay: *plugins
+     poller: *plugins
+   ```
+
+   Keep `pull_policy: never`. Without it, `docker compose pull` looks for an
+   image of that name on Docker Hub, where anyone could publish one.
+
+1. Put the plugin's own variables, which its README lists, in
+   [`data/.env`](#patchbays-env-file-dataenv).
+
+1. Build the image and start it:
+
+   ```sh
+   docker compose build --pull && docker compose up -d
+   ```
+
+1. Open **Settings > Sources**. The plugin's row says **loaded and polled**, or
+   why it didn't load.
+
+At every upgrade, build the image again. `docker compose pull` updates only the
+other images, and patchbay stays on the old release until you build:
+
+```sh
+docker compose pull && docker compose build --pull && docker compose up -d
+```
+
+To remove the plugin, delete those lines from `compose.override.yaml` and run
+`docker compose up -d`. What it reported ages out, as with any source that you
+remove.
+
 ### Refresh the stack file
 
 The file carries a stack revision, which changes only when its layout
@@ -1603,6 +1675,9 @@ Do the same for a backup larger than 4 GiB.
    ```sh
    docker compose pull && docker compose up -d
    ```
+
+   If you added a [plugin](#install-a-plugin), build your image too, between
+   the two commands: `docker compose build --pull`.
 
    If you pin the image tags, set `PATCHBAY_VERSION` and `PATCHBAY_ENGINES`
    in the `.env` beside `compose.yaml` to the new version first; without

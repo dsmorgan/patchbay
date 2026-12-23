@@ -12,6 +12,10 @@ the collector instance (or a zero-arg factory) through the
     [project.entry-points."patchbay.collectors"]
     proxmox = "patchbay_proxmox:collector"
 
+A collector says what kind of source it is (`kind`), what to call it (`title`),
+and which version of this contract it was written for (`contract_version`).
+All three are optional.
+
 See docs/collectors.md for the authoring guide and the contract a collector
 must honor (own your rows, prune what your source stops reporting, never
 resolve conflicts — that's the normalizer's job).
@@ -19,24 +23,78 @@ resolve conflicts — that's the normalizer's job).
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from typing import Callable, Protocol
 
 from ..config import Settings
 
+log = logging.getLogger(__name__)
+
 
 class Collector(Protocol):
     name: str
+    # optional, so a type checker doesn't ask for them:
+    #   kind: str               one of source_kinds.KINDS; absent means OTHER
+    #   title: str              what the pages call the source; absent, its name
+    #   contract_version: int   absent means 1
 
     def configured(self, settings: Settings) -> bool: ...
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
         """Run one poll cycle; returns a short human-readable summary."""
 
 
+# The version of the contract that this patchbay offers a plugin. Raise it when
+# a release adds to the contract, and list the change in docs/collectors.md.
+#   1: name, configured, collect (and poll_mode), as before versions existed
+#   2: kind, title, and contract_version (#641)
+CONTRACT_VERSION = 2
+
 _REGISTRY: dict[str, Collector] = {}
 
 
+class Refused(ValueError):
+    """patchbay doesn't load a plugin, and why. The words are patchbay's own
+    and quote nothing from the plugin but a version number or a name that
+    patchbay knows, so a page may show them."""
+
+
+def _check_plugin(collector: Collector) -> None:
+    """Raise Refused for a plugin that must not load."""
+    from ..link_sources import RESERVED
+    from ..source_kinds import KINDS
+    from ..sources import SOURCES
+
+    # the version first: a newer contract can change what the rest means
+    version = getattr(collector, "contract_version", 1)
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise Refused("its contract_version isn't a whole number from 1")
+    if version > CONTRACT_VERSION:
+        raise Refused(f"it needs version {version} of the plugin contract, and this patchbay "
+                      f"has version {CONTRACT_VERSION}. Upgrade patchbay, or install an "
+                      "earlier version of the plugin")
+    name = getattr(collector, "name", None)
+    if not isinstance(name, str) or not name.strip():
+        raise Refused("it has no name")
+    taken = name.strip().lower()
+    if taken in SOURCES:
+        raise Refused(f"its name, {taken}, is a built-in source's. The plugin needs "
+                      "a name of its own")
+    if taken in RESERVED or taken in {f"{s}-hint" for s in SOURCES}:
+        raise Refused(f"its name, {taken}, means something else in patchbay's data. The "
+                      "plugin needs a name of its own")
+    if _REGISTRY.get(name, collector) is not collector:
+        raise Refused("another plugin already uses its name")
+    kind = getattr(collector, "kind", None)
+    if kind is not None and kind not in KINDS:
+        raise Refused(f"its kind isn't one that patchbay knows: {', '.join(KINDS)}")
+
+
 def register(collector: Collector) -> Collector:
+    """Add a collector. A plugin's is checked first, also when the plugin
+    calls this itself: it can't take the place of another source."""
+    if not type(collector).__module__.startswith(f"{__name__}."):
+        _check_plugin(collector)
     _REGISTRY[collector.name] = collector
     return collector
 
@@ -69,7 +127,6 @@ def log_plugin_error(message: str, name: str, e: Exception) -> None:
     class name and stack frames of the exception and of each chained cause
     or context, plus a missing module's name. Its message can hold a
     credential in any form, so it is not logged."""
-    import logging
     import traceback
 
     parts, seen, x = [], set(), e
@@ -79,7 +136,7 @@ def log_plugin_error(message: str, name: str, e: Exception) -> None:
         parts.append(f"{type(x).__name__}{f' (module {mod})' if mod else ''}\n"
                      + "".join(traceback.format_tb(x.__traceback__)))
         x = x.__cause__ or x.__context__
-    logging.getLogger(__name__).warning(
+    log.warning(
         message + " (the exception's message is not logged)\nTraceback (most recent call last):\n%s",
         name, "\nduring or because of:\n".join(parts))
 
@@ -99,19 +156,35 @@ def _discover_entry_points() -> None:
     for ep in entry_points(group="patchbay.collectors"):
         try:
             obj = ep.load()
-            collector = obj() if callable(obj) and not hasattr(obj, "collect") else obj
+            # a class has `collect` too, but it's a factory: called as one, its
+            # methods would miss `self` and stop the whole poll
+            collector = obj() if isinstance(obj, type) or (
+                callable(obj) and not hasattr(obj, "collect")) else obj
+            _check_plugin(collector)    # register skips it for a built-in's own class
             register(collector)
             _PLUGINS.append({"name": ep.name, "target": ep.value, "error": "",
                              "collector": collector.name})
+        except Refused as e:
+            _PLUGINS.append({"name": ep.name, "target": ep.value,
+                             "error": str(e), "collector": ""})
+            log.warning("collector plugin %r not loaded: %s", ep.name, e)
         except Exception as e:
             _PLUGINS.append({"name": ep.name, "target": ep.value,
                              "error": _short_error(e), "collector": ""})
             log_plugin_error("collector plugin %r failed to load", ep.name, e)
 
 
-def all_collectors() -> dict[str, Collector]:
+def built_in_collectors() -> dict[str, Collector]:
+    """The collectors that ship with patchbay. Loads no plugin."""
     # import here so registration side effects run exactly once, lazily
     from . import librenms, opnsense, oxidized, pfsense, phpipam, unifi, vsphere  # noqa: F401
+
+    return {n: c for n, c in _REGISTRY.items()
+            if type(c).__module__.startswith(f"{__name__}.")}
+
+
+def all_collectors() -> dict[str, Collector]:
+    built_in_collectors()
 
     global _discovered
     if not _discovered:

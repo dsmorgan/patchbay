@@ -475,8 +475,7 @@ const applyShortcuts = () => {};
 const statusWord = status => status === "disabled" ? "paused" : status;
 // a network's tooltip says who reported it in the legend's and the products'
 // words, not the collectors' names
-const SOURCE_NAMES = { opnsense: "OPNsense", pfsense: "pfSense", librenms: "LibreNMS",
-  oxidized: "Oxidized", unifi: "UniFi", vsphere: "vSphere", phpipam: "phpIPAM",
+const SOURCE_NAMES = { ...{{ source_titles | tojson }},
   "wan-interface": "the router's internet interface", route: "a tunnel route" };
 const EVIDENCE_NAMES = { firewall: "firewall", switch: "switch",
   controller: "wireless controller", hypervisor: "hypervisor", ipam: "IPAM",

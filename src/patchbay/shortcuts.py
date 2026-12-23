@@ -19,9 +19,9 @@ from operator import eq
 from typing import Any, Mapping
 from urllib.parse import urlencode
 
-from . import settings_store as store
+from . import link_sources, settings_store as store
 from .device_view import TOPO_ROLES
-from .link_sources import NOT_CABLE, OBSERVED
+from .link_sources import NOT_CABLE
 from .normalize import canonical_name, declared_name_resolver, unmanaged_feeds
 from .ports import port_kind
 from .routed import rail_names
@@ -78,6 +78,7 @@ def _has_entry_form(port: Port) -> bool:
 class Shortcuts:
     def __init__(self, conn: sqlite3.Connection, doc: Mapping[str, Any]) -> None:
         self._conn = conn
+        self._observed = link_sources.read(conn).observed
         self._roles = dict(conn.execute("SELECT name, role FROM devices"))
         self._feeds = unmanaged_feeds(conn)
         own = declared_name_resolver(conn)
@@ -145,7 +146,7 @@ class Shortcuts:
         cable = next((rid for rid, *ends in self._cables if port in ends), None)
         switch = self._unmanaged.get(port)
         free = (cabled and _has_entry_form(port) and not cable and not switch
-                and not found.intersection(OBSERVED))
+                and not found.intersection(self._observed))
         at = {"port__device": port[0], "port__port": port[1]}
         return [link for link in (
             _entry("Change the cable", "cables", cable) if cable else

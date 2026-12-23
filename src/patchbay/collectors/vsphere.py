@@ -18,7 +18,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..config import Settings
-from .. import db, dns_fallback, limits
+from .. import db, dns_fallback, limits, source_kinds
+from ..sources import SOURCES
 from ..words import counted
 from . import register
 
@@ -112,6 +113,11 @@ def tls_context(verify: bool | str | ssl.SSLContext) -> ssl.SSLContext:
 
 class VsphereCollector:
     name = NAME
+    kind = source_kinds.HYPERVISOR
+    title = SOURCES[NAME].title
+    # its links' source, from before kinds existed. No part of the contract: a
+    # plugin's links carry its name
+    link_source = "vsphere-hint"
 
     def configured(self, settings: Settings) -> bool:
         return bool(settings.vsphere_host and settings.vsphere_user and settings.vsphere_pass)

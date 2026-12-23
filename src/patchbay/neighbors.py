@@ -34,10 +34,10 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from . import db
+from . import db, link_sources
 from .dns_fallback import ip_text, name_key
 from .find import classify
-from .link_sources import DISCOVERY, marks
+from .link_sources import marks
 from .normalize import canonical_name, real_mac
 
 # a neighbor that no switch has reported for this long isn't offered
@@ -202,11 +202,12 @@ def _heard(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
         "SELECT alias FROM aliases WHERE canonical IN "
         "(SELECT name FROM devices WHERE source != 'inference')")}
     cutoff = db.now() - FRESH_S
+    discovery = link_sources.read(conn).discovery
     extra = _platforms(conn)
     heard: dict[str, dict[str, Any]] = {}
     for r in conn.execute(
             f"SELECT a_device, a_interface, b_device, b_interface, source, last_seen FROM links "
-            f"WHERE source IN ({marks(DISCOVERY)}) AND last_seen >= ?", (*DISCOVERY, cutoff)):
+            f"WHERE source IN ({marks(discovery)}) AND last_seen >= ?", (*discovery, cutoff)):
         a_known = canonical_name(name_key(r[0])) in devices
         b_known = canonical_name(name_key(r[2])) in devices
         if a_known == b_known:

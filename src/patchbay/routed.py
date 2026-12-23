@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import ipaddress
 import sqlite3
-from typing import Any
+from typing import Any, Iterable, Mapping
 
-from . import db
+from . import db, source_kinds
 from .attention import DEVICE_STALE_S, default_routes, is_down_status, wan_networks
 from .device_view import device_gone, device_liveness, seen_stale
 from .normalize import Aliases, residue_ports
@@ -42,10 +42,14 @@ def _addr(ip: str):
 # a hypervisor port group, IPAM documentation, a route learned through a
 # tunnel. The evidence view paints each lane by the strongest class present.
 # "wan-interface" is the WAN subnet read off a router's exit interface.
-_EVIDENCE = {"opnsense": "firewall", "pfsense": "firewall",
-             "wan-interface": "firewall",
-             "librenms": "switch", "oxidized": "switch", "unifi": "controller",
-             "vsphere": "hypervisor", "phpipam": "ipam", "route": "route"}
+# A source counts by its kind: a DHCP or DNS server says which addresses a
+# network hands out, as IPAM does, not that something routes or carries it.
+_EVIDENCE = {source_kinds.FIREWALL: "firewall", source_kinds.MONITORING: "switch",
+             source_kinds.CONTROLLER: "controller",
+             source_kinds.HYPERVISOR: "hypervisor", source_kinds.IPAM: "ipam",
+             source_kinds.DHCP_DNS: "ipam"}
+# ... and the two sources that are no collector
+_OWN_EVIDENCE = {"wan-interface": "firewall", "route": "route"}
 _EVIDENCE_ORDER = ["firewall", "switch", "controller", "hypervisor", "ipam",
                    "route", "other"]
 
@@ -135,6 +139,20 @@ def virt_label(settings) -> str | None:
     if not host:
         return None
     return host if _addr(host) else host.split(".")[0]
+
+
+def virtualization(devices: Iterable[Mapping], kinds: source_kinds.Kinds,
+                   settings) -> tuple[str | None, str | None]:
+    """The platform that the hypervisors belong to, and its name. The
+    platform is the hypervisor source that owns any of their rows, or None.
+    A generic poller like LibreNMS may co-own others after a merge, so any
+    match counts. The name is the vSphere server's (`virt_label`), so only
+    vSphere has one."""
+    owners = {d["source"] for d in devices if d["role"] == "hypervisor"}
+    found = next((s for s in kinds.of(source_kinds.HYPERVISOR) if s.name in owners), None)
+    if found is None:
+        return None, None
+    return found.name, virt_label(settings) if found.name == "vsphere" else None
 
 
 def build_routed_graph(conn: sqlite3.Connection, settings, *,
@@ -533,12 +551,9 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # box for the whole virtualization domain — the routed view is logical,
     # so which physical host a VM runs on is tooltip detail there. The box
     # is named after the vSphere server (VSPHERE_HOST's short label) when
-    # the guest-aware collector owns any hypervisor row; a generic poller
-    # like librenms may co-own others after a merge, so any-match.
-    virt_platform = ("vsphere" if any(
-        (devices[n].get("source") or "") == "vsphere" for n in hyp_names)
-        else None)
-    virt_name = virt_label(settings) if virt_platform else None
+    # vSphere is the platform.
+    kinds = source_kinds.read(conn)
+    virt_platform, virt_name = virtualization(devices.values(), kinds, settings)
     ap_names = {n for n, d in devices.items() if d["role"] == "ap"}
     hosts, single = [], {k: [] for k in rails.rails}
     hyp_groups: dict[str, dict[str, list[str]]] = {n: {} for n in hyp_names}
@@ -816,7 +831,8 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     for k in order:
         r = live[k]
         names = single.get(k, [])
-        classes = {_EVIDENCE.get(s, "other") for s in r["sources"]}
+        classes = {_OWN_EVIDENCE.get(s) or _EVIDENCE.get(kinds.kind(s), "other")
+                   for s in r["sources"]}
         if r["routed"]:
             classes.add("firewall")
         if k in sw_vids:

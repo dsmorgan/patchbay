@@ -236,8 +236,8 @@
     <td>{{ end(l.b_device) }}</td>
     <td class="mono">{{ "-" if l.b_interface == "?" and l.b_device | devlabel != l.b_device else l.b_interface }}</td>
     {# the map's label: a VM on its host is no cable #}
-    <td class="muted">{% if entry %}<a href="{{ entry.href }}" title="{{ entry.text }}">{{ l.source | link_label }}</a>
-      {%- else %}{{ l.source | link_label }}{% endif %}</td>
+    <td class="muted">{% if entry %}<a href="{{ entry.href }}" title="{{ entry.text }}">{{ link_label(l.source) }}</a>
+      {%- else %}{{ link_label(l.source) }}{% endif %}</td>
   </tr>
   {% endfor %}
 </table>
