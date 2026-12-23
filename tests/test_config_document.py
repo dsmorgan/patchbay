@@ -53,9 +53,10 @@ SECRET = [
     {"kind": "psk", "default": None, "current": S}, {"content": S, "setting": "password"},
     {"name": "wan2", "secret": True, "value": S}, {"names": ["password", "mtu"], "values": [S, 1]},
     {"name": "password", "type": "MyPassw0rd" + S, "value": "x"},
+    {"name": {"text": "password"}, "value": {"a": {"b": S}}}, {"purpose": "psk", "data": {"a": [{"b": S}]}},
     {"name": "tsig", "key": "MyPassword" + W, "value": "x"},
     {"op": "replace", "path": "/system/password", "value": {"old": S}}, {"@name": "psk", "#text": S},
-    {"name": "db", "sensitive": True, "value": S},
+    {"name": "db", "sensitive": True, "value": S}, {"name": "db", "secret": True, "value": {"a": S}},
     # names that OPNsense's rules don't have
     {"snmp": {"communities": [S]}}, {"communities": {S: "ro"}}, {"bearer": S}, {"wep_key_1": S},
     # a name in a list
@@ -73,6 +74,15 @@ SECRET = [
     {"x": f"<license>\n{S}\n</license>"}, {"tacacs server T": {"cmds": {f"key {W}": None}}},
     {"x": f"user bob pass {S}"}, {"x": f"password\t{S}"}, {"x": f"&lt;password&gt;{S}"},
     {"x": f"value: {S}; name: the psk"}, {"x": f"cfg={json.dumps({'value': S, 'name': 'psk'})}"},
+    # which part of a string is the secret isn't clear, so all of it goes
+    {"x": f"passcode {W}"}, {"x": f"jwt {W}"}, {"x": f"communities {W}"}, {"x": f"pass {W}"},
+    {"x": f"wep {W}"}, {"x": f"private {W}"}, {f"credential {W}": 1}, {"x": f"{W} is the password"},
+    {"x": f"password_{W}"}, {"x": f"password_admin_{W}"}, {f"{W}_password": 1},
+    {"note": f"cert for {W}"}, {"cookie": S}, {"\uff50\uff41\uff53\uff53word": S},
+    # only `key` can be a label that also names a secret, and only with a listed name
+    {"id": 7, "encryption_key": W, "value": 3}, {"type": "x", "key": W, "v": 1}, {"key": W, "value": 1},
+    {"api_key": W, "value": 1}, {"key_name": W, "value": 1}, {"auth_id": W, "value": 1},
+    {"type": "pass", "value": W}, {"id": "mtu", "key": W, "value": 1}, ["password", "secret" + W],
     # several lines: whole, wherever the name is
     {"note": PEM % S}, {"note": PEM[:40] + f"\n{S}"}, {"x": f"{S}\nis the password"},
     {"x": f"[secret]\nvalue = {S}\n"}, {"x": f"user,password\nbob,{S}"},
@@ -98,13 +108,27 @@ def test_a_secret_is_stamped_and_a_changed_one_shows(document):
 
 def test_the_rest_stays_readable():
     doc = {"hostname": "fw1", "mtu": 1500, "up": True, "gone": None, "vlans": [10, 20],
-           "options": [{"name": "mode", "value": "trunk"}, {"key": "wan", "value": 1}],
+           "options": [{"name": "mode", "value": "trunk"}, {"key": "mtu", "value": 1}],
            "password": "", "ratio": 0.5, "cmds": {"interface Ethernet1": {"mtu 9000": None}},
-           "pf": "pass in on em0 from any", "keys": {}, "note": "key chain A",
+           "pf": "block in on em0 from any", "keys": {}, "note": "access-list 10 permit any",
            "rules": [{"type": "pass", "interface": "wan", "port": 443}, ["permit", "any"]],
            "motd": "Welcome\nto the lab\r\n", "url": "https://h.example.net/a",
            "blob": "{\"a\": 1}", "psk": None, "token": False, "secret": [], "é": "ü"}
     assert json.loads(prepared(doc)) == doc
+
+
+def test_one_secret_doesnt_hide_a_whole_config():
+    doc = {"hostname": "fw1", "authoritative": True, "interfaces": [{"name": "wan", "mtu": 1500}],
+           "firewall": {"default": {"action": "deny"}, "rules": [{"type": "pass", "port": 443}]},
+           "users": [{"name": "bob", "password": S}], "wifi": {"wpa2_psk": S, "ssid": "home"},
+           "cmds": ["interface Gi0/1", "hostname r1"],
+           "options": [{"name": "password", "value": S}, {"name": "mode", "value": "trunk"}],
+           "settings": {"dns": {"server": "192.0.2.53"}, "vpn": [{"key": "mtu", "value": 1400}]}}
+    got = json.loads(prepared(doc))
+    doc["users"][0]["password"] = doc["wifi"]["wpa2_psk"] = redact.stamp(S, KEY)
+    doc["options"][0]["value"] = redact.stamp(S, KEY)
+    doc = {redact.stamp(k, KEY) if k == "authoritative" else k: v for k, v in doc.items()}
+    assert got == doc
 
 
 @pytest.mark.parametrize("document, readable", [
@@ -112,7 +136,7 @@ def test_the_rest_stays_readable():
                                                       ["snmp_community"]),
     ({"username": "admin", "encrypted_password": S}, ["admin", "encrypted_password"]),
     ({"users": [{"name": "bob", "passwordHash": S}]}, ["bob", "passwordHash"]),
-    ({"cmds": {f"enable password {S}": 1, "hostname r1": 1}}, ["enable password", "hostname r1"]),
+    ({"cmds": {f"enable password {S}": 1, "hostname r1": 1}}, ["hostname r1"]),
     ([["password", S], ["mtu", 1500]], ["password", "mtu", "1500"]),
     ({"url": f"https://bob:{S}@h.example.net/x"}, ["h.example.net/x"]),
 ])
@@ -124,7 +148,7 @@ def test_the_names_around_a_secret_stay_readable(document, readable):
 @pytest.mark.parametrize("document", [
     {"note": S}, {"pin": S}, {"columns": ["user", "password"], "rows": [["bob", S]]},
     [["user", "password"], ["bob", S]], [{"name": "password"}, {"value": S}],
-    [S, "password", "x"], {"x": f"{S} is the password"}, {"prompt": "Password:", "answer": S},
+    [S, "password", "x"], {"prompt": "Password:", "answer": S},
     {"proxy": f"bob:{S}@h.example.net"}, {"argv": ["mysql", "-p", S]},
 ])
 def test_what_nothing_names_stays_readable(document):
@@ -145,6 +169,37 @@ def test_a_plugin_can_name_more_secrets():
     assert not [s for s in ("4711", "ekret", W) if s in text] and '"shipping": "fast"' in text
     assert prepared(text, secrets=["pin"]) == prepared(text) == text
     assert S not in prepared({"door code": S}, secrets=("door code",))
+    # new rules read it again, and don't know the names
+    text = prepared([{"key": "pin", "value": S}, {"name": "pin", "value": S}], secrets=["pin"])
+    assert prepared(text) == text and S not in text
+
+
+@pytest.mark.parametrize("name", ["pin", "passcode", "jwt", "communities", "wep", "credential", "auth"])
+def test_a_line_that_names_a_secret_is_stamped_everywhere(conn, name):
+    for i, line in enumerate((f"{name} {W}", f"{name}\t{W} x", f"the {name} is now {W}", f"{W}: {name}")):
+        save(conn, {line: 1, "x": line, "l": [1, 2, line]}, secrets=["pin"], message=line, author=line)
+        row = conn.execute("SELECT text, message, author FROM config_revisions ORDER BY id DESC").fetchone()
+        assert W not in "".join(row), line
+
+
+def test_every_listed_name_is_one():
+    """A word on the list that names no secret would only show more."""
+    rules = config_document._Rules(KEY)
+    assert [w for w in config_document._NAMES if not rules.names(w)] == []
+    weak = {"cisco", "root", "default", "guest", "test", "changeme"}
+    assert not weak & (config_document._BEFORE | config_document._AFTER | config_document._SETTINGS)
+    for text in ("password_admin", "community-public", "secretadmin", "password1", "psk 1", "admin", "private",
+                 "shared"):
+        assert not config_document._known_name(text), text
+
+
+@pytest.mark.parametrize("document", [
+    {"api_key": "mtu", "value": 1}, {"encryption_key": "token", "value": 1}, {"k_key": "mtu", "v": 1},
+    {"id": "x", "key": "mtu", "value": 1}, {"key": "mtu"}, {"key": "mtu", "data": 1}])
+def test_only_a_lone_key_beside_a_value_is_a_label(document):
+    """A secret can also be a common word."""
+    text = prepared(document)
+    assert '"mtu"' not in text and '"token"' not in text
 
 
 def test_two_keys_that_come_out_equal_both_stay():
@@ -291,7 +346,7 @@ def test_message_author_and_secrets(conn):
          author=f"https://bob:{S}@h.example.net")
     row = conn.execute("SELECT text, message, author FROM config_revisions").fetchone()
     assert "ekret" not in "".join(row)
-    assert row[1].startswith("set password <redacted:") and row[2].endswith("@h.example.net")
+    assert row[1].startswith("redacted:") and row[2].endswith("@h.example.net")
     save(conn, {"a": 1}, message=f"rotate\n{S} is the new psk", author="kay")
     row = conn.execute("SELECT message, author FROM config_revisions ORDER BY id DESC").fetchone()
     assert row[0].startswith("redacted:") and row[1] == "kay"

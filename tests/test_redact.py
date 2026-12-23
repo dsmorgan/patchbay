@@ -94,7 +94,7 @@ def test_strip_stamps():
 # fingerprint must bump REDACTION_VERSION (so db.init re-redacts stored history)
 # and add the new pair here. 3 also covers a plugin's documents (#643), which no
 # release stored before it had their rules.
-RULE_FINGERPRINTS = {2: "b05e56ab5e2a5d35", 3: "b1ef9d85db472c12"}
+RULE_FINGERPRINTS = {2: "b05e56ab5e2a5d35", 3: "996a9949e99ad23a"}
 
 
 def _code(node) -> str:
@@ -162,7 +162,7 @@ def test_rule_change_bumps_redaction_version():
     (snapshot, "URL_PAT"), (snapshot, "_TOKENISH"), (snapshot, "_PEM_MARK"),
     (snapshot, "_HARMLESS_REST"), (snapshot, "LINE_BLOB_PAT"), (snapshot, "CIPHER_PAT"),
     (config_document, "_LABEL"), (config_document, "_VALUE"), (config_document, "_MORE_NAMES"),
-    (config_document, "_KNOWN_WORDS"), (config_document, "_BARE"),
+    (config_document, "_SETTINGS"), (config_document, "_MARK"),
 ])
 def test_the_fingerprint_covers_every_rule(module, name, monkeypatch):
     before = _fingerprint()

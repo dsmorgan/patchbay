@@ -8,14 +8,20 @@ change and its value is never stored. What counts as one:
   keys as well as values;
 - everything beside a name, as in `{"name": "password", "value": "..."}` or
   `["password", "..."]`;
-- in any other string, a key or a value: what a line of a config would lose
-  (snapshot.scrub_config), and the whole string if it has several lines.
+- any other string, a key or a value, that names a secret, whole: `pin 4711`
+  doesn't say which part is the secret;
+- in a string that names none, the logins and tokens in its URLs. If it holds
+  anything else that a line of a config would lose (snapshot.scrub_config), the
+  whole string.
 
 Text isn't a document. It has too many forms to parse, and each one that a
 parser gets wrong is a secret on disk.
 
-When in doubt, a rule hides. The cost is a line that reads as a stamp. The rules
-are safe to apply twice: a stamp stays as it is.
+When in doubt, a rule hides. The cost is a line that reads as a stamp. What stays
+readable although it names a secret is a short list: _NAMES, _BEFORE, _AFTER,
+_SETTINGS, a firewall rule's `"type": "pass"`, a list's items before the name, the
+other sections of a config (_Rules.said), and what is empty, None, True, or False.
+The rules are safe to apply twice: a stamp stays as it is.
 
 OPNsense's config.xml doesn't come through here, only through redact_xml. More
 rules would give each stored revision another hash, and every install one false
@@ -28,6 +34,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -57,36 +64,34 @@ def _ends_with(words: str, whole: str) -> re.Pattern:
 _LABEL = _ends_with("|".join(_LABELS), "n|k")
 _VALUE = _ends_with(_VALUES, r"v|\$|_|[#$_]text")       # XML parsers write `#text` or `$`
 _WORD = re.compile(r"[\w-]+")
-# `name=psk`, `"name": "psk"`
-_PAIR = re.compile(r"(?<![\w.-])([\w.-]++)[\"']?\s*+[:=](?=\s*+[\"']?([^\"',;<>{}\[\]:=]*+))")
 _OWN_VALUE = re.compile(r"val(?:ue)?|v", re.I)
 _YES = {"true", "yes", "1", "on"}
 # `{"sensitive": true, "value": "..."}`
 _MARK = re.compile("sensitive|encrypted", re.I)
 # Names that redact_xml doesn't know. They can't go there: OPNsense's stored
 # history would change
-_MORE_NAMES = re.compile(r"communit(?:y|ies)|bearer|encrypted|jwt|(?:^|[-_])wep(?:$|[-_\d])", re.I)
-# `key SECRET` and `pass SECRET`, as devices write them, but not `key chain A` or
-# `pass in on em0`. Elsewhere in a line, only before what looks like a secret
-_BARE = re.compile(r"^\s*(?:key|auth|pwd?)\s+(?!chain\b)(?=\S)|(?<![^\W_])(?:key|auth|pwd?|pass)\s+"
-                   r"(?=[^\s\d]*\d)(?=[^\sa-z]*[a-z])(?=\S{6})(?![\d.:/a-f]+(?:\s|$))", re.I)
+_MORE_NAMES = re.compile(r"communit(?:y|ies)|bearer|encrypted|jwt|cookie|"
+                         r"(?:^|[-_])wep(?:$|[-_\d])", re.I)
 
-# Words that a field's name is made of. A string of nothing else, such as
-# `wpa2_psk` or `encrypted_password`, is a name and holds no secret, where the
-# line rules would hide what follows the first keyword.
+# A string that is a secret's name and nothing else stays readable: some of
+# _BEFORE, then _NAMES, then some of _AFTER, as in `wpa2_psk` or `passwordHash`.
+# A word that isn't here can be the secret. So can a weak one that is alone or
+# behind a name, such as `private` or the `admin` of `community_admin`.
 _FIELD = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_FIELD_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
-_KNOWN_WORDS = frozenset("""
-    password passwd passphrase passcode pass pwd pw psk secret key token hash seed otp totp auth
-    authentication authorization community credential cert certificate tls ssl shared pre md5 sha
-    encrypted encryption plain clear text value string name id type mode method policy length min
-    max age expiry expire expires changed updated created last at file path url uri list set enabled
-    required algorithm format version server client host user username login admin account group role
-    wifi wlan wpa wep sae ssid radius tacacs ldap snmp snmpv rw ro bgp ospf hsrp vrrp ntp ike ipsec
-    vpn wireguard openvpn ssh ssl api web http https db database mysql postgres redis smtp mail ftp
-    sftp dhcp dns device system enable console remote local peer private public old new current
-    primary secondary default config setting option hint reset rotation""".split())
-_WEAK = {"private", "public"}       # a name's part, and also a common community
+_FIELD_WORDS = re.compile(r"[A-Z]+\d*(?![a-z])|[A-Z]?[a-z]+\d*|\d+")
+_NAMES = frozenset("""
+    password passwords passwd passphrase passcode pass pwd pw psk secret secrets key keys token
+    tokens hash seed otp totp auth authentication authorization community communities credential
+    credentials cert certificate tls api bearer jwt""".split())
+_BEFORE = frozenset("""
+    admin user client server login enable public private shared preshared pre encrypted
+    encryption wifi wlan wpa wpa2 wpa3 sae wep radius tacacs snmp snmpv3 ldap ike ipsec vpn wireguard openvpn ssh ssl bgp ospf vrrp
+    hsrp ntp smtp db""".split())
+_AFTER = frozenset("hash id name type file path length policy mode enabled string".split())
+# what a `key` beside a `value` can also say
+_SETTINGS = frozenset("""
+    hostname domain name description interface address port mtu vlan mode speed duplex enabled
+    timezone""".split())
 
 
 class _Refused(Exception):
@@ -224,14 +229,16 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _known_name(text: str) -> bool:
-    """Whether `text` is a field's name and nothing else: only words that
-    names are made of, and short numbers."""
-    if not _FIELD.fullmatch(text) or text.lower() in _WEAK:
+    """Whether `text` is a secret's name and nothing else."""
+    if not _FIELD.fullmatch(text):
         return False
     words = [w.lower() for w in _FIELD_WORDS.findall(text)]
-    return any(not w.isdigit() for w in words) and all(
-        len(w) < 3 if w.isdigit() else w in _KNOWN_WORDS or w.removesuffix("s") in _KNOWN_WORDS
-        for w in words)
+    while words and words[0] in _BEFORE:
+        del words[0]
+    named = bool(words) and words[0] in _NAMES
+    while words and words[0] in _NAMES:
+        del words[0]
+    return named and all(w in _AFTER for w in words)
 
 
 def _strings(value: Any, in_list: bool = False) -> Iterable[str]:
@@ -249,19 +256,29 @@ def _strings(value: Any, in_list: bool = False) -> Iterable[str]:
             yield from _strings(v, True)
 
 
+def _holds_objects(value: Any) -> bool:
+    return isinstance(value, dict) or isinstance(value, list) and any(
+        isinstance(v, (dict, list)) for v in value)
+
+
 class _Rules:
     def __init__(self, key: bytes, secrets: Iterable[str] = ()) -> None:
-        self.key = key
+        self.key, secrets = key, list(secrets)
         self.room = 80      # for documents in strings: half for the first, and so on
         more = [w for s in secrets for w in (
             rf"(?<![^\W_]){re.escape(s)}s?(?![^\W_])",
             rf"(?-i:(?<=[a-z0-9]){re.escape(s[:1].upper() + s[1:])}s?(?![a-z0-9]))")]
         self.more = re.compile("|".join(more), re.I) if more else None
+        self.added = {s.lower() for s in secrets}
 
     def names(self, text: str) -> bool:
-        """Whether a word of `text` is a secret's name."""
+        """Whether a word of `text` is, or holds, a secret's name."""
+        text = unicodedata.normalize("NFKC", text)
         return any(_SECRET_NAME_RE.search(w) or _MORE_NAMES.search(w)
                    for w in _WORD.findall(text)) or bool(self.more and self.more.search(text))
+
+    def only_a_name(self, text: str) -> bool:
+        return _known_name(text) or text.lower() in self.added
 
     def value(self, value: Any, hide: bool = False) -> Any:
         """`value` with its secrets stamped. `hide` is on below a secret's
@@ -291,32 +308,45 @@ class _Rules:
         the key of the one label that stays readable."""
         labels = {k: (m[1] or m[2] or m[3]).lower() for k in value if (m := _LABEL.search(k))}
         valued = [k for k in value if _VALUE.search(k)]
-        # a firewall rule's `"type": "pass"` is no name
-        named = any(self.names(s) for k, word in labels.items() for s in _strings(value[k])
+        flat = all(map(_holds_objects, (value[k] for k in valued)))
+        # a firewall rule's `"type": "pass"` is no name here. Beside a `value`
+        # it is one, by the next rule
+        named = any(self.names(s) for k, word in labels.items()
+                    for s in self.said(value[k], flat, isinstance(value[k], dict) and bool(valued))
                     if (word, s) != ("type", "pass"))
         for k in value if valued and not named else ():
             # `{"secret": true, "value": "..."}`
-            named = named or bool(self.names(k) or _MARK.search(k)) \
+            named = named or bool((self.only_a_name if flat else self.names)(k) or _MARK.search(k)) \
                 and str(value[k]).lower() in _YES \
-                or valued != [k] and any(map(self.names, _strings(value[k])))
+                or valued != [k] and any(map(self.names, self.said(value[k], flat)))
 
         def order(k: str) -> tuple[int, str]:
             return _LABELS.index(labels[k]) if labels[k] in _LABELS else len(_LABELS), k
 
         texts = sorted((k for k in labels if isinstance(value[k], str)), key=order)
-        names = [k for k in texts if labels[k] not in _SAYS_WHAT]
+        others = [k for k in labels if labels[k] not in _SAYS_WHAT]
         for k in texts:
-            # `key` is a secret's own name too. It's a label when nothing else
-            # is and a `value` is there
-            if self.names(k) and not (names == [k] and any(map(_OWN_VALUE.fullmatch, value))):
-                continue
-            if named and not (self.names(value[k]) and _known_name(value[k])):
-                continue
-            if not named and (not self.names(k) or len(value[k]) > 64
-                              or re.search(r"\d", value[k])):
-                continue
-            return named, k
+            said = value[k]
+            if not self.names(k):
+                if named and self.names(said) and self.only_a_name(said):
+                    return named, k
+            # `key` is a secret's own name too. It's a label when it's the only
+            # one, a `value` is there, and it says a name that is listed here
+            elif k.lower() == "key" and others == [k] and any(
+                    map(_OWN_VALUE.fullmatch, value)) and (
+                    _known_name(said) or said.lower() in _SETTINGS):
+                return named, k
         return named, None
+
+    def said(self, value: Any, flat: bool, label: bool = False) -> Iterable[str]:
+        """What `value` says about the object that it's in. It's `flat` without a
+        `value` beside it, or with one that is an object, such as `settings` at
+        the top of a config. There, one word deep in one section would hide all
+        the others, so only a string, a list's bare names, and a label count."""
+        if not flat or label or isinstance(value, str):
+            return _strings(value)
+        return [v for v in value if isinstance(v, str) and self.only_a_name(v)] \
+            if isinstance(value, list) else []
 
     def array(self, value: list, hide: bool) -> list:
         says = [isinstance(v, str) and self.names(v) for v in value]
@@ -324,85 +354,38 @@ class _Rules:
             return [self.value(v, hide) for v in value]
         first = says.index(True)
         hidden = [i > first for i in range(len(value))]
-        if len(value) == 2:         # in either order
-            hidden[0] = not says[0]
-            if all(says) and not _known_name(value[0]):
-                # one is the name, and the other a secret with a name's word in it
-                hidden = [not re.search(r"\s", value[0]), not _known_name(value[1])]
+        if len(value) == 2:         # in either order, and both if both name one
+            hidden = [says[1], says[0]]
         return [self.value(v, h) for v, h in zip(value, hidden)]
 
     def string(self, text: str, hide: bool = False) -> str:
+        from .snapshot import _scrub_urls, scrub_config     # it imports db, which imports this
+
         if not text or _ALREADY.fullmatch(text):
             return text
         if hide or _is_secret("", text):
             return stamp(text, self.key)
-        inner, data = self.inner(text)
-        if inner is not None:
+        if (inner := self.inner(text)) is not None:
             return inner
-        if _known_name(text):
+        if self.only_a_name(text):
             return text
-        body = text.rstrip("\r\n")
-        if len(body.splitlines()) > 1:
-            from .snapshot import CIPHER_PAT, HASH_PAT, SCRUB_TAGS, SECRET_PAT
-
-            # a line can't say where its secret ends, or that the next one is it
-            if self.names(body) or any(p.search(body) for p in (
-                    SECRET_PAT, HASH_PAT, CIPHER_PAT, SCRUB_TAGS)):
-                return stamp(text, self.key)
-            return "".join(part if part in "\r\n" else self.scrubbed(part)
-                           for part in re.split(r"(\r|\n)", text))
-        # JSON that doesn't parse, and markup: what a name covers isn't clear
-        if data and self.names(body) or any(
-                self.names(tag) for tag in re.findall(r"<(?!redacted\b)/?([\w:.-]+)", body)) or (
-                re.search(r"</|/>|<[!?]", body) and self.names(body)):
+        if self.names(text):        # which part is the secret isn't clear
             return stamp(text, self.key)
-        return self.line(body) + text[len(body):]
+        out = "".join(_scrub_urls(part, self.key)[0] for part in re.split(r"(\r\n|\r|\n)", text))
+        rest = scrub_config(out, keep_stamps=True, key=self.key)[0]
+        return out if rest.splitlines() == out.splitlines() else stamp(text, self.key)
 
-    def inner(self, text: str) -> tuple[str | None, bool]:
-        """A document inside a string, redacted, and whether `text` looks like
-        one. One in another one gets fewer levels: they are all walked at once."""
+    def inner(self, text: str) -> str | None:
+        """A document inside a string, redacted, or None if `text` isn't one.
+        One in another one gets fewer levels: they are all walked at once."""
         if not text.lstrip("\ufeff \t\r\n").startswith(("{", "[")):
-            return None, False
+            return None
         try:
             data = _parse(text, self.room // 2)
         except (_Refused, ValueError, TypeError, RecursionError):
-            return None, True
+            return None
         room, self.room = self.room, self.room // 2
         try:
-            return _dump(self.value(data)), True
+            return _dump(self.value(data))
         finally:
             self.room = room
-
-    def line(self, text: str) -> str:
-        """One line. After a secret's name and a `:`, `=`, or `{`, the rest of
-        it goes, and all of it if a pair in it says `name=psk`."""
-        pairs = _PAIR.findall(_STAMP.sub("", text))
-        if len(pairs) > 1 and any(
-                self.names(right) and _LABEL.search(left) or _VALUE.search(left) and self.names(text)
-                for left, right in pairs):
-            return stamp(text, self.key)
-        last = 0
-        for m in _SEPARATOR.finditer(text):
-            if not m[0].startswith("redacted") and self.names(text[last:m.start()]):
-                rest = text[m.end():]
-                if re.search(r"\w", rest) and not _STAMPED.fullmatch(rest):
-                    space = " " if m[0] == ":" or rest[:1] == " " else ""
-                    text = text[:m.end()] + space + stamp(rest.strip(), self.key)
-                break
-            last = m.end()
-        text = self.scrubbed(text)
-        m = _BARE.search(text)
-        if m and not _STAMPED.match(text, m.end()):
-            text = f"{text[:m.end()]}<{stamp(text[m.end():], self.key)}>"
-        return text
-
-    def scrubbed(self, line: str) -> str:
-        from .snapshot import scrub_config      # it imports db, which imports this
-
-        return scrub_config(line, keep_stamps=True, key=self.key)[0]
-
-
-_STAMP = re.compile(r"redacted(?::[0-9a-f]{8})?")
-_STAMPED = re.compile(r"\W*redacted(?::[0-9a-f]{8})?\W*")
-# where a value starts. A stamp's own colon doesn't count
-_SEPARATOR = re.compile(r"redacted:[0-9a-f]{8}|[:=]|(?=\{)")
