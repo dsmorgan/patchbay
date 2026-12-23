@@ -91,7 +91,16 @@ def far_ends(conn: sqlite3.Connection,
             found = {(other, stated) for near, other, stated in cables
                      if other[0] not in inside
                      and (near == end or (one[0] != two[0] and near == (end[0], "?")))}
-            return {c for c in found if c[1]} or found
+            settings = {other for other, stated in found if stated}
+            if not settings:
+                return found
+            out = set()
+            for port in settings:
+                # one that names no switch port takes it from the same switch
+                named = {other for other, stated in found
+                         if not stated and other[0] == port[0] and other[1] != "?"}
+                out |= {(p, True) for p in (port[1] == "?" and named) or {port}}
+            return out
 
         found = {(port, far, stated) for end, far in ((one, two), (two, one))
                  for port, stated in cabled(end)}
