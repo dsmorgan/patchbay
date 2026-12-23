@@ -1452,7 +1452,7 @@ all stay in the env file and work as before, and **Settings** and the log say wh
   file.
 
 If you don't need the sources that **Settings** names anymore, select the **Go on without**
-button there.
+button there. Meanwhile, you can still set up a plugin that declares its settings.
 
 **A plugin that declares its settings** is set up on **Settings** too, under the same rules.
 Its settings are always in the database. So while sign-in and the override are off, **Settings**
@@ -1468,7 +1468,8 @@ later version of a plugin needs a setting that you haven't filled in, its polls 
 
 When a new version turns a text setting into a secret, patchbay encrypts it at the next start.
 Backups and exports from before then still have it as text, so consider changing it at the
-source.
+source. If [the key file](#the-key-file) is lost, patchbay can't encrypt it, so the text can
+show again after you remove the plugin.
 
 ### The key file
 

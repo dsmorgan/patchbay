@@ -398,9 +398,20 @@ def plugin_secret_values(settings: Any, name: str | None = None) -> set[str]:
     return out | set((have.get("idle_secrets") or ()) if name is None else ())
 
 
+def _quoted(forms: Iterable[str]) -> set[str]:
+    """Each form as it is, and as Python and JSON quote it. Python escapes a '
+    only if the whole text has a " too, so `'"` before the form asks for that.
+    PHP's JSON escapes a slash."""
+    return {q for f in forms for b in (f.encode(errors="surrogateescape"),)
+            for j in (json.dumps(f)[1:-1], json.dumps(f, ensure_ascii=False)[1:-1])
+            for q in (f, j, j.replace("/", "\\/"), repr(f)[1:-1], repr("'\"" + f)[4:-1],
+                      repr(b)[2:-1], repr(b"'\"" + b)[5:-1])}
+
+
 def _spelled(secret: str) -> set[str]:
     """The ways that a secret turns up in a text: as it is, as a URL spells it,
-    and each of those as Python and JSON quote it. httpx keeps more characters
+    and each of those quoted once or twice, as when an error has the repr of a
+    JSON body. httpx keeps more characters
     in a path than in a query, and it says which itself."""
     forms = {secret, secret.strip(), unquote(secret)}
     for v in (secret, secret.strip()):
@@ -410,9 +421,7 @@ def _spelled(secret: str) -> set[str]:
             with contextlib.suppress(httpx.InvalidURL, ValueError):
                 forms.add(str(httpx.URL(before + v)).removeprefix(before))
     forms |= {re.sub("%[0-9A-F]{2}", lambda m: m[0].lower(), f) for f in forms}
-    return forms | {f for v in forms for f in (
-        repr(v)[1:-1], repr(v.encode(errors="surrogateescape"))[2:-1],
-        json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1])}
+    return _quoted(_quoted(forms))
 
 
 _BASE64 = frozenset(string.ascii_letters + string.digits + "+/-_=")

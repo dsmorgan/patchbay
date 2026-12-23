@@ -467,9 +467,11 @@ def _plugin_kinds(here: Iterable[str]) -> list[dict[str, Any]]:
 
 def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
          env: Mapping[str, str], settings: Settings, blocked: bool) -> dict[str, Any]:
-    """The Data sources section. `held` says why the sources are still in the
-    env file although someone may edit them. With none there to move, adding
-    the first one here makes them the database's."""
+    """The Data sources section. `held` says why the built-in sources are
+    still in the env file although someone may edit them. With none there to
+    move, adding the first one here makes them the database's. A plugin's
+    settings are always in the database, so `plugins_editable` doesn't wait
+    for what keeps the others there."""
     owned = "sources" in stored.doc
     entries = stored.doc["sources"] if owned else doc.get("sources", src.from_env(env)[0])
     in_env = {} if owned else src.credentials_for(env, entries)
@@ -488,9 +490,12 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                 "sources", {k: v for k, v in e.items() if k != "note"}),
             "saved": name in stored.credentials, "inputs": _inputs(e)})
     allowed = src.editable(env) and not blocked
-    held = None if owned or not allowed else store.why_not_moved(conn, env) or (
-        store.Held("They move with the next poll.") if entries else None)
+    stuck = None if owned or not allowed else store.why_not_moved(conn, env)
+    held = stuck or (store.Held("They move with the next poll.")
+                     if entries and allowed and not owned else None)
     editable = allowed and not held
+    # saving anything moves sources that can move, so a plugin waits for those
+    plugins_editable = editable or bool(stuck)
     # polled from the env file, but not an entry that `rows` can show. `held`
     # gives the reason to someone who may edit them.
     unlisted = {} if owned or held or blocked or "sources" in doc else {
@@ -503,9 +508,12 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     fresh = attention.source_freshness(conn, settings)
     failed = failed_polls(conn, settings, set(all_collectors()) - set(SOURCES))
     for r in rows:
-        r["editable"] = True
+        r["editable"] = r["deletable"] = editable
         r["poll"] = last_poll(r["name"], fresh, failed) if r["state"] in ("saved", "none") else None
-    rows += _plugin_rows(conn, stored, doc, settings, failed)
+    plugin_rows = _plugin_rows(conn, stored, doc, settings, failed)
+    for r in plugin_rows:
+        r["editable"], r["deletable"] = plugins_editable and r["editable"], plugins_editable
+    rows += plugin_rows
     rows.sort(key=lambda r: r["title"].lower())
     here |= {r["name"] for r in rows}
     # every plugin that is installed, whether or not it can be set up here. Their
@@ -526,6 +534,10 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                       "configured": configured, "declares": bool(n and src.plugin_fields(n)),
                       "here": n in here,
                       "poll": last_poll(n, fresh, failed) if configured else None})
+    kinds = ([{"name": n, "title": s.title, "parts": PARTS[n], "example": EXAMPLES[n],
+               "hint": HINTS[n], "here": n in here, "blank": {"verify": ""}, "tests": True}
+              for n, s in SOURCES.items()] if editable else []) + (
+        _plugin_kinds(here) if plugins_editable else [])
     return {
         "plugins": plugs,
         "managed": [{"role": m.role, "title": m.title, "engine": SOURCES[m.source].title,
@@ -534,13 +546,13 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                      "poll": last_poll(m.source, fresh, failed) if m.state == "polled" else None}
                     for m in settings.managed],
         "failed": sorted(failed),
-        "rows": rows, "unlisted": unlisted, "owned": owned, "editable": editable, "open": src.open_to_all(env),
+        "rows": rows, "unlisted": unlisted, "owned": owned, "editable": editable,
+        "open": src.open_to_all(env), "built_in": len(rows) > len(plugin_rows),
+        "plugins_editable": plugins_editable and bool(kinds or plugin_rows),
         "allowed": src.editable(env), "override": src.OVERRIDE,
         "held": held, "any_host": settings.allowed_hosts is None,
         "without": src.titles(held.without) if held and held.without else "",
-        "kinds": [{"name": n, "title": s.title, "parts": PARTS[n], "example": EXAMPLES[n],
-                   "hint": HINTS[n], "here": n in here, "blank": {"verify": ""}, "tests": True}
-                  for n, s in SOURCES.items()] + _plugin_kinds(here),
+        "kinds": kinds,
         "default_check": check_text(settings.tls_verify, True),
         "locked": {src.title(n): why for n, why in settings.unusable.items()},
         "locked_webhooks": locked_webhooks(conn, env),

@@ -5,7 +5,7 @@
   <h3 id="h-sources"{% if solo %} class="sr"{% endif %}>Data sources</h3>
   {% if not solo %}<p class="help">The tools patchbay reads from. It never changes anything in them.</p>{% endif %}
   <div id="live-sources" data-live>
-  {% if sources.open and (sources.owned or sources.editable) %}
+  {% if sources.open and (sources.owned or sources.plugins_editable) %}
   {% call box("⚠ Anyone who can open patchbay can change these", "opensources") %}
     <p>Sign-in is off, and <span class="mono">{{ sources.override }}</span> is on. They still can't
     see a saved credential, or send it to another address.
@@ -39,7 +39,8 @@
     in your env file to let everyone edit them. Then restart patchbay.</p>
   {% endcall %}
   {% elif sources.held %}
-  {% call box("These sources are still in your env file" if sources.rows or sources.without else "You can't add data sources yet", "sourcesheld") %}<p>{{ sources.held }}</p>
+  {% call box("Your built-in sources are still in your env file" if sources.built_in or sources.without else "You can't add a built-in source yet", "sourcesheld") %}<p>{{ sources.held }}</p>
+    {% if sources.plugins_editable %}<p>You can still set up a plugin here. Its settings are never in the env file.</p>{% endif %}
     {% if sources.without %}<p><button type="button" class="go" data-do="start" data-without='{{ sources.held.without|tojson }}'>Go on without {{ sources.without }}</button>
     <span class="msg" role="alert"></span></p>{% endif %}{% endcall %}
   {% endif %}
@@ -83,7 +84,7 @@
       <td class="wrap" data-l="State">{% if p.failed_check %}{{ chipped(p.error) }}
         {%- elif p.error %}{{ chipped("not loaded: " ~ p.error) }}
         {%- elif p.configured %}loaded and polled
-        {%- elif p.declares and not p.here %}loaded <span class="muted">(not set up{% if sources.editable %}: select Add a source{% endif %})</span>
+        {%- elif p.declares and not p.here %}loaded <span class="muted">(not set up{% if sources.plugins_editable %}: select Add a source{% endif %})</span>
         {%- else %}loaded <span class="muted">(not configured, so not polled)</span>{% endif %}</td>
       <td class="wrap" data-l="Last poll">{% if p.configured %}{{ last_poll(p.poll) }}{% else %}<span class="muted">none</span>{% endif %}</td>
     </tr>
@@ -106,7 +107,7 @@
       <tr class="row" id="row-{{ r.name }}" data-kind="{{ r.name }}" data-id="{{ r.id }}"
           data-text="{{ r.text }}" data-title="{{ r.title }}" {% if r.saved %}data-saved{% endif %}
           {% if r.plugin %}data-parts="{{ r.parts | join(" ") }}"{% endif %}
-          {% if sources.editable and r.editable %}data-inputs='{{ r.inputs | tojson }}'{% endif %}>
+          {% if r.editable %}data-inputs='{{ r.inputs | tojson }}'{% endif %}>
         <td data-l="Source">{{ r.title }}</td>
         <td class="wrap" data-l="Address"><span class="mono">{{ r.address }}</span>{% if r.app_id %} <span class="muted">app {{ r.app_id }}</span>{% endif %}
           {%- if r.others %} <span class="muted">{{ r.others | join(", ") }}</span>{% endif %}
@@ -119,10 +120,8 @@
         <td class="wrap" data-l="Last poll">{% if r.state == "unused" %}{{ chipped("not in use: the plugin isn't installed, didn't load, or declares no settings. Its settings stay until you delete them") }}
           {%- else %}{{ last_poll(r.poll) }}{% endif %}</td>
         {% if notes %}<td class="note muted" data-l="Note">{{ r.note }}</td>{% endif %}
-        <td class="acts">{% if sources.editable %}
-          {% if r.editable %}<button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.title }}">Edit</button>{% endif %}
-          <button type="button" class="lk del" data-do="delete" aria-label="Delete {{ r.title }}">Delete</button>
-          {% endif %}</td>
+        <td class="acts">{% if r.editable %}<button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.title }}">Edit</button>{% endif %}
+          {% if r.deletable %}<button type="button" class="lk del" data-do="delete" aria-label="Delete {{ r.title }}">Delete</button>{% endif %}</td>
       </tr>
       {% endfor %}
       </tbody>
@@ -134,7 +133,7 @@
     {% else %}<p class="none">None yet.</p>{% endif %}
   {% endif %}
   </div>
-  {% if sources.editable %}
+  {% if sources.plugins_editable %}
   <div class="slot"></div>
   <div class="foot">
     <span id="live-kinds" data-live>
@@ -142,7 +141,7 @@
     <button type="button" class="go" data-do="add">Add a source</button>
     <select data-kinds hidden aria-label="Source to add">{% for k in sources.kinds if not k.here %}
       <option value="{{ k.name }}">{{ k.title }}</option>{% endfor %}</select>
-    {% else %}<span class="muted allset">Every source that patchbay knows is set up.</span>{% endif %}
+    {% elif sources.editable %}<span class="muted allset">Every source that patchbay knows is set up.</span>{% endif %}
     </span>
     <span class="said" role="status"></span></div>
   {% for k in sources.kinds %}
