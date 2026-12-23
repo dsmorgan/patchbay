@@ -20,8 +20,8 @@ from . import (__version__, access, db, debug_proxy, device_view, dns_fallback, 
 from .collectors import all_collectors, available
 from . import sources
 from .data_modes import tighten_at_start
-from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings, private_from,
-                     read_poll_interval, stored_settings, unusable_sources)
+from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings, not_copied,
+                     private_from, read_poll_interval, stored_settings, unusable_sources)
 from .vault import KeyProblem, Vault, clean_up, key_file, locked_webhooks, protect_webhooks
 
 
@@ -268,6 +268,18 @@ def _hold_database(what: str) -> int | None:
     return premigrate.hold(environment().get("PATCHBAY_DB", "patchbay.db"), what)
 
 
+def _warn_not_copied() -> None:
+    """Say once, as a service starts, which lines of the env file patchbay
+    skips because they change how programs run (#664). Here and not in
+    load_settings, which every poll runs in a process of its own. Names
+    only, never values."""
+    env = environment()
+    if names := not_copied(env):
+        print(f"[warn] patchbay ignores these lines in the env file ({env.get('PATCHBAY_ENV', '.env')}), "
+              f"because they change how programs run: {', '.join(names)}. If you need one, set it "
+              "on the container instead", file=sys.stderr, flush=True)
+
+
 def _start_settings() -> None:
     """What both services do before they serve or poll: seed the settings on
     the first start (ADR-0005), make the key file, encrypt what an earlier
@@ -405,6 +417,7 @@ def cmd_poller(args: argparse.Namespace) -> int:
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
+    _warn_not_copied()
     _start_settings()
     targets = list(args.wait or [])
     try:
@@ -531,6 +544,7 @@ def cmd_web(args: argparse.Namespace) -> int:
         print("[warn] PATCHBAY_EXPECT is no longer supported and is ignored: "
               "silences replaced it in 0.24.0", file=sys.stderr)
     _announce_setup(settings, args.port)
+    _warn_not_copied()
     _start_settings()
     dns_fallback.install()      # the /graph proxy, /configs, and the Poll button (#307)
 
