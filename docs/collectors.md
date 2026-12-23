@@ -295,8 +295,10 @@ db.save_config(conn, source=NAME, device="fw1", document=config,
   - everything beside a name that says so, as in
     `{"name": "password", "value": "…"}`
   - every later item in a list, as in `["set", "password", "…"]`
-  - a text of several lines that holds a secret's name, a key block, or a hash
-  - in a single line, what follows a secret's name, and logins in URLs
+  - all of a key or a text that names a secret, as in `password 1234`, because
+    patchbay can't tell which part is the secret. Text such as
+    `aaa authentication login default` goes too
+  - logins and tokens in URLs, and a text that holds a key block or a hash
 - `secrets=["pin", …]` adds field names that are secrets in your source. It never
   turns a rule off.
 - **What nothing names stays readable.** Remove it before the call, or name its
@@ -305,7 +307,9 @@ db.save_config(conn, source=NAME, device="fw1", document=config,
   - a login without a scheme, such as `admin:…@host`
   - names and values in separate lists or rows, such as
     `{"columns": ["user", "password"], "rows": [["admin", "…"]]}`
-  - a secret that comes before its name, in a line or in a list of three or more
+  - an item before the name, in a list of three or more
+  - a value in one object whose name is in another, such as
+    `[{"name": "password"}, {"value": "…"}]`
   - a command's short option, such as `-p`
 - Leave out what changes on its own, such as a counter, a lease, or the time of
   the export. Each revision after the first raises the **config-changed** alert.
@@ -313,7 +317,7 @@ db.save_config(conn, source=NAME, device="fw1", document=config,
 - `keep` is the setting **Config versions to keep**. The call deletes your older
   revisions of that device past it.
 - `message` and `author` are optional: what the change was, and who made it. A
-  secret that they name is replaced too.
+  text that names a secret is replaced whole, such as `Change the password`.
 
 A device can have a history from more than one source. Each one is compared only
 with its own last revision. When someone removes your plugin, its history stays.
