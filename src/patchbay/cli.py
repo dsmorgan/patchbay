@@ -272,12 +272,14 @@ def _warn_not_copied() -> None:
     """Say once, as a service starts, which lines of the env file patchbay
     skips because they change how programs run (#664). Here and not in
     load_settings, which every poll runs in a process of its own. Names
-    only, never values."""
+    only, never values, and one with a line break or an escape code is
+    printed as Python would write it."""
     env = environment()
     if names := not_copied(env):
-        print(f"[warn] patchbay ignores these lines in the env file ({env.get('PATCHBAY_ENV', '.env')}), "
-              f"because they change how programs run: {', '.join(names)}. If you need one, set it "
-              "on the container instead", file=sys.stderr, flush=True)
+        shown = ", ".join(n if n.isascii() and n.isprintable() else ascii(n) for n in names)
+        print(f"[warn] patchbay doesn't use these lines in the env file ({env.get('PATCHBAY_ENV', '.env')}), "
+              f"because they change how programs run or aren't valid names: {shown}. If you need one, "
+              "set it in the environment that patchbay starts in", file=sys.stderr, flush=True)
 
 
 def _start_settings() -> None:

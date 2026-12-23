@@ -314,7 +314,7 @@ To replace an exported file with a newer export, add `--force`.
 patchbay copies the env file's other variables into its own environment, for
 [plugins that read their own](collectors.md) and for the libraries it uses: for example,
 `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`. A variable
-that the container already sets keeps the container's value.
+that patchbay's own environment already has keeps that value.
 
 It doesn't copy a variable that changes how programs run:
 
@@ -322,12 +322,12 @@ It doesn't copy a variable that changes how programs run:
 - the system's loader and C library: `LD_...`, `DYLD_...`, `GLIBC_TUNABLES`, `GCONV_PATH`
 - OpenSSL: `OPENSSL_...`, such as `OPENSSL_CONF`, and `SSLKEYLOGFILE`
 - the shell: `BASH_...`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `IFS`, `PS4`, `ZDOTDIR`
-- where programs and their settings are: `PATH`, `HOME`, `XDG_CONFIG_HOME`
-- git: `GIT_EXEC_PATH`, `GIT_CONFIG...`, `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`
+- where programs and your home folder are: `PATH`, `HOME`
 
 Both services name the ones they skip in the log when they start. If you need one,
-set it on the container, under `environment:` in `compose.override.yaml` or with
-`Environment=` in a Podman drop-in.
+set it in the environment that patchbay starts in: under `environment:` in
+`compose.override.yaml`, with `Environment=` in a Podman drop-in, or in the shell or
+service that starts an install from source.
 
 ### Poll interval
 
