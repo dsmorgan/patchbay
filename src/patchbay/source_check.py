@@ -13,6 +13,11 @@ dead addresses. Nothing in it can hold up the web server, and its memory goes
 back when it ends. An answer can't be large either (`BODY_MAX`, and
 `VSPHERE_MAX`, because pyVmomi uses about 65 times what it reads), nor
 compressed, because a small one could then grow a thousandfold.
+
+A plugin that declares settings can offer a test of its own (#644): its
+`test_connection` runs in that process, with only its own settings, and with
+the same limits on its `limits.poll_client`. Whatever it returns or prints is
+dropped, and what it raises is read for its class only.
 """
 
 from __future__ import annotations
@@ -21,17 +26,20 @@ import dataclasses
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
+from types import MappingProxyType
 from typing import Any, Callable, Iterator
 
 import httpx
 
-from . import limits
-from .collectors import opnsense, unifi, vsphere
+from . import limits, sources
+from .collectors import PLUGIN_ERRORS, load_one, opnsense, plugins, unifi, vsphere
 from .config import Settings
+from .plugin_settings import Values
 from .sources import SOURCES, BadCA
 
 LIMIT_S = 15.0
@@ -178,26 +186,27 @@ def _causes(e: BaseException | None) -> Iterator[BaseException]:
         e = e.__cause__ or e.__context__
 
 
-def explain(name: str, e: Exception) -> str:
-    title, chain = SOURCES[name].title, list(_causes(e))
+def explain(name: str, e: BaseException, title: str) -> str:
+    chain = list(_causes(e))
     # pyVmomi's are called vim.fault.InvalidLogin and so on
     kinds = {k.__name__.rpartition(".")[2] for c in chain for k in type(c).__mro__}
     ours = next((c for c in chain if isinstance(c, (_Wrong, limits.TooLarge, limits.Compressed,
                                                      BadCA))), None)
-    if isinstance(ours, _Wrong):
+    if isinstance(ours, _Wrong) and name in SOURCES:    # a plugin's could say anything
         return str(ours)
     if isinstance(ours, limits.TooLarge):
         return TOO_MUCH
     if isinstance(ours, limits.Compressed):
-        return VSPHERE_COMPRESSED
+        return VSPHERE_COMPRESSED if name in SOURCES else COMPRESSED
     if isinstance(ours, BadCA):
         return "patchbay can't use that CA file."
     if "FileNotFoundError" in kinds:
         return "patchbay can't find the CA file in PATCHBAY_TLS_VERIFY."
     if "MemoryError" in kinds:
         return TOO_MUCH
-    if isinstance(e, httpx.HTTPStatusError):
-        code = e.response.status_code
+    answer = next((c for c in chain if isinstance(c, httpx.HTTPStatusError)), None)
+    if answer is not None:
+        code = answer.response.status_code
         if code in (401, 403) or name == "unifi" and code == 400:
             return (f"The server answered, and refused the credential (HTTP {code}). Check it, "
                     "and what it has permission to read.")
@@ -228,16 +237,41 @@ def explain(name: str, e: Exception) -> str:
     return f"The test failed ({type(e).__name__})."
 
 
-def check(name: str, settings: Settings) -> tuple[bool, str]:
-    """Whether the source answers, and a sentence about it. No limit on time."""
+def check(name: str, settings: Settings, entry_point: str = "",
+          title: str = "") -> tuple[bool, str]:
+    """Whether the source answers, and a sentence about it. No limit on time.
+    A plugin has an entry point, to load it alone, and its title comes along."""
+    title = title or SOURCES[name].title
     try:
-        _probe(name, settings)
-    except Exception as e:      # every failure is an answer, none is a crash
-        return False, explain(name, e)
-    return True, f"Connected. {SOURCES[name].title} answered."
+        if name in SOURCES:
+            _probe(name, settings)
+        else:
+            limits.for_a_test(LIMIT_S, BODY_MAX)
+            load_one(entry_point, name).test_connection(settings)
+    except PLUGIN_ERRORS as e:      # every failure is an answer, none is a crash
+        return False, explain(name, e, title)
+    return True, f"Connected. {title} answered."
 
 
 # --- its own process --------------------------------------------------------------------
+
+# what a plugin's process needs of this one's environment. The rest can hold
+# the credentials of other sources, and of patchbay itself
+_ENV = re.compile(r"PATH|HOME|USER|LANG|LC_.*|TZ|TMPDIR|TEMP|TMP|SYSTEMROOT|VIRTUAL_ENV|"
+                  r"LD_LIBRARY_PATH|DYLD_.*|SSL_CERT_(FILE|DIR)|OPENSSL_.*|(HTTPS?|ALL|NO)_PROXY", re.I)
+
+
+def _asked(name: str, settings: Settings) -> tuple[dict, dict[str, str], str]:
+    """What the test's process gets: the source's own settings, its
+    environment, and a plugin's entry point."""
+    if name in SOURCES:
+        return {f: vars(settings)[f] for f in SOURCES[name].vars}, dict(os.environ), ""
+    mine = settings.plugins[name]
+    return ({"plugins": {name: {"values": dict(mine.values), "secrets": mine.secrets}}},
+            {k: v for k, v in os.environ.items() if _ENV.fullmatch(k)}
+            | {"PATCHBAY_ENV": os.devnull},
+            next(p["name"] for p in plugins() if p["collector"] == name))
+
 
 def run(name: str, settings: Settings) -> tuple[bool, str]:
     """`check` in a process that gets this one source, through a pipe: other
@@ -245,15 +279,17 @@ def run(name: str, settings: Settings) -> tuple[bool, str]:
     if not _running.acquire(blocking=False):
         raise Busy
     try:
-        ask = {f: vars(settings)[f] for f in SOURCES[name].vars}
+        ask, env, entry_point = _asked(name, settings)
         ask["tls_verify"] = settings.tls_verify
         ask["source_verify"] = {k: v for k, v in settings.source_verify.items() if k == name}
         # this process's own path and -P: without them, Python would import what
         # it finds in the working directory first
         done = subprocess.run([sys.executable, "-P", "-m", "patchbay.source_check"],
-                              env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))},
-                              input=json.dumps([name, ask]).encode(), stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=LIMIT_S)
+                              env={**env, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))},
+                              input=json.dumps(
+                                  [name, ask, entry_point, sources.title(name)]).encode(),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=LIMIT_S)
         if done.returncode:
             _log.warning("a connection test ended with exit code %d", done.returncode)
             return False, BROKEN
@@ -275,9 +311,15 @@ def main() -> None:
         import resource
 
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_MAX, MEMORY_MAX))
-    name, ask = json.load(sys.stdin)
+    name, ask, entry_point, title = json.load(sys.stdin)
+    # the answer goes where nothing that a plugin prints can
+    answer = os.fdopen(os.dup(1), "w")
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    ask["plugins"] = {n: Values(MappingProxyType(v["values"]), tuple(v["secrets"]))
+                      for n, v in ask.get("plugins", {}).items()}
     blank = dict.fromkeys(f.name for f in dataclasses.fields(Settings))
-    print(json.dumps(check(name, Settings(**{**blank, **ask}))))
+    answer.write(json.dumps(check(name, Settings(**{**blank, **ask}), entry_point, title)))
+    answer.flush()
 
 
 if __name__ == "__main__":

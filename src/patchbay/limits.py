@@ -225,6 +225,14 @@ def poll_client(settings: Any, name: str, timeout: float) -> httpx.Client:
                    POLL_MAX)
 
 
+def for_a_test(answer_s: float, most: int) -> None:
+    """Hold every later poll_client of this process to these limits. Only the
+    process that tests a plugin's connection calls it (source_check.py)."""
+    global ANSWER_S, POLL_S, POLL_MAX, POLL_TOTAL
+    ANSWER_S = POLL_S = answer_s
+    POLL_MAX = POLL_TOTAL = most
+
+
 def page_client(settings: Any, name: str, timeout: float | httpx.Timeout,
                 **more: Any) -> httpx.Client:
     """For something that someone waits for. The read timeout is also the limit

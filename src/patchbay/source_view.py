@@ -4,6 +4,10 @@ what may be typed in them, and the edits (ADR-0005 rules 4 and 5).
 A saved credential never reaches the page. Its inputs start empty, and an
 empty one keeps what is saved. settings_store decides when that isn't enough
 (`merge_credentials`); this module puts the refusal beside the right inputs.
+
+A plugin that declares settings (#644) gets the same form and the same edits.
+Its inputs come from its declaration, and their names start with OWN, so that
+none can pass for one of patchbay's.
 """
 
 from __future__ import annotations
@@ -16,8 +20,9 @@ from urllib.parse import quote
 
 import httpx
 
-from . import attention, db, managed as eng, settings_store as store, sources as src
-from .collectors import all_collectors, check_configured, plugins as found_plugins
+from . import (attention, db, managed as eng, plugin_settings as declared, settings_store as store,
+               source_kinds, sources as src)
+from .collectors import all_collectors, check_configured, plugins as found_plugins, tests_itself
 from .source_kinds import title_of
 from .config import Settings
 from .settings_view import FIX, TEXT_MAX, Refused, _hash
@@ -51,8 +56,22 @@ HINTS = {
     "vsphere": "A vCenter or an ESXi host. A read-only account is enough.",
 }
 URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
+OWN, DROP = "own.", "drop."      # a plugin's input, and the one that deletes a saved secret
 AGAIN = "Enter this again. patchbay doesn't send a saved one to a new address, or without " \
         "the certificate check it was saved with."
+AGAIN_PLUGIN = "Enter this again. patchbay sends a saved one only with the settings and the " \
+               "certificate check it was saved with."
+
+
+def known(name: str) -> bool:
+    """Whether a request may name this source: a built-in one, or a name that a
+    plugin can have. The entry of a plugin that is gone can still be deleted,
+    and each edit checks the rest."""
+    return name in SOURCES or bool(re.fullmatch(r"[a-z][a-z0-9-]{0,39}", name))
+
+
+def testable(name: str) -> bool:
+    return name in SOURCES or tests_itself(name)
 
 
 def source_id(entry: Mapping[str, Any] | None,
@@ -65,7 +84,12 @@ def source_id(entry: Mapping[str, Any] | None,
 
 
 def _find(doc: Mapping[str, Any], name: str) -> dict | None:
-    return next((e for e in doc.get("sources", ()) if e["source"] == name), None)
+    return next((e for e in doc.get(_list(name), ()) if e["source"] == name), None)
+
+
+def _list(name: str) -> str:
+    """The setting that a source's entry is in."""
+    return "sources" if name in SOURCES else "plugins"
 
 
 def _check_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
@@ -74,37 +98,19 @@ def _check_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     entry = _find(doc, name)
     if source_id(entry, saved) == rid:
         return entry
-    title = SOURCES[name].title
+    title = src.title(name)
     if entry is None:
         raise Refused(f"{title} was deleted after you opened the page.", stale=True)
     raise Refused(f"{title} was changed after you opened the page.", stale=True, now={
-        "id": source_id(entry, saved), "text": store.describe("sources", entry)})
+        "id": source_id(entry, saved), "text": store.describe(_list(name), entry)})
 
 
 # --- what someone typed -------------------------------------------------------------
 
 def _address(name: str, text: str) -> str:
     """A typed address, checked, or ValueError with a sentence."""
-    example = f"such as {EXAMPLES[name]}"
-    url = text
-    if name in URLS and not re.match("https?://", text):
-        raise ValueError(f"Start with http:// or https://, {example}.")
-    if "://" not in text:
-        url = f"https://{text}"
-    elif name == "vsphere":
-        raise ValueError(f"Enter only the name, {example}.")
-    try:
-        parsed = httpx.URL(url)
-        src.check_address(text)
-    except httpx.InvalidURL:
-        raise ValueError(f"Enter an address, {example}.") from None
-    except ValueError as e:
-        raise ValueError(f"This {e}.") from None
-    if parsed.scheme not in ("http", "https") or not parsed.host or re.search(r"[\s\\]", text):
-        raise ValueError(f"Enter an address, {example}.")
-    if "://" not in text and parsed.path not in ("", "/"):
-        raise ValueError(f"Enter only the name, {example}.")
-    return text
+    return src.typed_address(text, EXAMPLES[name],
+                             True if name in URLS else False if name == "vsphere" else None)
 
 
 def _secret(name: str, part: str, text: str) -> str:
@@ -118,15 +124,91 @@ def _secret(name: str, part: str, text: str) -> str:
     return text
 
 
+def _texts(typed: Any) -> tuple[dict[str, str], dict[str, str]]:
+    """The inputs as text, and what is wrong with the ones that are too long."""
+    if not isinstance(typed, dict) or not all(isinstance(v, str) for v in typed.values()):
+        raise Refused("Nothing was saved: the request isn't one this page sends.")
+    return ({k: v if len(v) <= TEXT_MAX else "" for k, v in typed.items()},
+            {k: f"This is longer than {TEXT_MAX} characters." for k in typed
+             if len(typed[k]) > TEXT_MAX})
+
+
+def _shared(text: Mapping[str, str], old: Mapping[str, Any] | None, entry: dict[str, Any],
+            errors: dict[str, str]) -> None:
+    """Add to `entry` what every source has: a certificate check and a note."""
+    verify = text.get("verify", "")
+    if verify in ("on", "off"):
+        entry["verify_certificate"] = verify == "on"
+    elif verify == "file":
+        path = text.get("ca_file", "").strip()
+        if not path.startswith("/") and (old or {}).get("verify_certificate") != path or not path:
+            errors.setdefault("ca_file", "Enter the file's full path where patchbay runs, "
+                                         "such as /data/ca.pem.")
+        entry["verify_certificate"] = path
+    if text.get("note", "").strip():
+        entry["note"] = text["note"]
+
+
+def _checked(name: str, entry: dict[str, Any], errors: dict[str, str]) -> dict:
+    """The entry as it is stored, or Refused naming each input to fix."""
+    if not errors:
+        try:
+            return store.check_entry(_list(name), entry)
+        except store.BadField as e:
+            field = "ca_file" if e.field == "verify_certificate" else e.field
+            errors = {field: f"This {e.why}."}
+    raise Refused(FIX, errors)
+
+
+def read_plugin(name: str, typed: Any, old: Mapping[str, Any] | None,
+                saved: Iterable[str]) -> tuple[dict, dict[str, str | None]]:
+    """read_source for a plugin that declares settings. `saved` names the
+    secrets that it has. A value of the old entry that this version of the
+    plugin doesn't declare stays in it, for the version that does."""
+    fields = src.plugin_fields(name)
+    if not fields:
+        raise Refused("Nothing was saved: that plugin isn't installed, didn't load, or declares no "
+                      "settings.")
+    text, errors = _texts(typed)
+    was = (old or {}).get("settings", {})
+    settings = {k: was[k] for k in store.unused_values(old)} if old else {}
+    entered: dict[str, str | None] = {}
+    for f in fields:
+        at, given = OWN + f.name, text.get(OWN + f.name, "")
+        try:
+            if isinstance(f, declared.Secret):
+                drop = text.get(DROP + f.name) == "on" and not f.required
+                if given and drop:
+                    raise ValueError("Either enter this, or select to delete the saved one.")
+                if given:
+                    entered[f.name] = declared.check_secret(given)
+                elif drop:
+                    entered[f.name] = None
+                elif f.required and f.name not in saved:
+                    raise ValueError("Fill this in.")
+                continue
+            v = declared.check_value(f, given == "on" if isinstance(f, declared.Switch) else given)
+            if declared.missing(f, v):
+                raise ValueError("Fill this in.")
+        except ValueError as e:
+            errors.setdefault(at, str(e))
+            continue
+        # the default of a field that is new in this version isn't a change,
+        # which would ask for the credential again
+        if old is None or f.name in was or v != f.default:
+            settings[f.name] = v
+    entry: dict[str, Any] = {"source": name, "settings": settings}
+    if (old or {}).get("secret_env"):
+        entry["secret_env"] = old["secret_env"]
+    _shared(text, old, entry, errors)
+    return _checked(name, entry, errors), entered
+
+
 def read_source(name: str, typed: Any, old: Mapping[str, Any] | None,
                 has_saved: bool) -> tuple[dict, dict[str, str] | None]:
     """The entry and the credential that the typed inputs spell, or Refused
     naming each input to fix. None for the credential deletes a saved one."""
-    if not isinstance(typed, dict) or not all(isinstance(v, str) for v in typed.values()):
-        raise Refused("Nothing was saved: the request isn't one this page sends.")
-    text = {k: v if len(v) <= TEXT_MAX else "" for k, v in typed.items()}
-    errors = {k: f"This is longer than {TEXT_MAX} characters." for k in typed
-              if len(typed[k]) > TEXT_MAX}
+    text, errors = _texts(typed)
     entered: dict[str, str] = {}
     # a login typed in the address is a credential like any other
     address, login = src.split_login(text.get("address", "").strip())
@@ -149,17 +231,7 @@ def read_source(name: str, typed: Any, old: Mapping[str, Any] | None,
                 old is None or entry["app_id"] != old.get("app_id")):
             errors.setdefault("app_id", "Enter the app ID, such as patchbay."
                               if entry["app_id"] else "Fill this in.")
-    verify = text.get("verify", "")
-    if verify in ("on", "off"):
-        entry["verify_certificate"] = verify == "on"
-    elif verify == "file":
-        path = text.get("ca_file", "").strip()
-        if not path.startswith("/") and (old or {}).get("verify_certificate") != path or not path:
-            errors.setdefault("ca_file", "Enter the file's full path where patchbay runs, "
-                                         "such as /data/ca.pem.")
-        entry["verify_certificate"] = path
-    if text.get("note", "").strip():
-        entry["note"] = text["note"]
+    _shared(text, old, entry, errors)
     for part in PARTS[name]:
         if text.get(part, ""):
             try:
@@ -182,17 +254,16 @@ def read_source(name: str, typed: Any, old: Mapping[str, Any] | None,
         entered = None
     elif not has_saved:
         errors |= {p: "Fill this in." for p in src.missing_parts(name, entered) if p not in errors}
-    if not errors:
-        try:
-            return store._check_entry(store.SETTINGS["sources"], entry), entered
-        except store.BadField as e:
-            field = "ca_file" if e.field == "verify_certificate" else e.field
-            errors = {field: f"This {e.why}."}
-    raise Refused(FIX, errors)
+    return _checked(name, entry, errors), entered
 
 
 def needs_again(name: str) -> Refused:
     """Rule 5's refusal, beside each part to enter."""
+    if name not in SOURCES:
+        return Refused(
+            "Enter the credential again. You changed a setting that it was saved with, or how "
+            "patchbay checks the server, or patchbay can't read the saved one.",
+            {OWN + p: AGAIN_PLUGIN for p in src.plugin_secrets(name)})
     return Refused(
         "Enter the credential again. You changed where patchbay sends it or how it checks the "
         "server, or patchbay can't read the saved one.",
@@ -201,28 +272,44 @@ def needs_again(name: str) -> Refused:
 
 # --- the edits ------------------------------------------------------------------------
 
+def _saved_parts(vault: Vault, entry: Mapping[str, Any] | None,
+                 saved: Mapping[str, tuple[str, str]]) -> Iterable[str]:
+    """The names of the secrets that a plugin has saved. A plugin's new version
+    can declare one that isn't."""
+    if entry is None or entry["source"] not in saved:
+        return ()
+    try:
+        return vault.open(src.target(entry), saved[entry["source"]][0])
+    except KeyProblem:      # merge_credentials asks for every one
+        return src.plugin_secrets(entry["source"])
+
+
 def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name: str, rid: str,
-         typed: Any, managed: Iterable[str] = ()) -> tuple[dict[str, Any], dict[str, dict | None]]:
+         typed: Any, vault: Vault, managed: Iterable[str] = (),
+         ) -> tuple[dict[str, Any], dict[str, dict | None]]:
     """For settings_store.change_sources: add or change a source. A source
     that the stack manages takes no new entry: it is the engine's."""
     old = _check_id(doc, saved, name, rid)
     if old is None and name in managed:
         raise Refused(f"{SOURCES[name].title} is managed by the stack file, so patchbay reads "
                       "its address and credential from the stack. Nothing was saved.")
-    entry, entered = read_source(name, typed, old, name in saved)
-    entries = [e for e in doc.get("sources", ()) if e["source"] != name]
-    at = doc["sources"].index(old) if old else len(entries)
+    entry, entered = (read_source(name, typed, old, name in saved) if name in SOURCES else
+                      read_plugin(name, typed, old, _saved_parts(vault, old, saved)))
+    where = _list(name)
+    entries = [e for e in doc.get(where, ()) if e["source"] != name]
+    at = doc[where].index(old) if old else len(entries)
     entries.insert(at, entry)
     # {} is "nothing typed"; a source without a credential to keep needs none
-    return {**doc, "sources": entries}, {} if entered == {} else {name: entered}
+    return {**doc, where: entries}, {} if entered == {} else {name: entered}
 
 
 def remove(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name: str,
            rid: str) -> tuple[dict[str, Any], dict]:
     """For settings_store.change_sources: remove a source and its credential."""
     if _check_id(doc, saved, name, rid) is None:
-        raise Refused(f"{SOURCES[name].title} is already deleted.", stale=True)
-    return {**doc, "sources": [e for e in doc["sources"] if e["source"] != name]}, {}
+        raise Refused(f"{src.title(name)} is already deleted.", stale=True)
+    where = _list(name)
+    return {**doc, where: [e for e in doc[where] if e["source"] != name]}, {}
 
 
 def candidate(stored: store.Stored, env: Mapping[str, str], name: str, rid: str, typed: Any,
@@ -230,13 +317,14 @@ def candidate(stored: store.Stored, env: Mapping[str, str], name: str, rid: str,
     """The fields of Settings for a test of what is typed, saved or not. It
     goes through the same checks as a save, so a test can't send a saved
     credential anywhere that a poll doesn't. Writes nothing."""
-    if "sources" not in stored.doc and src.from_env(env)[0]:
+    if name in SOURCES and "sources" not in stored.doc and src.from_env(env)[0]:
         raise store.SourcesLocked("Data sources are in your env file.")
     old = {"sources": [], **stored.doc}
-    new, entered = save(old, stored.credentials, name, rid, typed)
-    vault, entry = Vault(env), _find(new, name)
-    merged, again = store.merge_credentials(vault, stored.credentials, old["sources"],
-                                            new["sources"], entered)
+    vault = Vault(env)
+    new, entered = save(old, stored.credentials, name, rid, typed, vault)
+    entry = _find(new, name)
+    merged, again = store.merge_credentials(vault, stored.credentials, store.source_entries(old),
+                                            store.source_entries(new), entered)
     if name in merged or name in again:
         credential = merged.get(name) or again.get(name) or {}
     elif name in stored.credentials:
@@ -249,6 +337,9 @@ def candidate(stored: store.Stored, env: Mapping[str, str], name: str, rid: str,
     verify = {k: v for k, v in settings.source_verify.items() if k != name}
     if "verify_certificate" in entry:
         verify[name] = entry["verify_certificate"]
+    if name not in SOURCES:
+        values, _ = declared.resolve(src.plugin_fields(name), entry["settings"], credential)
+        return {"plugins": {name: values}, "source_verify": verify}
     return {**src.fields(entry, credential), "source_verify": verify}
 
 
@@ -299,13 +390,78 @@ def check_text(verify: bool | str | None, default: bool | str) -> str:
     return f"{text} (default)" if verify is None else text
 
 
+def _plugin_inputs(fields: Iterable[declared.Field],
+                   settings: Mapping[str, Any]) -> dict[str, str]:
+    """What a plugin's own inputs start with. A value that this version of it
+    doesn't take starts empty, and a secret always does."""
+    out = {}
+    for f in fields:
+        if isinstance(f, declared.Secret):
+            continue
+        try:
+            v = declared.current(f, settings)
+        except ValueError:
+            v = ""
+        out[OWN + f.name] = ("on" if v else "") if isinstance(f, declared.Switch) else v
+    return out
+
+
 def _inputs(entry: Mapping[str, Any]) -> dict[str, str]:
     """What an editor starts with. Never any part of a credential."""
     verify = entry.get("verify_certificate")
-    return {"address": entry["address"], "app_id": entry.get("app_id", ""),
-            "verify": "" if verify is None else "on" if verify is True
+    own = ({"address": entry["address"], "app_id": entry.get("app_id", "")}
+           if entry["source"] in SOURCES else
+           _plugin_inputs(src.plugin_fields(entry["source"]) or (), entry["settings"]))
+    return {**own, "verify": "" if verify is None else "on" if verify is True
             else "off" if verify is False else "file",
             "ca_file": verify if isinstance(verify, str) else "", "note": entry.get("note", "")}
+
+
+def _plugin_rows(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
+                 settings: Settings, failed: Mapping[str, str]) -> list[dict[str, Any]]:
+    """The plugins that someone set up, for the same table as the built-in
+    sources. One that isn't installed anymore stays, marked as not in use."""
+    known, fresh, rows = source_kinds.read(conn), attention.source_freshness(conn, settings), []
+    for e in doc.get("plugins", ()):
+        name, fields = e["source"], src.plugin_fields(e["source"])
+        saved = name in stored.credentials
+        used = {f.name: f for f in fields or ()}
+        shown = [(used.get(k), k, v) for k, v in e["settings"].items() if v != ""]
+        state = ("unused" if not fields else "unreadable" if name in settings.unusable else
+                 "missing" if name in settings.incomplete else
+                 "saved" if saved and src.plugin_secrets(name) else "none")
+        mine = settings.plugins.get(name)
+        rows.append({
+            "name": name, "plugin": True, "title": src.title(name) if fields else known.title(name),
+            "id": source_id(e, stored.credentials), "state": state, "saved": saved,
+            "address": ", ".join(v for f, _, v in shown if isinstance(f, declared.Address)),
+            # all of them for one that isn't in use, to see what Delete removes
+            "others": [f"{f.label if f else k}: {declared.show(f, v)}" for f, k, v in shown
+                       if (f or not fields) and not isinstance(f, declared.Address)],
+            "unused": [k for f, k, _ in shown if not f] if fields else [],
+            "why": settings.incomplete.get(name, ""),
+            # the secrets that have a saved value, for the editor to say so
+            "parts": [OWN + p for p in src.plugin_secrets(name)
+                      if saved and (mine is None or mine.values.get(p))],
+            "check": check_text(e.get("verify_certificate"), settings.tls_verify),
+            "unchecked": settings.source_verify.get(name, settings.tls_verify) is False,
+            "note": e.get("note", ""), "text": store.describe(
+                "plugins", {k: v for k, v in e.items() if k != "note"}),
+            "editable": bool(fields), "inputs": _inputs(e),
+            "poll": last_poll(name, fresh, failed) if fields and state != "unreadable" else None})
+    return rows
+
+
+def _plugin_kinds(here: Iterable[str]) -> list[dict[str, Any]]:
+    """What the form needs of each installed plugin that declares settings."""
+    return [{"name": n, "title": src.title(n), "plugin": True, "hint": f"The plugin {n}.",
+             "here": n in here, "tests": tests_itself(n),
+             "fields": [{"name": f.name, "label": f.label, "help": f.help,
+                         "kind": type(f).__name__, "required": getattr(f, "required", True),
+                         "example": getattr(f, "example", ""),
+                         "options": list(getattr(f, "options", {}).items())} for f in fields],
+             "blank": {"verify": "", **_plugin_inputs(fields, {})}}
+            for n in sorted(all_collectors()) if (fields := src.plugin_fields(n))]
 
 
 def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
@@ -330,7 +486,6 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
             "note": e.get("note", ""), "text": store.describe(
                 "sources", {k: v for k, v in e.items() if k != "note"}),
             "saved": name in stored.credentials, "inputs": _inputs(e)})
-    rows.sort(key=lambda r: r["title"].lower())
     allowed = src.editable(env) and not blocked
     held = None if owned or not allowed else store.why_not_moved(conn, env) or (
         store.Held("They move with the next poll.") if entries else None)
@@ -347,11 +502,15 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     fresh = attention.source_freshness(conn, settings)
     failed = failed_polls(conn, settings, [p["collector"] for p in found if p["collector"]])
     for r in rows:
+        r["editable"] = True
         r["poll"] = last_poll(r["name"], fresh, failed) if r["state"] in ("saved", "none") else None
-    # third-party collectors configure themselves and have no SOURCES entry;
-    # list them read-only. Their own checks and messages are not trusted:
-    # a check that raises shows its class only, and a load error does too.
-    unusable = getattr(settings, "unusable", {})
+    rows += _plugin_rows(conn, stored, doc, settings, failed)
+    rows.sort(key=lambda r: r["title"].lower())
+    here |= {r["name"] for r in rows}
+    # every plugin that is installed, whether or not it can be set up here. Their
+    # own checks and messages are not trusted: a check that raises shows its
+    # class only, and a load error does too.
+    unusable = {**settings.unusable, **settings.incomplete}
     plugs = []
     for p in sorted(found, key=lambda p: p["name"]):
         n, error, configured = p["collector"], p["error"], False
@@ -363,7 +522,8 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         plugs.append({"name": p["name"], "target": p["target"], "error": error,
                       "title": title_of(all_collectors()[n]) if n else None,
                       "failed_check": bool(error) and bool(n),
-                      "configured": configured,
+                      "configured": configured, "declares": bool(n and src.plugin_fields(n)),
+                      "here": n in here,
                       "poll": last_poll(n, fresh, failed) if configured else None})
     return {
         "plugins": plugs,
@@ -378,8 +538,9 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         "held": held, "any_host": settings.allowed_hosts is None,
         "without": src.titles(held.without) if held and held.without else "",
         "kinds": [{"name": n, "title": s.title, "parts": PARTS[n], "example": EXAMPLES[n],
-                   "hint": HINTS[n], "here": n in here} for n, s in SOURCES.items()],
+                   "hint": HINTS[n], "here": n in here, "blank": {"verify": ""}, "tests": True}
+                  for n, s in SOURCES.items()] + _plugin_kinds(here),
         "default_check": check_text(settings.tls_verify, True),
-        "locked": {SOURCES[n].title: why for n, why in settings.unusable.items()},
+        "locked": {src.title(n): why for n, why in settings.unusable.items()},
         "locked_webhooks": locked_webhooks(conn, env),
     }

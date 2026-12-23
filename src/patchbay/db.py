@@ -18,7 +18,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 from urllib.parse import quote
 
 from . import redact, release, upgrade_notes
@@ -2115,6 +2115,16 @@ def save_raw(conn: sqlite3.Connection, *, source: str, endpoint: str, payload: A
         "INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) VALUES (?, ?, ?, ?)",
         (source, endpoint, now(), json.dumps(_scrub_payload(payload))),
     )
+
+
+def mask_raw(conn: sqlite3.Connection, source: str, since: float,
+             mask: Callable[[str], str]) -> None:
+    """Pass the raw payloads that `source` saved since then through `mask`,
+    in the poll's transaction. Never commits."""
+    for row, text in conn.execute("SELECT id, payload FROM raw_payloads WHERE source = ? "
+                                  "AND fetched_at >= ?", (source, since)).fetchall():
+        if (masked := mask(text)) != text:
+            conn.execute("UPDATE raw_payloads SET payload = ? WHERE id = ?", (masked, row))
 
 
 # how long raw_payloads keeps a listing's older payloads (#208). It kept a

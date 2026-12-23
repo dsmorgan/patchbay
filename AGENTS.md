@@ -312,6 +312,13 @@ positions, deleting a snapshot or stored config history, sign-in, and
   without a request (`collectors.Unusable`). Pass `settings.verify_for(name)` to
   every client, and never follow redirects. **Test connection** runs in its own process
   (`source_check.run`), because only killing it bounds what a hostile server can do.
+- **A plugin's declared settings** (#644, ADR-0008) are in the `plugins` setting, and its
+  credential is in `source_credentials`, under the same rules and by the same code.
+  `plugin_settings.py` has the fields. Every setting that isn't a secret counts as its
+  address (`sources.place`). Read a value only as what the plugin declares *now*
+  (`plugin_settings.resolve`): a secret from the credential, the rest from the entry. A text that
+  became a secret is dropped on every read (`settings_store.without_secrets`) until `_settle`
+  encrypts it. Nothing shows the plugin's own text without escaping, or its exceptions' at all.
 - **Config backup logins** (#356, ADR-0007): a login's password is in
   `login_secrets`, encrypted for the devices and addresses it was saved for
   (`settings_store.login_targets`); taking a device away narrows it, and

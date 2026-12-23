@@ -12,12 +12,14 @@ class Collector(Protocol):
     kind: str                                              # optional: what kind of source it is
     title: str                                             # optional: what the pages call it
     contract_version: int                                  # optional: the contract it needs
-    def configured(self, settings) -> bool: ...            # env vars present?
+    settings_fields: tuple                                 # optional: the settings it needs
+    def configured(self, settings) -> bool: ...            # optional with settings_fields
     def collect(self, settings, conn) -> str: ...          # one poll cycle
 ```
 
-- `configured` decides activation. A deployment that doesn't set your
-  variables never runs your code — absence must be silent, not an error.
+- `configured` decides activation. With [declared settings](#declare-your-settings),
+  patchbay decides, and you can leave it out. A deployment that doesn't set yours
+  up never runs your code — absence must be silent, not an error.
 - `collect` runs inside a transaction the caller manages: it is committed
   after your return and **rolled back if you raise**. Raise freely on API
   failure — a half-finished collection must never land. Never call
@@ -123,6 +125,7 @@ needs an upgrade.
 |---|---|
 | 1 | `name`, `configured`, `collect`, and `poll_mode` |
 | 2 | `kind`, `title`, and `contract_version` ([#641](https://github.com/dsmorgan/patchbay/issues/641)), and [`db.save_passthroughs`](#pass-throughs) ([#642](https://github.com/dsmorgan/patchbay/issues/642)) |
+| 3 | `settings_fields`, `settings.values_for`, and `test_connection` ([#644](https://github.com/dsmorgan/patchbay/issues/644)) |
 
 Until patchbay 1.0, a minor release can change the contract, and the changelog
 says how. From 1.0, a minor release only adds to it.
@@ -535,12 +538,93 @@ only drops the label.
 ## Configuration
 
 Core settings arrive as the `settings` dataclass, which has each built-in source's
-address and credential, whether they're in the database or the env file. A
-third-party collector's own knobs are plain environment variables — read them via `os.environ` in
-`configured()`/`collect()` and document them in your package's README. Keep
-the naming convention: `<SOURCE>_URL`, `<SOURCE>_TOKEN`, …. patchbay copies the env
-file's variables into `os.environ`, except those of the built-in sources, so read
-those from `settings`.
+address and credential, whether they're in the database or the env file.
+
+### Declare your settings
+
+List what your plugin needs, and patchbay shows the form under **Settings > Data
+sources**, stores the values, encrypts the secrets, and gives them to you:
+
+```python
+from patchbay.limits import poll_client
+from patchbay.plugin_settings import Address, Secret, Switch
+
+class AcmeCollector:
+    name = "acme"
+    title = "Acme IPAM"
+    contract_version = 3
+    settings_fields = (
+        Address("address", "Address", example="https://acme.example.net"),
+        Secret("token", "API token", help="Create a read-only token in Acme."),
+        Switch("archived", "Read archived subnets too"),
+    )
+
+    def _subnets(self, settings):
+        mine = settings.values_for(self.name)
+        with poll_client(settings, self.name, timeout=20) as client:
+            r = client.get(f"{mine['address']}/subnets", headers={"X-Token": mine["token"]})
+            r.raise_for_status()
+            return r.json()
+
+    def test_connection(self, settings):        # optional
+        self._subnets(settings)
+
+    def collect(self, settings, conn): ...
+```
+
+`settings.values_for(self.name)` is a read-only mapping from each field's name to its
+value: `True` or `False` for a `Switch`, text for the rest, and `None` for one that isn't
+set. It's empty until someone sets your source up, and `collect` runs only when every
+required field has a value.
+
+| Field | What it takes |
+|---|---|
+| `Address` | a URL that starts with `http://` or `https://`, without a login. With `bare=True`, a name or an IP address, with an optional port |
+| `Text` | one line of text |
+| `Choice` | one of `options`, a dict from each value to what the form calls it |
+| `Switch` | on or off |
+| `Secret` | a password or a token, or a user name that you don't want shown |
+
+Each takes a `name` (lowercase letters, digits, and underscores) and a `label`, then
+by keyword `help`, `required` (`True` unless you say otherwise; not for a `Switch`), and
+`default` (not for a `Secret`). `Address` and `Text` also take an `example`. All of it is
+plain text. patchbay doesn't load a plugin with a declaration that it can't use, and
+**Settings > Sources** says which setting is wrong and why.
+
+- **Every source gets a certificate check** beside your fields, so don't declare one.
+  `poll_client` applies it. For another client, pass
+  `verify=settings.verify_for(self.name)`.
+- **patchbay asks for the secrets again when any other setting changes**, or the
+  certificate check does. It can't tell which of your settings decide where a secret goes.
+- **`test_connection` runs behind the Test connection button**, in a process of its own
+  that has only your source's values. Use `poll_client`, which then has tighter
+  limits: 15 seconds in all, and 10 MB. Return when the source answers as it
+  should, and raise when it doesn't. patchbay words the message from the exception's class
+  and HTTP status, and shows nothing of its text. A `ValueError` means that something
+  else answered. Without this method, there is no button.
+- **A secret that comes back from the server is masked** in the raw payloads that you save
+  and in a failed poll's error. Don't write one to any other table, or in your summary.
+
+The stored values stay as they are when a later version of your plugin declares other
+fields:
+
+| Your new version | What happens |
+|---|---|
+| adds an optional field, or one with a default | nothing: it has its default |
+| adds a required field without a default | the poll fails, and says which field to fill in |
+| removes a field | the value stays, marked as not in use, and works again if you go back |
+| changes a type | the value is used if the new type takes it. If not, someone must fill it in |
+| turns a `Text` into a `Secret` | patchbay encrypts the value, and removes it as text from the settings and their history |
+| turns a `Secret` into a `Text` | the field is empty. The old secret stays encrypted, and is never shown |
+
+A plugin that declares nothing reads its own environment variables, in `configured()`
+and `collect()`, from `os.environ`. Document them in your package's README, and keep the
+naming convention: `<SOURCE>_URL`, `<SOURCE>_TOKEN`, …. patchbay copies the env file's
+variables into `os.environ`, except those of the built-in sources.
+
+For an install that is managed from files, the operator names a variable for each secret
+under `secret_env` in [the settings file](configuration.md#plugins-in-the-settings-file).
+Your plugin doesn't read it.
 
 A built-in collector passes `verify=settings.verify_for("<name>")` to every client
 it opens, because each source can have its own certificate check. Don't
@@ -572,12 +656,12 @@ it can't stop the poll. One whose `configured()` raises, or calls `sys.exit()`,
 isn't polled until the check works again. A `collect()` that calls `sys.exit()`
 counts as a failed poll of your source, like any other exception. The log and the page name the
 exception's class and never its message, which can hold a credential.
-patchbay also doesn't load a plugin that has no `configured` or `collect`
-method, takes a [name it can't
+patchbay also doesn't load a plugin that has no `collect` method, or no `configured`
+and no declared settings, takes a [name it can't
 have](#names-you-cant-use), sets a `kind` that isn't in the table, or
 [needs a newer contract](#contract-versions). **Settings > Sources** lists each
 plugin with its entry point, whether it loaded and is polled, and, for one that
-didn't load, why. The page is read-only: a plugin reads its own settings.
+didn't load, why.
 
 In-tree collectors live in `src/patchbay/collectors/` and self-register with
 `register()` at import.

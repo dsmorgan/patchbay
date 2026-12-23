@@ -16,11 +16,12 @@ import sqlite3
 import ssl
 from collections import ChainMap
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Mapping
 
 from dotenv.main import DotEnv
 
-from . import access, managed, settings_store, sources
+from . import access, managed, plugin_settings, settings_store, sources
 
 log = logging.getLogger(__name__)
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
@@ -306,6 +307,11 @@ class Settings:
     # (collectors.available): a poll of one fails, and nothing of it is
     # treated as removed.
     unusable: Mapping[str, str] = field(default_factory=dict)
+    # What someone set for each plugin that declares settings (#644), and why
+    # not for one whose settings aren't complete: like one in `unusable`, it
+    # counts as configured, and its poll fails. Read one with values_for.
+    plugins: Mapping[str, plugin_settings.Values] = field(default_factory=dict)
+    incomplete: Mapping[str, str] = field(default_factory=dict)
     # The built-in engines that the stack manages and how each stands (#351).
     # Never holds the token: that is in `librenms_token`, like a typed one.
     managed: tuple[managed.Managed, ...] = ()
@@ -319,6 +325,13 @@ class Settings:
         entered for this source is read here (sources.BadCA), not by httpx."""
         own = self.source_verify.get(source)
         return sources.ca_context(own) if isinstance(own, str) else self.check_for(source)
+
+    def values_for(self, source: str) -> Mapping[str, Any]:
+        """The values of the settings that a plugin declares, by field name:
+        read-only, None for one that isn't set, and empty while the plugin
+        isn't set up."""
+        mine = (self.plugins or {}).get(source)
+        return mine.values if mine else MappingProxyType({})
 
     @property
     def vsphere_tls_verify(self) -> bool | str:
@@ -394,7 +407,45 @@ def unusable_sources(stored: settings_store.Stored, env: Mapping[str, str]) -> M
 def _source_fields(stored: settings_store.Stored, doc: Mapping[str, Any],
                    env: Mapping[str, str]) -> dict[str, Any]:
     """The fields of Settings that the sources fill: from the database once
-    it owns them, or will with the first start, and else from the env file."""
+    it owns them, or will with the first start, and else from the env file.
+    The plugins' settings are only ever in the database."""
+    out = _built_in_fields(stored, doc, env)
+    found, checks, unusable, incomplete = _plugin_values(stored, doc, env)
+    return {**out, "plugins": found, "incomplete": incomplete,
+            "source_verify": {**out["source_verify"], **checks},
+            "unusable": {**out.get("unusable", {}), **unusable}}
+
+
+def _plugin_values(stored: settings_store.Stored, doc: Mapping[str, Any],
+                   env: Mapping[str, str]) -> tuple[dict, dict, dict, dict]:
+    """Settings.plugins for each installed plugin that has an entry, each
+    one's certificate check, and those that can't be polled, with why."""
+    values, checks, unusable, incomplete = {}, {}, {}, {}
+    entries, vault = doc.get("plugins", ()), Vault(env)
+    pending = {} if stored.seeded else settings_store.plugin_secrets_from_env(env, entries)[0]
+    for e in entries:
+        name, fields = e["source"], sources.plugin_fields(e["source"])
+        if not fields:
+            continue            # not in use: not installed, or it reads its own variables
+        if "verify_certificate" in e:
+            checks[name] = e["verify_certificate"]
+        credential = pending.get(name, {})
+        if name in stored.credentials and sources.plugin_secrets(name):
+            try:
+                credential = vault.open(sources.target(e), stored.credentials[name][0])
+            except KeyProblem as problem:
+                unusable[name] = str(problem)
+                continue
+        got, wrong = plugin_settings.resolve(fields, e["settings"], credential)
+        if wrong:
+            incomplete[name] = f"Fill in these on Settings, under Data sources: {', '.join(wrong)}."
+        else:
+            values[name] = got
+    return values, checks, unusable, incomplete
+
+
+def _built_in_fields(stored: settings_store.Stored, doc: Mapping[str, Any],
+                     env: Mapping[str, str]) -> dict[str, Any]:
     if "sources" not in doc:
         checks = {name: sources.env_verify(env, name) for name in sources.VERIFY_VARS}
         fields = sources.env_fields(env)
@@ -470,7 +521,7 @@ def load_settings(*, read_db: bool = True) -> Settings:
     unreadable, so it can never drive a poll."""
     environ = environment()
     for var, value in environ.maps[1].items():
-        # third-party collectors read their own variables from os.environ
+        # a plugin that declares no settings reads its own from os.environ
         if var not in settings_store.VARS and var not in sources.VARS:
             os.environ.setdefault(var, value)
     env = environ.get

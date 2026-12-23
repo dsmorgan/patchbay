@@ -8,12 +8,19 @@ an address (`http://user:password@oxidized:8888`) is a credential too, so it
 never stays in the entry.
 
 The env file owns the sources until the database takes them over
-(settings_store.change), and from then on only the database does. A
-third-party collector reads its own environment variables, as before.
+(settings_store.change), and from then on only the database does.
+
+A plugin that declares settings (plugin_settings.py, #644) is a source under
+the same rules. Its entry is in a list of its own, `plugins`: it was never in
+the env file, so the database owns it from the start. Its credential is a dict
+of the secrets that it declares. What decides where a credential may go is
+here for both: `place`, `target`, and `exposes`. A plugin that declares
+nothing reads its own environment variables.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import ssl
@@ -21,6 +28,8 @@ import stat
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 from urllib.parse import quote, unquote
+
+import httpx
 
 from .redact import hide_userinfo
 
@@ -74,6 +83,32 @@ VARS |= {var: name for name, var in VERIFY_VARS.items()}
 FIELDS = tuple(field for s in SOURCES.values() for field in s.vars)
 
 
+# --- a plugin that declares settings (#644) --------------------------------------
+
+def plugin_fields(name: str) -> tuple | None:
+    """The fields that an installed plugin declares, () for one that declares
+    none, and None for a plugin that isn't installed or didn't load."""
+    from .collectors import declared        # it imports config, which imports this
+
+    return None if name in SOURCES else declared(name)
+
+
+def plugin_secrets(name: str) -> tuple[str, ...]:
+    from .plugin_settings import secret_names
+
+    return secret_names(plugin_fields(name) or ())
+
+
+def title(name: str) -> str:
+    """What the pages and the history call a source."""
+    if name in SOURCES:
+        return SOURCES[name].title
+    from .collectors import all_collectors
+    from .source_kinds import title_of
+
+    return title_of(all_collectors().get(name)) or name
+
+
 # --- who may change a source ----------------------------------------------------
 
 def signed_in(env: Mapping[str, str]) -> bool:
@@ -116,6 +151,28 @@ def check_address(v: Any) -> str:
     return v
 
 
+def typed_address(text: str, example: str, scheme: bool | None) -> str:
+    """An address that someone typed, or ValueError with a sentence. `scheme`:
+    whether it starts with http:// or https://, None if it may."""
+    such = f"such as {example}"
+    if scheme and not re.match("https?://", text):
+        raise ValueError(f"Start with http:// or https://, {such}.")
+    if "://" in text and scheme is False:
+        raise ValueError(f"Enter only the name, {such}.")
+    try:
+        parsed = httpx.URL(text if "://" in text else f"https://{text}")
+        check_address(text)
+    except httpx.InvalidURL:
+        raise ValueError(f"Enter an address, {such}.") from None
+    except ValueError as e:
+        raise ValueError(f"This {e}.") from None
+    if parsed.scheme not in ("http", "https") or not parsed.host or re.search(r"[\s\\]", text):
+        raise ValueError(f"Enter an address, {such}.")
+    if "://" not in text and parsed.path not in ("", "/"):
+        raise ValueError(f"Enter only the name, {such}.")
+    return text
+
+
 def clean_login(name: str, login: str) -> str:
     """A login as a URL spells it, or ValueError. It goes back in front of the
     address to connect, so it must end where split_login says: the host of
@@ -139,7 +196,7 @@ def check_verify(v: Any) -> bool | str:
 
 
 def titles(names: Iterable[str]) -> str:
-    *rest, last = [SOURCES[n].title for n in names]
+    *rest, last = [title(n) for n in names]
     return f"{', '.join(rest)}{',' * (len(rest) > 1)} and {last}" if rest else last
 
 
@@ -281,8 +338,13 @@ def credentials_for(env: Mapping[str, str], entries: list[dict]) -> dict[str, di
 
 # --- an entry and its credential ------------------------------------------------------
 
-def place(entry: Mapping[str, Any]) -> list[str | None]:
-    """Where a source's credential goes."""
+def place(entry: Mapping[str, Any]) -> list[Any]:
+    """Where a source's credential goes. For a plugin, that is every setting
+    but its secrets, whatever their type: patchbay can't tell which of them
+    the plugin connects with. A text can be a host name, and a switch can turn
+    off encryption."""
+    if entry["source"] not in SOURCES:
+        return ["plugin", entry["source"], entry["settings"]]
     return [entry["source"], entry["address"], entry.get("app_id")]
 
 
@@ -294,7 +356,7 @@ def target(entry: Mapping[str, Any]) -> list[Any]:
 
 def exposes(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
     """Rule 5: whether a change could hand the saved credential to another
-    server, so it has to be entered again. Any change to the address counts.
+    server, so it has to be entered again. Any change to `place` counts.
     So does any change to the certificate check, except turning it on, or
     changing it when it was off. Only the stored values matter here: what the
     default is can differ between the two services."""
@@ -303,6 +365,10 @@ def exposes(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
 
 
 def missing_parts(name: str, credential: Mapping[str, str] | None) -> list[str]:
+    if name not in SOURCES:
+        secrets = plugin_secrets(name)
+        return [f.name for f in plugin_fields(name) or () if f.name in secrets
+                and f.required and not (credential or {}).get(f.name)]
     return [p for p in SOURCES[name].parts if not (credential or {}).get(p)]
 
 
@@ -319,22 +385,33 @@ def fields(entry: Mapping[str, Any], credential: Mapping[str, str]) -> dict[str,
     return {**out, "ipam_app_id": entry.get("app_id")} if "ipam_app_id" in s.vars else out
 
 
-def hide(text: str, settings: Any, name: str) -> str:
-    """`text`, from a source called `name` or about it, without its
-    credential: a request that fails can quote the header or the address it
-    was sent with. Only that source's: the server can choose the text, and
-    masking another one's password in it would confirm a guess. Never raises.
-    `settings` is a config.Settings."""
+def mask(text: str, settings: Any, name: str) -> str:
+    """`text` without the credential of the source called `name`. Only that
+    source's: the server can choose the text, and masking another one's
+    password in it would confirm a guess. Never raises. `settings` is a
+    config.Settings."""
     s, have = SOURCES.get(name), vars(settings)
     if s:
         login = split_login(have.get(s.address) or "")[1] or ""
         password = login.partition(":")[2]
         secrets = {login, password, *re.split("[/?#@:]", password),     # of a bad address
                    *(have.get(f) or "" for part, f in s.parts.items() if part != "user")}
-        # as they are, as a URL spells them, and as Python quotes them in an error
-        forms = {f for v in secrets for f in (
-            v, v.strip(), unquote(v), quote(v, safe="", errors="surrogateescape"),
-            repr(v)[1:-1], repr(v.encode(errors="surrogateescape"))[2:-1])}
-        for f in sorted((f for f in forms if len(f) > 2), key=len, reverse=True):
-            text = text.replace(f, "•••")
-    return hide_userinfo(text) or ""
+    elif mine := (have.get("plugins") or {}).get(name):
+        secrets = {mine.values.get(f) or "" for f in mine.secrets}
+    else:
+        return text
+    # as they are, as a URL spells them, and as Python and JSON quote them
+    forms = {f for v in secrets for f in (
+        v, v.strip(), unquote(v), quote(v, safe="", errors="surrogateescape"),
+        repr(v)[1:-1], repr(v.encode(errors="surrogateescape"))[2:-1],
+        json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1])}
+    for f in sorted((f for f in forms if len(f) > 2), key=len, reverse=True):
+        text = text.replace(f, "•••")
+    return text
+
+
+def hide(text: str, settings: Any, name: str) -> str:
+    """`text`, from a source called `name` or about it, without its
+    credential (`mask`), or a login in any URL: a request that fails can quote
+    the header or the address it was sent with."""
+    return hide_userinfo(mask(text, settings, name)) or ""

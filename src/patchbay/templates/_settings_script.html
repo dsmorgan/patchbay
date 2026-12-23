@@ -54,6 +54,7 @@
   const fill = (form, values) => inputs(form).forEach(i => {
     const v = values[i.dataset.f] ?? "";
     if (i.tagName === "SELECT") for (const o of i.options) o.defaultSelected = o.selected = o.value === v;
+    else if (i.type === "checkbox") i.checked = i.defaultChecked = v === "on";
     else i.value = i.defaultValue = v;
   });
   function say(at, text, no = false) {
@@ -195,7 +196,11 @@
     const form = document.importNode(template.content, true).firstElementChild;
     if (row && "saved" in row.dataset) {
       form.dataset.saved = "";
-      $$("[data-secret]", form).forEach(i => i.placeholder = "saved");
+      // a plugin's new version can ask for a secret that isn't saved
+      const parts = row.dataset.parts?.split(" ");
+      $$("[data-secret]", form).forEach(i => {
+        if (!parts || parts.includes(i.dataset.f)) i.placeholder = "saved";
+      });
     }
     fill(form, JSON.parse(row ? row.dataset.inputs : template.dataset.blank));
     form.dataset.id = row ? row.dataset.id : "";

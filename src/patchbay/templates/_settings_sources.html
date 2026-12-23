@@ -1,10 +1,9 @@
 {# The Data sources section (ADR-0005), shared by Settings and the last
    screen of the setup wizard (#358). Takes `sources` and `env_file`. #}
-{% from "_settings_macros.html" import box, entry, chipped, last_poll %}
+{% from "_settings_macros.html" import box, entry, chipped, last_poll, own_field %}
 <section class="set" id="sources" data-setting="sources" aria-labelledby="h-sources">
   <h3 id="h-sources"{% if solo %} class="sr"{% endif %}>Data sources</h3>
-  {% if not solo %}<p class="help">The tools patchbay reads from. It never changes anything in them. Collectors that
-    you installed yourself keep their own environment variables, so you set them up outside Settings.</p>{% endif %}
+  {% if not solo %}<p class="help">The tools patchbay reads from. It never changes anything in them.</p>{% endif %}
   <div id="live-sources" data-live>
   {% if sources.open and (sources.owned or sources.editable) %}
   {% call box("⚠ Anyone who can open patchbay can change these", "opensources") %}
@@ -84,14 +83,17 @@
       <td class="wrap" data-l="State">{% if p.failed_check %}{{ chipped(p.error) }}
         {%- elif p.error %}{{ chipped("not loaded: " ~ p.error) }}
         {%- elif p.configured %}loaded and polled
+        {%- elif p.declares and not p.here %}loaded <span class="muted">(not set up{% if sources.editable %}: select Add a source{% endif %})</span>
         {%- else %}loaded <span class="muted">(not configured, so not polled)</span>{% endif %}</td>
       <td class="wrap" data-l="Last poll">{% if p.configured %}{{ last_poll(p.poll) }}{% else %}<span class="muted">none</span>{% endif %}</td>
     </tr>
     {% endfor %}
     </tbody>
   </table></div>
-  <p class="help">You install these collectors as separate packages, and each reads its own settings, so
-    there is nothing to edit here.</p>
+  <p class="help">You install these collectors as separate packages.
+    {%- if sources.plugins | selectattr("declares") | list %} You set one up here, like any other source.{% endif %}
+    {%- if sources.plugins | rejectattr("error") | rejectattr("declares") | list %} One that isn't in the form
+    reads its own environment variables, as its documentation says.{% endif %}</p>
   {% endif %}
   {% if sources.rows %}
     {% set notes = sources.rows | selectattr("note") | list %}
@@ -103,17 +105,22 @@
       {% for r in sources.rows %}
       <tr class="row" id="row-{{ r.name }}" data-kind="{{ r.name }}" data-id="{{ r.id }}"
           data-text="{{ r.text }}" data-title="{{ r.title }}" {% if r.saved %}data-saved{% endif %}
-          {% if sources.editable %}data-inputs='{{ r.inputs | tojson }}'{% endif %}>
+          {% if r.plugin %}data-parts="{{ r.parts | join(" ") }}"{% endif %}
+          {% if sources.editable and r.editable %}data-inputs='{{ r.inputs | tojson }}'{% endif %}>
         <td data-l="Source">{{ r.title }}</td>
-        <td class="wrap" data-l="Address"><span class="mono">{{ r.address }}</span>{% if r.app_id %} <span class="muted">app {{ r.app_id }}</span>{% endif %}</td>
-        <td class="wrap" data-l="Credential">{% if r.state == "saved" %}{{ "saved" if sources.owned else "in your env file" }}{% elif r.state == "none" %}<span class="muted">none</span>
+        <td class="wrap" data-l="Address"><span class="mono">{{ r.address }}</span>{% if r.app_id %} <span class="muted">app {{ r.app_id }}</span>{% endif %}
+          {%- if r.others %} <span class="muted">{{ r.others | join(", ") }}</span>{% endif %}
+          {%- if r.unused %} <span class="muted">Not in use by this version of the plugin: {{ r.unused | join(", ") }}</span>{% endif %}</td>
+        <td class="wrap" data-l="Credential">{% if r.state == "saved" or r.state == "unused" and r.saved %}{{ "saved" if sources.owned or r.plugin else "in your env file" }}{% elif r.state in ("none", "unused") %}<span class="muted">none</span>
+          {%- elif r.why %}{{ chipped("incomplete: " ~ r.why) }}
           {%- elif r.state == "missing" %}{{ chipped("incomplete: patchbay doesn't poll it") }}
           {%- else %}{{ chipped("can't be read: enter it again") }}{% endif %}</td>
         <td class="wrap" data-l="Certificate check">{% if r.unchecked %}<span class="warn">{{ r.check }}</span>{% else %}{{ r.check }}{% endif %}</td>
-        <td class="wrap" data-l="Last poll">{{ last_poll(r.poll) }}</td>
+        <td class="wrap" data-l="Last poll">{% if r.state == "unused" %}{{ chipped("not in use: the plugin isn't installed, didn't load, or declares no settings. Its settings stay until you delete them") }}
+          {%- else %}{{ last_poll(r.poll) }}{% endif %}</td>
         {% if notes %}<td class="note muted" data-l="Note">{{ r.note }}</td>{% endif %}
         <td class="acts">{% if sources.editable %}
-          <button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.title }}">Edit</button>
+          {% if r.editable %}<button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.title }}">Edit</button>{% endif %}
           <button type="button" class="lk del" data-do="delete" aria-label="Delete {{ r.title }}">Delete</button>
           {% endif %}</td>
       </tr>
@@ -140,9 +147,28 @@
     <span class="said" role="status"></span></div>
   {% for k in sources.kinds %}
   {% set scope = "src-" ~ k.name %}
-  <template data-kind="{{ k.name }}" data-blank='{{ {"verify": ""} | tojson }}'>
+  <template data-kind="{{ k.name }}" data-blank='{{ k.blank | tojson }}'>
     <form class="ed source devform" autocomplete="off" novalidate data-kind="{{ k.name }}">
       <p class="wide hint"><b>{{ k.title }}.</b> {{ k.hint }}</p>
+      {% if k.plugin %}
+      {% set secrets = k.fields | selectattr("kind", "equalto", "Secret") | list %}
+      {% if k.fields | length > secrets | length %}
+      <fieldset class="f"><legend>Settings</legend><div class="ins">
+        {% for f in k.fields if f.kind != "Secret" %}{{ own_field(scope, f) }}{% endfor %}
+      </div></fieldset>
+      {% endif %}
+      {% if secrets %}
+      <fieldset class="f"><legend>Credential</legend><div class="ins">
+        {% for f in secrets %}{{ own_field(scope, f) }}{% endfor %}
+      </div>
+      {% for f in secrets if not f.required %}<label class="check only-saved"><input type="checkbox" data-f="drop.{{ f.name }}">
+        Delete the saved value of {{ f.label }}</label>{% endfor %}
+      <p class="hint only-saved">A saved credential is never shown. Leave this empty to keep it. If you
+        change any setting or the certificate check, enter it again{% if secrets | rejectattr("required") | list %}, or
+        what you leave empty is deleted{% endif %}.</p>
+      </fieldset>
+      {% endif %}
+      {% else %}
       <fieldset class="f"><legend>Connection</legend><div class="ins">
         {{ entry(scope, "address", "Address", placeholder=k.example) }}
         {% if k.name == "phpipam" %}{{ entry(scope, "app_id", "App ID", cls="short") }}{% endif %}
@@ -162,6 +188,7 @@
       <p class="hint only-saved">A saved credential is never shown. Leave this empty to keep it. If you
         change the address or the certificate check, enter it again.</p>
       </fieldset>
+      {% endif %}
       <fieldset class="f"><legend>Certificate check</legend><div class="ins">
         <label class="in">For https addresses <select data-f="verify">
           <option value="">use the default: {{ sources.default_check }}</option>
@@ -175,7 +202,7 @@
         <span class="err" id="i-{{ scope }}-note-e" data-err="note"></span></fieldset>
       <p class="msg" role="alert"></p>
       <p class="foot"><button class="go">Save</button>
-        <button type="button" class="go" data-do="test">Test connection</button>
+        {% if k.tests %}<button type="button" class="go" data-do="test">Test connection</button>{% endif %}
         <button type="button" class="lk" data-do="cancel">Cancel</button>
         <span class="tested" role="status"></span></p>
     </form>

@@ -14,7 +14,8 @@ the collector instance (or a zero-arg factory) through the
 
 A collector says what kind of source it is (`kind`), what to call it (`title`),
 and which version of this contract it was written for (`contract_version`).
-All three are optional.
+It can also declare its settings (`settings_fields`), which patchbay then asks
+for, stores, and passes to it (plugin_settings.py). All four are optional.
 
 See docs/collectors.md for the authoring guide and the contract a collector
 must honor (own your rows, prune what your source stops reporting, never
@@ -28,6 +29,7 @@ import re
 import sqlite3
 from typing import Callable, Protocol
 
+from .. import plugin_settings
 from ..config import Settings
 
 log = logging.getLogger(__name__)
@@ -39,7 +41,10 @@ class Collector(Protocol):
     #   kind: str               one of source_kinds.KINDS; absent means OTHER
     #   title: str              what the pages call the source; absent, its name
     #   contract_version: int   absent means 1
+    #   settings_fields: tuple[plugin_settings.Field, ...]
+    #   def test_connection(self, settings) -> None     with settings_fields
 
+    # optional too for a collector that declares its settings
     def configured(self, settings: Settings) -> bool: ...
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
         """Run one poll cycle; returns a short human-readable summary."""
@@ -49,7 +54,11 @@ class Collector(Protocol):
 # a release adds to the contract, and list the change in docs/collectors.md.
 #   1: name, configured, collect (and poll_mode), as before versions existed
 #   2: kind, title, and contract_version (#641), db.save_passthroughs (#642)
-CONTRACT_VERSION = 2
+#   3: settings_fields, settings.values_for, and test_connection (#644)
+CONTRACT_VERSION = 3
+# the first one with settings_fields. An earlier patchbay would ignore a
+# plugin's declaration, so a plugin that has one must ask for this version
+SETTINGS_SINCE = 3
 
 # A plugin's name. A word that patchbay stores as a source from now on, beside
 # those in link_sources.RESERVED, must not match this (use an underscore), so
@@ -61,6 +70,8 @@ _NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
 PLUGIN_ERRORS = (Exception, SystemExit)
 
 _REGISTRY: dict[str, Collector] = {}
+# what each plugin in it declares, as _check_plugin read it
+_DECLARED: dict[str, tuple[plugin_settings.Field, ...]] = {}
 
 
 class Refused(ValueError):
@@ -69,8 +80,9 @@ class Refused(ValueError):
     patchbay knows, so a page may show them."""
 
 
-def _check_plugin(collector: Collector) -> None:
-    """Raise Refused for a plugin that must not load."""
+def _check_plugin(collector: Collector) -> tuple[plugin_settings.Field, ...]:
+    """The settings that a plugin declares. Raise Refused for one that must
+    not load."""
     from ..link_sources import RESERVED
     from ..source_kinds import KINDS
     from ..sources import SOURCES
@@ -83,7 +95,17 @@ def _check_plugin(collector: Collector) -> None:
         raise Refused(f"it needs version {version} of the plugin contract, and this patchbay "
                       f"has version {CONTRACT_VERSION}. Upgrade patchbay, or install an "
                       "earlier version of the plugin")
-    if not callable(getattr(collector, "configured", None)):
+    fields = getattr(collector, "settings_fields", None)
+    if fields is not None:
+        try:
+            fields = plugin_settings.check_declaration(fields)
+        except plugin_settings.BadDeclaration as e:
+            raise Refused(str(e)) from None
+        if fields and version < SETTINGS_SINCE:
+            raise Refused(f"it declares settings, so its contract_version must be "
+                          f"{SETTINGS_SINCE} or higher")
+    if not callable(getattr(collector, "configured", None)) and (
+            not fields or getattr(collector, "configured", None) is not None):
         raise Refused("it has no configured() method")
     if not callable(getattr(collector, "collect", None)):
         raise Refused("it has no collect() method")
@@ -104,13 +126,14 @@ def _check_plugin(collector: Collector) -> None:
     kind = getattr(collector, "kind", None)
     if kind is not None and kind not in KINDS:
         raise Refused(f"its kind isn't one that patchbay knows: {', '.join(KINDS)}")
+    return fields or ()
 
 
 def register(collector: Collector) -> Collector:
     """Add a collector. A plugin's is checked first, also when the plugin
     calls this itself: it can't take the place of another source."""
     if not type(collector).__module__.startswith(f"{__name__}."):
-        _check_plugin(collector)
+        _DECLARED[collector.name] = _check_plugin(collector)
     _REGISTRY[collector.name] = collector
     return collector
 
@@ -163,6 +186,42 @@ def plugins() -> list[dict[str, str]]:
     return [dict(p) for p in _PLUGINS]
 
 
+def declared(name: str) -> tuple[plugin_settings.Field, ...] | None:
+    """The settings that an installed plugin declares, () when it declares
+    none, None when no such plugin loaded."""
+    if name not in all_collectors() or name in built_in_collectors():
+        return None
+    return _DECLARED.get(name, ())
+
+
+def tests_itself(name: str) -> bool:
+    """Whether a plugin offers a connection test."""
+    return bool(declared(name)) and callable(
+        getattr(all_collectors()[name], "test_connection", None))
+
+
+def _load(ep) -> Collector:
+    obj = ep.load()
+    # a class has `collect` too, but it's a factory: called as one, its
+    # methods would miss `self` and stop the whole poll
+    return obj() if isinstance(obj, type) or (
+        callable(obj) and not hasattr(obj, "collect")) else obj
+
+
+def load_one(entry_point: str, name: str) -> Collector:
+    """One plugin, by its entry point and its own name, for a process that
+    needs no other (source_check.py). Raises what the plugin raises."""
+    from importlib.metadata import entry_points
+
+    for ep in entry_points(group="patchbay.collectors"):
+        if ep.name == entry_point:
+            collector = _load(ep)
+            _check_plugin(collector)
+            if collector.name == name:
+                return collector
+    raise LookupError(name)
+
+
 def _discover_entry_points() -> None:
     """Load third-party collectors from the 'patchbay.collectors' entry-point
     group. A broken plugin is reported and skipped — it must not take the
@@ -171,11 +230,7 @@ def _discover_entry_points() -> None:
 
     for ep in entry_points(group="patchbay.collectors"):
         try:
-            obj = ep.load()
-            # a class has `collect` too, but it's a factory: called as one, its
-            # methods would miss `self` and stop the whole poll
-            collector = obj() if isinstance(obj, type) or (
-                callable(obj) and not hasattr(obj, "collect")) else obj
+            collector = _load(ep)
             _check_plugin(collector)    # register skips it for a built-in's own class
             register(collector)
             _PLUGINS.append({"name": ep.name, "target": ep.value, "error": "",
@@ -209,10 +264,17 @@ def all_collectors() -> dict[str, Collector]:
     return dict(_REGISTRY)
 
 
+UNREADABLE = ("can't read its saved credential. {why} Put the right key file back, or enter the "
+              "credential again on Settings.")
+INCOMPLETE = "{why} Until then, patchbay doesn't connect to it."
+
+
 class Unusable:
     """Stands in for a source whose saved credential can't be read
-    (Settings.unusable). It fails its poll, with no request sent, so the
-    source goes stale. Leaving it out would say that someone removed it."""
+    (Settings.unusable), or a plugin whose saved settings aren't enough for
+    this version of it (Settings.incomplete). It fails its poll, with no
+    request sent, so the source goes stale. Leaving it out would say that
+    someone removed it."""
 
     def __init__(self, name: str, why: str) -> None:
         self.name, self.why = name, why
@@ -221,8 +283,7 @@ class Unusable:
         return True
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
-        raise RuntimeError(f"can't read its saved credential. {self.why} Put the right key "
-                           "file back, or enter the credential again on Settings.")
+        raise RuntimeError(self.why)
 
 
 # collectors whose configured() failure is in the log already, so that a page
@@ -234,7 +295,14 @@ def check_configured(name: str, collector: Collector,
                      settings: Settings) -> tuple[bool, BaseException | None]:
     """Whether a collector is set up, and what its own check raised. A check
     that raises counts as not set up: it must not stop the poll, a page, or
-    another collector. The log says so once, until the check works again."""
+    another collector. The log says so once, until the check works again.
+    A plugin that declares settings is set up once they are complete, and its
+    own check, which it may leave out, runs only then."""
+    if getattr(collector, "settings_fields", None):
+        if name not in (getattr(settings, "plugins", None) or {}):
+            return False, None
+        if getattr(collector, "configured", None) is None:
+            return True, None
     try:
         found = bool(collector.configured(settings))
     except PLUGIN_ERRORS as e:
@@ -248,7 +316,10 @@ def check_configured(name: str, collector: Collector,
 
 def available(settings: Settings) -> dict[str, Collector]:
     found = {n: c for n, c in all_collectors().items() if check_configured(n, c, settings)[0]}
-    return found | {n: Unusable(n, why) for n, why in settings.unusable.items()}
+    return (found | {n: Unusable(n, UNREADABLE.format(why=why))
+                     for n, why in settings.unusable.items()}
+            | {n: Unusable(n, INCOMPLETE.format(why=why))
+               for n, why in settings.incomplete.items()})
 
 
 def poll_mode(collector: Collector, settings: Settings) -> str | None:
@@ -258,14 +329,17 @@ def poll_mode(collector: Collector, settings: Settings) -> str | None:
     label, so the cost with and without the setting stays readable after
     a toggle. None when the collector doesn't say, or its answer is
     unusable: the label is a convenience and never fails a poll."""
+    from ..sources import hide
+
     fn = getattr(collector, "poll_mode", None)
     if not callable(fn):
         return None
     try:
         mode = fn(settings)
+        mode = hide(mode, settings, collector.name) if isinstance(mode, str) else None
     except PLUGIN_ERRORS:
         return None
-    return mode[:40] if isinstance(mode, str) and mode else None
+    return mode[:40] if mode else None
 
 
 def listing(body: object, what: str, notes: list[str]) -> list:
