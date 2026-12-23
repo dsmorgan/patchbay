@@ -56,6 +56,8 @@ SECRET = [
     {"name": {"text": "password"}, "value": {"a": {"b": S}}}, {"purpose": "psk", "data": {"a": [{"b": S}]}},
     {"name": "tsig", "key": "MyPassword" + W, "value": "x"},
     {"op": "replace", "path": "/system/password", "value": {"old": S}}, {"@name": "psk", "#text": S},
+    {"path": ["wifi", "guest_psk"], "value": {"a": S}}, {"name": "db", "is_secret": True, "value": {"a": S}},
+    {"name": "db", "isSecret": True, "value": {"a": S}}, {"tags": [{"what": "psk"}], "value": S},
     {"name": "db", "sensitive": True, "value": S}, {"name": "db", "secret": True, "value": {"a": S}},
     # names that OPNsense's rules don't have
     {"snmp": {"communities": [S]}}, {"communities": {S: "ro"}}, {"bearer": S}, {"wep_key_1": S},
@@ -108,7 +110,7 @@ def test_a_secret_is_stamped_and_a_changed_one_shows(document):
 
 def test_the_rest_stays_readable():
     doc = {"hostname": "fw1", "mtu": 1500, "up": True, "gone": None, "vlans": [10, 20],
-           "options": [{"name": "mode", "value": "trunk"}, {"key": "mtu", "value": 1}],
+           "options": [{"name": "mode", "value": "trunk"}, {"name": "wan", "value": 1}],
            "password": "", "ratio": 0.5, "cmds": {"interface Ethernet1": {"mtu 9000": None}},
            "pf": "block in on em0 from any", "keys": {}, "note": "access-list 10 permit any",
            "rules": [{"type": "pass", "interface": "wan", "port": 443}, ["permit", "any"]],
@@ -117,22 +119,20 @@ def test_the_rest_stays_readable():
     assert json.loads(prepared(doc)) == doc
 
 
-def test_one_secret_doesnt_hide_a_whole_config():
-    doc = {"hostname": "fw1", "authoritative": True, "interfaces": [{"name": "wan", "mtu": 1500}],
-           "firewall": {"default": {"action": "deny"}, "rules": [{"type": "pass", "port": 443}]},
-           "users": [{"name": "bob", "password": S}], "wifi": {"wpa2_psk": S, "ssid": "home"},
-           "cmds": ["interface Gi0/1", "hostname r1"],
-           "options": [{"name": "password", "value": S}, {"name": "mode", "value": "trunk"}],
-           "settings": {"dns": {"server": "192.0.2.53"}, "vpn": [{"key": "mtu", "value": 1400}]}}
+def test_one_secret_doesnt_hide_the_other_sections():
+    """As long as no section is called `settings` or the like: see the docs."""
+    doc = {"hostname": "fw1", "authoritative": True, "cmds": ["interface Gi0/1", "hostname r1"],
+           "interfaces": [{"name": "wan", "mtu": 1500}],
+           "firewall": {"rules": [{"type": "pass", "port": 443}, {"action": "pass", "port": 80}]},
+           "users": [{"name": "bob", "password": S}], "wifi": {"wpa2_psk": S, "ssid": "home"}}
     got = json.loads(prepared(doc))
     doc["users"][0]["password"] = doc["wifi"]["wpa2_psk"] = redact.stamp(S, KEY)
-    doc["options"][0]["value"] = redact.stamp(S, KEY)
-    doc = {redact.stamp(k, KEY) if k == "authoritative" else k: v for k, v in doc.items()}
     assert got == doc
+    assert "fw1" not in prepared({**doc, "settings": {"mtu": 1}})
 
 
 @pytest.mark.parametrize("document, readable", [
-    ({"name": "wpa2_psk", "value": S}, ["wpa2_psk"]), ({"key": "snmp_community", "value": S},
+    ({"name": "wpa2_psk", "value": S}, ["wpa2_psk"]), ({"name": "snmp_community", "value": S},
                                                       ["snmp_community"]),
     ({"username": "admin", "encrypted_password": S}, ["admin", "encrypted_password"]),
     ({"users": [{"name": "bob", "passwordHash": S}]}, ["bob", "passwordHash"]),
@@ -185,21 +185,61 @@ def test_a_line_that_names_a_secret_is_stamped_everywhere(conn, name):
 def test_every_listed_name_is_one():
     """A word on the list that names no secret would only show more."""
     rules = config_document._Rules(KEY)
-    assert [w for w in config_document._NAMES if not rules.names(w)] == []
-    weak = {"cisco", "root", "default", "guest", "test", "changeme"}
-    assert not weak & (config_document._BEFORE | config_document._AFTER | config_document._SETTINGS)
-    for text in ("password_admin", "community-public", "secretadmin", "password1", "psk 1", "admin", "private",
-                 "shared"):
-        assert not config_document._known_name(text), text
+    assert [w for w in config_document._EXACT if not rules.names(w)] == []
+    for text in ("password_admin", "community-public", "secretadmin", "password1", "psk 1", "private",
+                 "shared", "guest_psk", "passwords: a"):
+        assert not rules.readable(text) and text not in prepared({"x": text}), text
 
 
-@pytest.mark.parametrize("document", [
-    {"api_key": "mtu", "value": 1}, {"encryption_key": "token", "value": 1}, {"k_key": "mtu", "v": 1},
-    {"id": "x", "key": "mtu", "value": 1}, {"key": "mtu"}, {"key": "mtu", "data": 1}])
-def test_only_a_lone_key_beside_a_value_is_a_label(document):
-    """A secret can also be a common word."""
-    text = prepared(document)
-    assert '"mtu"' not in text and '"token"' not in text
+# every way that the rules know to say that something is a secret, with one in it
+NAMES = ["guest_psk", "wpaPassphrase", "x-api-key", "communities", "jwt", "PIN", "the pre-shared key"] + [
+    f"my_{w}" for w in (*redact.SECRET_TAG_WORDS, *redact.SECRET_TAG_NAMES)]
+LABELS = [*config_document._LABELS, "n", "k", "optionName", "field_id", "purpose", "path"]
+VALUES = [*config_document._VALUES.split("|"), "v", "$", "_", "#text", "currentValue", "values"]
+MARKERS = ["is_secret", "isSecret", "secret", "sensitive", "is-sensitive", "encrypted", "password_set"]
+SHAPES = [lambda s: s, lambda s: [s], lambda s: {"a": s}, lambda s: {s: 1}, lambda s: [[s], {"q": 1}],
+          lambda s: {"a": [{"b": {"c": s}}]}, lambda s: [1, {s: None}], lambda s: f"a\n{s}",
+          lambda s: json.dumps({"a": [s]})]
+SAID = [lambda n: n, lambda n: ["wifi", n], lambda n: {"en": n}, lambda n: [{"what": n}],
+        lambda n: {"a": [{"b": [n]}]}, lambda n: {n: 1}, lambda n: f"the {n} here"]
+
+
+def generated():
+    """(document, its secret). The secret has letters only, so no rule sees that it's one."""
+    rnd = random.Random(643)
+    for name in NAMES:
+        for shape in SHAPES:
+            for make in (lambda n, v: {n: v}, lambda n, v: [n, v], lambda n, v: ["set", n, "5", v],
+                         lambda n, v: {"x": {"mtu": 1, n: [v]}}, lambda n, v: {n: v, "value": 1, "name": "x"},
+                         lambda n, v: {n: v, "type": "pass"}, lambda n, v: {"id": 7, n: v, "v": 3}):
+                secret = "".join(rnd.choices("gjqxz", k=12))
+                yield make(name, shape(secret)), secret
+        for line in ("{n} {s}", "{s} {n}", "set {n} 7 {s} x", "{n}={s}", "{n}: '{s}'", "<{n}>{s}</{n}>", "{n}_{s}"):
+            secret = "".join(rnd.choices("gjqxz", k=12))
+            text = line.format(n=name, s=secret)
+            yield {"x": text, "l": [text], "d": {text: 1}, "e": {text: {"y": None}}}, secret
+    for value in VALUES:
+        for shape in SHAPES:
+            for label in LABELS:
+                for said in SAID:
+                    if label != value:
+                        secret = "".join(rnd.choices("gjqxz", k=12))
+                        yield {label: said(rnd.choice(NAMES)), value: shape(secret), "note": secret, "mtu": 1}, secret
+            for marker in MARKERS:
+                for on in (True, 1, "yes", {"by": "x"}):
+                    secret = "".join(rnd.choices("gjqxz", k=12))
+                    yield {"name": "db", marker: on, value: shape(secret)}, secret
+                    yield {"name": "db", "meta": {marker: on}, value: shape(secret)}, secret
+
+
+def test_no_way_to_name_a_secret_lets_it_through():
+    leaks, count = [], 0
+    for document, secret in generated():
+        text = prepared(document, secrets=["pin"])
+        count += 1
+        if secret in text or count % 10 == 0 and prepared(text) != text:
+            leaks.append(document)
+    assert count > 10_000 and leaks[:5] == []
 
 
 def test_two_keys_that_come_out_equal_both_stay():

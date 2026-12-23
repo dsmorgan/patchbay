@@ -292,13 +292,19 @@ db.save_config(conn, source=NAME, device="fw1", document=config,
 - **patchbay replaces each secret that it recognizes with a keyed stamp** before
   it stores anything, so a changed password still shows as a change. It hides:
   - everything below a key such as `password`, `psk`, or `api_key`
-  - everything beside a name that says so, as in
-    `{"name": "password", "value": "…"}`
+  - everything beside something that names one, as in
+    `{"name": "password", "value": "…"}` or `{"is_secret": true, "value": "…"}`
   - every later item in a list, as in `["set", "password", "…"]`
   - all of a key or a text that names a secret, as in `password 1234`, because
     patchbay can't tell which part is the secret. Text such as
     `aaa authentication login default` goes too
   - logins and tokens in URLs, and a text that holds a key block or a hash
+- **It hides more than the secrets.** In an object with a key such as `value`,
+  `data`, `content`, `default`, or `settings`, one name of a secret at any depth
+  hides the whole object. The same goes for a `name`, `type`, or `options` that
+  names one. So don't pass a config whose sections are called that at the top:
+  rename them, or call `db.save_config` with the sections in a list. A hidden
+  value still shows as a change.
 - `secrets=["pin", …]` adds field names that are secrets in your source. It never
   turns a rule off.
 - **What nothing names stays readable.** Remove it before the call, or name its

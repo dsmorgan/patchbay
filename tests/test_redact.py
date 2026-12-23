@@ -162,7 +162,7 @@ def test_rule_change_bumps_redaction_version():
     (snapshot, "URL_PAT"), (snapshot, "_TOKENISH"), (snapshot, "_PEM_MARK"),
     (snapshot, "_HARMLESS_REST"), (snapshot, "LINE_BLOB_PAT"), (snapshot, "CIPHER_PAT"),
     (config_document, "_LABEL"), (config_document, "_VALUE"), (config_document, "_MORE_NAMES"),
-    (config_document, "_SETTINGS"), (config_document, "_MARK"),
+    (config_document, "_EXACT"), (config_document, "_NO_NAMES"),
 ])
 def test_the_fingerprint_covers_every_rule(module, name, monkeypatch):
     before = _fingerprint()
