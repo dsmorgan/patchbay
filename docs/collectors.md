@@ -122,7 +122,7 @@ needs an upgrade.
 | Version | Adds |
 |---|---|
 | 1 | `name`, `configured`, `collect`, and `poll_mode` |
-| 2 | `kind`, `title`, and `contract_version` ([#641](https://github.com/dsmorgan/patchbay/issues/641)) |
+| 2 | `kind`, `title`, and `contract_version` ([#641](https://github.com/dsmorgan/patchbay/issues/641)), and [`db.save_passthroughs`](#pass-throughs) ([#642](https://github.com/dsmorgan/patchbay/issues/642)) |
 
 Until patchbay 1.0, a minor release can change the contract, and the changelog
 says how. From 1.0, a minor release only adds to it.

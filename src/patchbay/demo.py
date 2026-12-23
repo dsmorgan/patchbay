@@ -30,7 +30,7 @@ import random
 import sqlite3
 from types import SimpleNamespace
 
-from . import __version__, alerting, db, expected_tunnels, review, silences, transports, update_check, upgrade_report
+from . import __version__, alerting, db, expected_tunnels, review, silences, sources, transports, update_check, upgrade_report
 from .attention import attention_items
 from .normalize import normalize
 
@@ -528,8 +528,10 @@ def _seed_alerts(conn: sqlite3.Connection, now: float) -> None:
                  "VALUES (?, ?, ?, 0)", (name, kind, url))
     expected_tunnels.add(conn, *EXPECTED_TUNNEL)
 
-    # no site settings: the rules judge the seeded model and nothing else
-    bare = SimpleNamespace(ipam_url=None)
+    # no site settings, and no source set up: the rules judge the seeded model
+    # and nothing else
+    bare = SimpleNamespace(**{
+        field: None for s in sources.SOURCES.values() for field in s.vars})
     live, _ = attention_items(conn, bare, now=now)
     ipam = next(i for i in live if i["rule"] == "ipam-drift")
     canary = next(i for i in live if i["rule"] == "port-canary")

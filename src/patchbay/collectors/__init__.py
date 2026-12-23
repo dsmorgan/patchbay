@@ -48,7 +48,7 @@ class Collector(Protocol):
 # The version of the contract that this patchbay offers a plugin. Raise it when
 # a release adds to the contract, and list the change in docs/collectors.md.
 #   1: name, configured, collect (and poll_mode), as before versions existed
-#   2: kind, title, and contract_version (#641)
+#   2: kind, title, and contract_version (#641), db.save_passthroughs (#642)
 CONTRACT_VERSION = 2
 
 # A plugin's name. A word that patchbay stores as a source from now on, beside
