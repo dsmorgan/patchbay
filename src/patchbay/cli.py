@@ -796,6 +796,8 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     env = environment()
     owned = ignored = False
     held = None
+    had = True              # the database owned the sources before this import
+    moved: set[str] = set()     # ... or else the ones that move now
     # the logins' passwords (#356), each from the variable its entry names,
     # with their enable passwords (#426)
     passwords: dict[str, str | settings_store.Typed] = {}
@@ -805,6 +807,9 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
         nonlocal owned, ignored
         new = settings_store.with_file(old, doc)
         owned = "sources" in old
+        moved.clear()
+        if owned and not had:
+            moved.update(e["source"] for e in old["sources"])
         ignored = "sources" in doc and not owned
         login_notes.clear()
         if "logins" in doc:
@@ -861,6 +866,7 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                 conn.row_factory = sqlite3.Row
                 if not settings_store.read(conn).seeded:
                     settings_store.site_file(env)
+                had = "sources" in settings_store.read(conn).doc
                 old, saved, vault = settings_store.preview(conn, env)
                 new, entered = apply(old, saved, vault, conn)
                 changes = settings_store.diff(old, new)
@@ -883,6 +889,7 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
             with db.connect(db_path) as conn:
                 conn.execute("PRAGMA busy_timeout = 30000")   # a poll may be writing
                 db.init(conn)
+                had = "sources" in settings_store.read(conn).doc
                 changes = settings_store.change_sources(
                     conn, env, settings_store.COMMAND_LINE,
                     lambda old, saved: apply(old, saved, Vault(env), conn),
@@ -927,6 +934,15 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     listed = {e["source"] for e in doc.get("sources", [])}
     unread = sorted({var for var, name in sources.VARS.items()
                      if env.get(var) and name not in listed}) if owned else []
+    # a source that moved in this import was read, whatever the file lists
+    carried = [var for var in unread if sources.VARS[var] in moved]
+    unread = [var for var in unread if var not in carried]
+    if carried:
+        move, remove = (("would move", "would remove") if args.dry_run else ("moved", "removed"))
+        what = (f"and the file then {remove} these sources, because it doesn't list them"
+                if "sources" in doc else "and the file, which has no sources, changes none of them")
+        print(f"{move} from the env file into the database: {', '.join(carried)}, {what}",
+              file=sys.stderr)
     if unread:
         print(f"not imported, because the file doesn't list the source: {', '.join(unread)}",
               file=sys.stderr)

@@ -1591,3 +1591,44 @@ def test_an_unreadable_database_says_nothing_about_the_sources(librenms, client,
     assert cli.main(["poll"]) == 1
     assert "can't read its settings" in html.unescape(client.get("/configs").text)
     assert load_settings(read_db=False).librenms_token is None
+
+
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]])
+@pytest.mark.parametrize("text, then", [
+    ("config_keep = 5\n", "and the file, which has no sources, changes none of them"),
+    ("sources = []\n", "because it doesn't list them")])
+def test_an_import_that_moves_the_sources_says_so(path, clean_env, capsys, dry, text, then):
+    """#657: it said "not imported" of sources that it had just moved."""
+    env(clean_env, LIBRENMS)
+    start(path)
+    clean_env.setenv(sources.OVERRIDE, "on")        # and nothing has started since
+    settings_toml(path, text)
+    assert cli.main(["settings", "import", *dry]) == 0
+    err = capsys.readouterr().err
+    assert f"{'would move' if dry else 'moved'} from the env file into the database: " \
+           "LIBRENMS_TOKEN, LIBRENMS_URL" in err and then in err
+    assert "not imported" not in err and TOKEN not in err
+    if not dry:     # the next one has nothing to move
+        assert cli.main(["settings", "import"]) == 0
+        assert "from the env file" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("engine, lines", [
+    ("librenms", {}),
+    ("librenms", {"LIBRENMS_URL": "https://librenms.example.net"}),     # one that you typed
+])
+def test_a_managed_engine_holds_no_source_back(path, clean_env, tmp_path, monkeypatch,
+                                               engine, lines):
+    """#657: Settings offered to go on without the engine that patchbay runs."""
+    from patchbay import managed
+
+    link = tmp_path / "link"
+    link.mkdir()
+    monkeypatch.setattr(managed, "LINK_DIR", str(link))
+    monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", str(tmp_path / "none"))
+    env(clean_env, lines)
+    with pdb.connect(path) as c:
+        pdb.init(c)
+        pdb.save_configured_sources(c, [engine, "unifi"])
+        held = store.why_not_moved(c, environment())
+    assert held.without == (("unifi",) if not lines else ("librenms", "unifi"))
