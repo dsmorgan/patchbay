@@ -1,6 +1,6 @@
 # ADR-0008 — The plugin contract
 
-*Status: accepted (2026-12-22) · Issue: [#645](https://github.com/dsmorgan/patchbay/issues/645)*
+*Status: accepted (2026-12-22), amended (2026-12-23, how you install a plugin: [#660](https://github.com/dsmorgan/patchbay/pull/660)) · Issue: [#645](https://github.com/dsmorgan/patchbay/issues/645)*
 
 ## Context
 
@@ -78,8 +78,17 @@ the same. The sources that are built in today stay built in.
 A plugin runs inside patchbay, with everything patchbay can read, including
 the other sources' credentials. The contract keeps a well-meant plugin from
 breaking things. It doesn't contain a hostile one. So patchbay doesn't
-install plugins from the UI: you add one to the image yourself, and the docs
-say to install only code that you trust.
+install plugins from the UI. You choose the code yourself, in one of two ways,
+and the docs say to install only code that you trust:
+
+- Mount a read-only folder of wheels, which patchbay installs when it starts.
+- Build an image of your own on top of patchbay's.
+
+patchbay never downloads or builds a plugin when it starts, so a start doesn't
+depend on the network. Nothing in its data directory decides which plugins are
+installed. Wheels from the folder never replace the libraries that patchbay
+ships. If the folder's plugins can't be installed, patchbay starts without them
+and says why.
 
 The read-only rule of [ADR-0007](0007-managed-engines.md) covers plugins too,
 but patchbay can't enforce it for them.
