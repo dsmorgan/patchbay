@@ -1391,6 +1391,13 @@ def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str]) -> Held | No
     fields, problems = src.env_fields(env), src.from_env(env)[2]
     stuck = {n: why for n, why in problems.items() if src.complete(n, fields)}
     gone = [n for n in _polled(conn) if n in SOURCES and not src.complete(n, fields)]
+    if gone:    # an engine that the stack runs for patchbay needs no lines here
+        from . import managed
+
+        states = managed.resolve({n: fields[s.address] for n, s in SOURCES.items()
+                                  if fields[s.address]})[1]
+        run = {m.source for m in states if m.state != "shadowed"}
+        gone = [n for n in gone if n not in run]
     if (stuck or gone) and not _file_decides(conn, env):
         why = []
         if stuck:
