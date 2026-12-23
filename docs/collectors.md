@@ -223,7 +223,8 @@ These remove what your source no longer lists. `keep` is what it lists now:
 #### Wireless clients
 
 Write each connected client with `db.upsert_endpoint`, with its access point as
-`device` and the wireless network's name as `interface`. Then call
+`device` and the wireless network's name as `interface`. Leave `device` out, or
+pass `None`, when you don't know the access point. Then call
 `db.retire_clients` once, with the MACs of all of them.
 
 A client that isn't in `keep` leaves your access points, and also the place where
@@ -231,8 +232,10 @@ you listed it at your last call, such as an access point that another source
 owns, or a router with Wi-Fi. It stays where it is in these cases:
 
 - It has moved since, for example to a switch port.
-- Another source listed it in its own `db.retire_clients` call in the last 2
-  hours. It leaves at your first call after that source drops it too.
+- Another source listed it, with an access point, in its own
+  `db.retire_clients` call in the last 2 hours, or in the last two poll
+  intervals if those are longer. It leaves at your first call after that source
+  drops it too.
 
 **`None` and an empty list differ.** `None` means that you couldn't read it:
 nothing changes. An empty list means that the source answered and has none:

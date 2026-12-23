@@ -1877,12 +1877,14 @@ def writing_as(name: str, mask: Callable[[str], str] | None = None,
     plugin's own secrets, which `mask` takes out of a text. `present` names the
     sources that are configured now (_gone_sources)."""
     tokens = _WRITER.set(name), _MASK.set(mask), _PRESENT.set(frozenset(present))
+    unplaced = _UNPLACED.set(set())
     try:
         yield
     finally:
         _WRITER.reset(tokens[0])
         _MASK.reset(tokens[1])
         _PRESENT.reset(tokens[2])
+        _UNPLACED.reset(unplaced)
 
 
 def _own(source: Any, *also: str) -> None:
@@ -2081,6 +2083,11 @@ def upsert_endpoint(conn: sqlite3.Connection, *, mac: str, source: str, **fields
     _own(source)
     _known("upsert_endpoint", fields, ENDPOINT_FIELDS)
     fields = {k: v for k, v in fields.items() if v is not None}
+    seen = (source, _padded_mac(mac))
+    if "device" in fields:
+        _unplaced().discard(seen)
+    else:
+        _unplaced().add(seen)
     if "hostname" in fields:
         fields["hostname_lent"] = 0
     cols = ["mac", "source", "last_seen", *fields]
@@ -2985,8 +2992,10 @@ def retire_interfaces(conn: sqlite3.Connection, *, source: str, device: str, pre
 
 
 # what each source's controller said at its last retire_clients, in app_state:
-# "on" maps each connected MAC to the (device, SSID) it is on, or None; "left"
-# holds those that the source no longer lists while another one does (#657).
+# "on" maps each connected MAC to the (device, SSID) it put it on, or None when
+# it named no access point; "left" holds places that the source gave and that
+# may still need clearing: the client is unlisted while another source lists
+# it, or listed with no access point (#657).
 # endpoints can't say it: its `source` is whichever wrote the row last
 _WIFI = "wifi_clients:"
 
@@ -3001,6 +3010,35 @@ def _wifi_records(conn: sqlite3.Connection) -> dict[str, dict]:
         except (ValueError, TypeError, KeyError):
             continue
     return out
+
+
+# the MACs that a source wrote with no device since its last retire_clients:
+# their rows keep a place that the source didn't give
+_UNPLACED: ContextVar[set[tuple[str, str]] | None] = ContextVar("patchbay_unplaced",
+                                                               default=None)
+
+
+def _unplaced() -> set[tuple[str, str]]:
+    found = _UNPLACED.get()
+    if found is None:
+        found = set()
+        _UNPLACED.set(found)
+    return found
+
+
+def _listing_age_limit(conn: sqlite3.Connection) -> float:
+    """How long another source's client list counts: EVIDENCE_TTL, or two poll
+    intervals when those are longer."""
+    from . import settings_store
+    from .config import POLL_INTERVAL_DEFAULT
+    from .normalize import EVIDENCE_TTL
+
+    try:
+        interval = float(settings_store.read(conn).doc.get("poll_interval",
+                                                           POLL_INTERVAL_DEFAULT))
+    except settings_store.DeclarationReadError:
+        interval = POLL_INTERVAL_DEFAULT
+    return max(EVIDENCE_TTL, 2 * interval)
 
 
 def _wired(conn: sqlite3.Connection, mac: str, device: str, interface: str | None) -> bool:
@@ -3019,12 +3057,10 @@ def retire_clients(conn: sqlite3.Connection, *, source: str,
     write them. A client that isn't in `keep` leaves the access points of
     `source`, and also the place where `source` last listed it, whatever that
     device's name, role, or owner, unless it has moved since: a port of a switch
-    is never such a place. A client that another source listed as connected in
-    the last EVIDENCE_TTL stays. It keeps its name and address: it can be on a
+    is never such a place. A client that another source listed on an access
+    point in the last EVIDENCE_TTL, or two poll intervals if longer, stays. It keeps its name and address: it can be on a
     wire now, or asleep. None changes nothing, and an empty list says that no
     client is connected. Returns how many it took off. Never commits."""
-    from .normalize import EVIDENCE_TTL
-
     _source(source)
     macs = _names_in("keep", keep)
     if macs is None:
@@ -3037,15 +3073,24 @@ def retire_clients(conn: sqlite3.Connection, *, source: str,
         at[mac], row_of[mac] = (r[1], r[2]), r[0]
     records = _wifi_records(conn)
     before = records.pop(source, {"on": {}, "left": {}})
-    elsewhere = {m for r in records.values() if now() - r["at"] <= EVIDENCE_TTL for m in r["on"]}
+    limit = _listing_age_limit(conn)
+    # a time ahead of the clock is no recent one: the clock was set back since
+    elsewhere = {m for r in records.values() if 0 <= now() - r["at"] <= limit
+                 for m, place in r["on"].items() if place}
+    unplaced = _unplaced()
+    blank = {m for m in macs if (source, m) in unplaced}
+    unplaced -= {(source, m) for m in blank}
     own = {r[0] for r in conn.execute(
         "SELECT name FROM devices WHERE source = ? AND role = 'ap'", (source,))}
     gone = {m for m, (device, _) in at.items()
             if device in own and m not in macs and m not in elsewhere}
     names = functools.cache(_namer(conn))
-    left = {}
-    for mac, place in {**before["left"], **before["on"]}.items():
-        if mac in macs or mac not in at or not place:
+    given = {m: p for part in ("left", "on") for m, p in before[part].items() if p}
+    # still connected, with no access point named: remember where this source
+    # had put it, for when it leaves
+    left = {m: given[m] for m in blank if m in given}
+    for mac, place in given.items():
+        if mac in macs or mac not in at:
             continue
         device, interface = at[mac]
         if interface != place[1] or device not in names(place[0]) \
@@ -3059,7 +3104,8 @@ def retire_clients(conn: sqlite3.Connection, *, source: str,
         conn.executemany("UPDATE endpoints SET device = NULL, interface = NULL WHERE mac = ?",
                          [(row_of[m],) for m in sorted(gone)])
         set_state(conn, _WIFI + source, json.dumps(
-            {"at": now(), "on": {m: at.get(m) for m in sorted(macs)}, "left": left}))
+            {"at": now(), "on": {m: None if m in blank else at.get(m) for m in sorted(macs)},
+             "left": left}))
     return len(gone)
 
 

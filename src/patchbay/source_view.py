@@ -465,6 +465,16 @@ def _plugin_kinds(here: Iterable[str]) -> list[dict[str, Any]]:
             for n in sorted(all_collectors()) if (fields := src.plugin_fields(n))]
 
 
+def _go_on(without: tuple[str, ...], run: set[str], env: Mapping[str, str]) -> str:
+    """The button that takes the sources over without `without`. An engine
+    that patchbay runs isn't one that you go on without (#657)."""
+    stuck = src.from_env(env)[2]
+    dropped = [n for n in without if n not in run or n in stuck]
+    if dropped:
+        return f"Go on without {src.titles(dropped)}"
+    return f"Go on with the managed {'engine' if len(without) == 1 else 'engines'}"
+
+
 def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
          env: Mapping[str, str], settings: Settings, blocked: bool) -> dict[str, Any]:
     """The Data sources section. `held` says why the built-in sources are
@@ -490,7 +500,8 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                 "sources", {k: v for k, v in e.items() if k != "note"}),
             "saved": name in stored.credentials, "inputs": _inputs(e)})
     allowed = src.editable(env) and not blocked
-    stuck = None if owned or not allowed else store.why_not_moved(conn, env)
+    run = {m.source for m in settings.managed if m.state == "polled"}
+    stuck = None if owned or not allowed else store.why_not_moved(conn, env, run)
     held = stuck or (store.Held("They move with the next poll.")
                      if entries and allowed and not owned else None)
     editable = allowed and not held
@@ -561,7 +572,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         "changeable": bool(kinds) or any(r["deletable"] for r in rows),
         "allowed": src.editable(env), "override": src.OVERRIDE,
         "held": held, "any_host": settings.allowed_hosts is None,
-        "without": src.titles(held.without) if held and held.without else "",
+        "without": _go_on(held.without, run, env) if held and held.without else "",
         "kinds": kinds,
         "default_check": check_text(settings.tls_verify, True),
         "locked": {src.title(n): why for n, why in settings.unusable.items()},
