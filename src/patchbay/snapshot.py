@@ -479,6 +479,7 @@ def generate(settings: Settings) -> str:
         configs.append({"name": fw["device"] + (f" ({fw['source']})" if several else ""),
                         "text": text,
                         "redacted": redacted, "lines": text.count("\n") + 1})
+    configs_waiting = None
     configs_error = f"Oxidized: {unreadable}" if "oxidized" in settings.unusable else None
     if settings.oxidized_url:
         try:
@@ -501,7 +502,15 @@ def generate(settings: Settings) -> str:
                                     "lines": text.count("\n") + 1})
         except (httpx.HTTPError, OSError, TypeError, AttributeError, ValueError,
                 config_view.RepoProblem) as e:
-            configs_error = config_view.ox_problem(e)
+            from . import config_backup
+            from .config import environment
+
+            with contextlib.closing(web._conn()) as conn:
+                waits = config_backup.waiting_for(conn, environment(), settings, e)
+            if waits:
+                configs_waiting = waits.text.rstrip(".")
+            else:
+                configs_error = config_view.ox_problem(e)
 
     for d in devices:
         d["ports"] = ports_by_dev.get(d["name"], [])
@@ -528,7 +537,7 @@ def generate(settings: Settings) -> str:
         graphs_error=graphs_error, generated=local_time(time.time()), ages=ages,
         devices=devices, links=links, vlans=vlans, subnets=subnets,
         endpoints=endpoints, gateways=gateways, configs=configs,
-        configs_error=configs_error,
+        configs_error=configs_error, configs_waiting=configs_waiting,
         n_ipam=n_ipam, is_demo=is_demo, font_url=font_url, totals=totals,
         tunnel_labels=web.TUNNEL_TYPE_LABEL, now=db.now(),
         link_label=reporters.label, source_titles=reporters.kinds.titles, **map_vars)

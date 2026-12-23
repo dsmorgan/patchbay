@@ -298,6 +298,9 @@ BUILD = _build_version()
 templates.env.globals["BUILD"] = BUILD
 # which commands a page shows: the Podman units' or Compose's (#672)
 templates.env.globals["under_podman"] = lambda: stack.under_podman(os.environ)
+# in the stack, `patchbay` commands run in the container, not on the host
+templates.env.globals["in_stack"] = lambda: (stack.revision(os.environ) is not None
+                                             or stack.under_podman(os.environ))
 
 
 def settings_link(text: str, section: str) -> Markup:
@@ -565,6 +568,21 @@ templates.env.globals["STALE_MIN"] = STALE_MIN   # the top bar uses the same thr
 templates.env.globals["EVENT_WINDOW_H"] = EVENT_WINDOW_S // 3600
 
 
+def _backups_wait(conn: sqlite3.Connection, settings) -> str | None:
+    """What the top bar says when config backups wait for someone to act on
+    a login (#672), or None. No device yet, and backups that the user paused,
+    ask nothing of anyone. A password that can't be read is a fault, which the
+    source's own staleness shows."""
+    from . import config_backup
+
+    if not db.waiting_sources(conn):
+        return None
+    found = config_backup.waiting(conn, environment(), settings)
+    if not found or not found.login or found.paused or found.broken:
+        return None
+    return found.text
+
+
 def _header(conn: sqlite3.Connection, settings) -> dict:
     """What base.html's top bar shows (#290): each source's data age, and
     apart from it, when the last poll finished. A poll is overdue past
@@ -573,6 +591,7 @@ def _header(conn: sqlite3.Connection, settings) -> dict:
     age stays on STALE_MIN."""
     ts = db.last_poll_ts(conn)
     return {"ages": source_ages(conn, settings), "poll_ts": ts,
+            "backups_wait": _backups_wait(conn, settings),
             "poll_age": poll_age(ts),
             "poll_stale_min": max(STALE_MIN, 2 * settings.poll_interval / 60)}
 
@@ -2562,6 +2581,10 @@ def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Res
                          None) if backups_group else None,
         backup_dir=premigrate.backup_dir(settings.db_path), key=_key_file_view(env),
         poll_minutes=max(1, round(settings.poll_interval / 60)), **extra)
+    # a way to the logins that stays in setup: the first screen holds them (#672)
+    for row in view.get("sources", {}).get("managed", ()):
+        if row.get("poll"):
+            row["poll"]["href"] = wizard.path("device") + "#logins"
     response = templates.TemplateResponse(request, "wizard.html", view, status_code=status)
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -5291,7 +5314,7 @@ def _no_oxidized(settings) -> str:
 @waits_for_source
 def configs(request: Request):
     settings = load_settings()
-    error, problems, skipped, history_cut = None, [], [], None
+    error, problems, skipped, history_cut, waits = None, [], [], None, None
     conn = _conn()
     try:
         db.init(conn)
@@ -5315,6 +5338,13 @@ def configs(request: Request):
         problems, skipped = ox["problems"], ox["skipped"]
         history_cut = ox["cut"]
         if ox["error"] is not None:
+            # an engine that only waits for a login isn't unreachable (#672)
+            conn = _conn()
+            try:
+                waits = config_backup.waiting_for(conn, environment(), settings, ox["error"])
+            finally:
+                conn.close()
+        if ox["error"] is not None and not waits:
             error = sources.hide(str(ox["error"]), settings, "oxidized")  # httpx errors echo the full URL
     entries, truncated = config_view.merged_timeline(entries)
     devices = config_view.device_rows(nodes, held["canon"])
@@ -5327,7 +5357,7 @@ def configs(request: Request):
         "entries": entries, "problems": problems, "skipped": skipped,
         "truncated": truncated, "keep_text": _config_keep_text(settings),
         "budget": config_view.OX_TIMELINE_BUDGET,
-        "history_cut": history_cut,
+        "history_cut": history_cut, "waits": waits,
     })
 
 

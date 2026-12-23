@@ -25,7 +25,7 @@ patchbay  | (That is the stack file's port. If you changed it, with PATCHBAY_POR
 ```
 
 Lines from the web server follow, and end with
-`patchbay is listening. Open http://<this host>:8113 (8080 is only inside the container; ...)`.
+`patchbay is ready on port 8113 (8080 is only inside the container)`.
 
 The browser takes it from there, on `http://<this host>:8113/setup`, the port
 that the stack file publishes. A new install takes 7 actions in all: the 4
@@ -1930,8 +1930,15 @@ another source, such as `http` or `sql`, the image starts Oxidized at once.
 While the engine waits, nothing listens at its address. With the managed engine,
 **Ops** and **Settings > Sources** say what it waits for, such as a login that
 has no saved password, with a link to **Settings > Logins**, and the poll logs
-it as `[wait]` instead of a failure. With no device yet, that's the normal state
-of a new install. Any other problem with the engine, such as a name that doesn't
+it as `[wait]` instead of a failure. **Configs**, the snapshot, and the MCP
+`config_changes` tool say the same. While a login needs action, the top bar also
+says that config backups are waiting. With no device yet, that's the normal
+state of a new install. A saved password that patchbay can't read, as after a
+restore without the key file, is a warning and a failed poll, not a wait.
+
+A new device has no backup until the engine first runs it. For an hour after the
+device list changes, **Ops** says that the first backup hasn't run yet, and
+after that it warns. Any other problem with the engine, such as a name that doesn't
 resolve or an error answer, still shows as a failure.
 
 At each start, before it waits, the image makes the folder Oxidized's own,

@@ -563,13 +563,34 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
 class Waiting:
     """What a managed engine with nothing to back up waits for. `login`:
     devices exist, and none has a login that works, so someone has to act on
-    Settings > Logins. Without it, there is no device yet, which is normal."""
+    Settings > Logins. Without it, there is no device yet, which is normal.
+    `paused`: the user paused every backup. `broken`: a saved password can't
+    be read, which is a fault and not a wait."""
     text: str
     login: bool
+    paused: bool = False
+    broken: bool = False
 
 
 def _names(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _logins(names: list[str]) -> str:
+    return f"the login{'' if len(names) == 1 else 's'} {_names(names)}"
+
+
+def _unreadable_logins(env: Mapping[str, str], saved: Mapping[str, tuple[str, str]],
+                       names: Iterable[str]) -> list[str]:
+    """The logins whose saved password can't be opened, such as after a
+    restore without the key file."""
+    vault, out = Vault(env), []
+    for name in sorted(set(names) & set(saved)):
+        try:
+            store.open_login_all(vault, name, saved[name][0])
+        except KeyProblem:
+            out.append(name)
+    return out
 
 
 def waiting(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
@@ -591,21 +612,44 @@ def waiting(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
         return Waiting("Waiting for your first device", login=False)
     used = [e for e in stored.doc.get("device_logins", ()) if not e.get("paused")]
     if not used:
-        why = ("backups are paused for every device that has a login"
-               if stored.doc.get("device_logins") else "no device has a config backup login yet")
+        if stored.doc.get("device_logins"):
+            return Waiting("Backups are paused for every device", login=True, paused=True)
+        return Waiting("Waiting for a login: no device has a config backup login yet",
+                       login=True)
+    known = {e["name"] for e in stored.doc.get("logins", ())}
+    broken = _unreadable_logins(env, stored.login_secrets,
+                                (e["login"] for e in used if e["login"] in known))
+    if broken:
+        return Waiting(f"patchbay can't read the saved password of {_logins(broken)}. Put the "
+                       "key file back, or enter the password again.", login=True, broken=True)
+    unsaved = sorted({e["login"] for e in used
+                      if e["login"] in known and e["login"] not in stored.login_secrets})
+    if unsaved:
+        why = f"{_logins(unsaved)} {'has' if len(unsaved) == 1 else 'have'} no saved password"
+    elif now.left_out:
+        device, reason = sorted(now.left_out.items())[0]
+        more = len(now.left_out) - 1
+        why = f"{device}: {reason}" + (f" (and {more} more)" if more else "")
     else:
-        known = {e["name"] for e in stored.doc.get("logins", ())}
-        unsaved = sorted({e["login"] for e in used
-                          if e["login"] in known and e["login"] not in stored.login_secrets})
-        if unsaved:
-            why = f"{_names(unsaved)} {'has' if len(unsaved) == 1 else 'have'} no saved password"
-        elif now.left_out:
-            device, reason = sorted(now.left_out.items())[0]
-            more = len(now.left_out) - 1
-            why = f"{device}: {reason}" + (f" (and {more} more)" if more else "")
-        else:
-            why = "no device has a login that works"
+        why = "no device has a login that works"
     return Waiting(f"Waiting for a login: {why}", login=True)
+
+
+def waiting_for(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
+                error: BaseException) -> Waiting | None:
+    """`waiting`, when `error` is the refused connection that waiting
+    explains, from the managed engine."""
+    if not engine_managed(settings) or not refused(error):
+        return None
+    return waiting(conn, env, settings)
+
+
+def list_written(configs_dir: str | None = None) -> float | None:
+    """When patchbay last changed the engine's device list, or None."""
+    try:
+        return os.stat(os.path.join(configs_dir or CONFIGS_DIR, LIST)).st_mtime
+    except OSError:
+        return None
 
 
 def refused(error: BaseException | None) -> bool:

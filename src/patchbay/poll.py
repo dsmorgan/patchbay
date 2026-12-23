@@ -232,17 +232,17 @@ def _acknowledge(settings, report: Report) -> None:
         report.say(f"[ok]   librenms: acknowledged the engine's API token (id {token_id})")
 
 
-def _waits(conn: sqlite3.Connection, settings, name: str, error: BaseException) -> str | None:
-    """What the source waits for, when its failure is the expected one of a
-    managed config backup engine that has no device to back up (#672)."""
+def _waits(conn: sqlite3.Connection, settings, name: str, error: BaseException):
+    """config_backup.Waiting where the source's failure is the expected one of
+    a managed config backup engine that has no device to back up (#672), or
+    that can't read a login's password (`broken`), else None."""
     from . import config_backup
 
     backup = any(m.role == "config-backup" and m.source == name and m.state == "polled"
                  for m in getattr(settings, "managed", ()))
-    if not backup or not config_backup.refused(error):
+    if not backup:
         return None
-    found = config_backup.waiting(conn, environment(), settings)
-    return found.text if found else None
+    return config_backup.waiting_for(conn, environment(), settings, error)
 
 
 def _config_backup(conn: sqlite3.Connection, settings, report: Report) -> None:
@@ -377,11 +377,14 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
                                 mode=poll_mode(collector, settings))
         except PLUGIN_ERRORS as e:  # one failing source must not block the others
             _rollback(conn)  # ...and must not commit half a collection
-            if waits := _waits(conn, settings, name, e):
-                waiting[name] = waits
-                report.say(f"[wait] {name}: {waits}")
+            waits = _waits(conn, settings, name, e)
+            if waits and not waits.broken:
+                waiting[name] = waits.text
+                report.say(f"[wait] {name}: {waits.text}")
                 continue
-            if isinstance(e, SystemExit):
+            if waits:       # a fault: say what to do, not that it was refused
+                why = waits.text
+            elif isinstance(e, SystemExit):
                 # only a plugin exits. Its message can hold a credential that
                 # `hide` doesn't know, so nothing shows it
                 log_plugin_error("collector %r: collect() called sys.exit()", name, e)

@@ -382,6 +382,8 @@ def last_poll(name: str, fresh: Mapping[str, Any], failed: Mapping[str, str],
     the row says how old the data is."""
     f = fresh.get(name)
     ago = None if f is None or f.age_minutes is None else attention.human_age(f.age_minutes)
+    if waits and name == "oxidized" and waits.broken:
+        return {"state": "broken", "ago": ago, "error": "", "text": waits.text}
     if name in failed:
         return {"state": "failed", "ago": ago, "error": failed[name]}
     if waits and name == "oxidized":
@@ -533,7 +535,9 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     failed = failed_polls(conn, settings, set(all_collectors()) - set(SOURCES))
     # the last poll found the engine waiting, and it still is (#672)
     waits = (config_backup.waiting(conn, env, settings)
-             if "oxidized" in db.waiting_sources(conn) else None)
+             if "oxidized" in db.waiting_sources(conn) or "oxidized" in failed else None)
+    if waits and not waits.broken and "oxidized" in failed:
+        waits = None            # a failure that waiting doesn't explain
     for r in rows:
         r["editable"] = r["deletable"] = editable
         r["poll"] = last_poll(r["name"], fresh, failed, waits) if r["state"] in ("saved", "none") else None

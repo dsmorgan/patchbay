@@ -117,7 +117,9 @@
   <a href="/ops?tab=collect#lastpoll">Ops</a>
 {%- elif p.state == "ok" %}<span class="tag ok">ok</span> <span class="muted">{{ p.ago }} ago</span>
 {%- elif p.state == "waiting" %}<span class="muted">{{ p.text }}</span>
-  {%- if p.login %} <a href="{{ settings_url('logins') }}">Settings &gt; Logins</a>{% endif %}
+  {%- if p.login %} <a href="{{ p.href or settings_url('logins') }}">Settings &gt; Logins</a>{% endif %}
+{%- elif p.state == "broken" %}<span class="tag warn">needs a password</span> <span class="warn">{{ p.text }}</span>
+  <a href="{{ p.href or settings_url('logins') }}">Settings &gt; Logins</a>
 {%- else %}<span class="muted">never polled</span>{% endif %}
 {% endmacro %}
 
