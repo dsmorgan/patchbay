@@ -83,6 +83,7 @@ def _librenms_graph_candidates(conn, device: str) -> list[str] | None:
     only a device patchbay itself knows (its name or an alias, in any letter
     case) is asked for by name."""
     import json as _json
+
     from ..normalize import canonical_name
     want = (device or "").strip().rstrip(".").lower()
     if not want:

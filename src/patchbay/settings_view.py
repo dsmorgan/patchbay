@@ -22,20 +22,24 @@ import os
 import re
 import sqlite3
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
-from typing import Any, Mapping
+from typing import Any, ClassVar
 
 from . import chosen_roles, settings_store as store
 from .attention import human_speed
+from .config import (
+    ALERT_SNAPSHOT_COOLDOWN_DEFAULT,
+    ALERT_SNAPSHOT_KEEP_DEFAULT,
+    CONFIG_KEEP_DEFAULT,
+    POLL_INTERVAL_DEFAULT,
+)
 from .device_view import seen_stale
-from .link_sources import marks
-from .source_kinds import port_group_sources
-from .config import (ALERT_SNAPSHOT_COOLDOWN_DEFAULT, ALERT_SNAPSHOT_KEEP_DEFAULT,
-                     CONFIG_KEEP_DEFAULT, POLL_INTERVAL_DEFAULT)
 from .normalize import canonical_name, declared_name_resolver
-from .stack import under_podman
 from .ports import natural, port_kind
 from .retention import DEFAULT_SPEC, parse_keep_spec
+from .source_kinds import port_group_sources
+from .stack import under_podman
 from .words import ROLE_NAME
 
 TEXT_MAX = 10_000       # characters in one input
@@ -227,7 +231,7 @@ class Clock(Text):
 
 class Keep(Text):
     """Snapshot retention: how many days, weeks, months, and years."""
-    TIERS = {"daily": "d", "weekly": "w", "monthly": "m", "yearly": "y"}
+    TIERS: ClassVar[dict[str, str]] = {"daily": "d", "weekly": "w", "monthly": "m", "yearly": "y"}
     parts = ("all", *TIERS, "first")
 
     def fill(self, v):
@@ -767,7 +771,8 @@ class Known:
         made = port_group_sources()
         return {r[0] for r in self._conn.execute(
             "SELECT vid FROM port_vlans WHERE device = ? AND interface = ? "
-            f"AND source NOT IN ({marks(made)})", (device, port, *made))}
+            "AND source NOT IN (SELECT value FROM json_each(?))",
+            (device, port, json.dumps(list(made))))}
 
     def own_name(self, name: str, *, role: bool = False) -> str | None:
         """The name patchbay has for what someone calls `name`, or None. `role`:
@@ -940,7 +945,7 @@ def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
     for name, t in TABLES.items():
         ordered, entries = store.SETTINGS[name].ordered, doc.get(name, [])
         rows = []
-        for rid, e in zip(row_ids(name, entries), entries):
+        for rid, e in zip(row_ids(name, entries), entries, strict=True):
             cells = [_cell(f.input, e.get(k), known, networks, t.own_name,
                            role=name == "device_roles")
                      for k, f in t.fields.items()]

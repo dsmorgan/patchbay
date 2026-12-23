@@ -7,10 +7,14 @@ minor versions; the collector contract in
 put.
 
 ## [Unreleased]
+
 ### Added
+
 - Device graphs and optional port-rate polling can come from Grafana and a Prometheus-compatible datasource (such as VictoriaMetrics), chosen under **Settings > Statistics**. **LibreNMS** remains the default. A reference dashboard template is in `docs/grafana-dashboard.json`.
 - Statistics backends are pluggable (`src/patchbay/stats/`): each can declare its own settings, data source, connection test, graphs, and optional port-rate polling, so a new backend is a new module with no core edits.
+
 ### Changed
+
 - **Settings** puts the statistics choices in their own **Statistics** section.
 
 ### Added

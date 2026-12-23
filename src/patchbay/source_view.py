@@ -15,7 +15,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from typing import Any, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -307,11 +308,11 @@ def needs_again(name: str) -> Refused:
         return Refused(
             "Enter the credential again. You changed a setting that it was saved with, or how "
             "patchbay checks the server, or patchbay can't read the saved one.",
-            {OWN + p: AGAIN_PLUGIN for p in src.plugin_secrets(name)})
+            dict.fromkeys((OWN + p for p in src.plugin_secrets(name)), AGAIN_PLUGIN))
     return Refused(
         "Enter the credential again. You changed where patchbay sends it or how it checks the "
         "server, or patchbay can't read the saved one.",
-        {p: AGAIN for p in PARTS[name]})
+        dict.fromkeys(PARTS[name], AGAIN))
 
 
 def with_the_rest(doc: Mapping[str, Any], name: str, typed: Mapping[str, str]) -> dict[str, str]:
