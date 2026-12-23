@@ -7,7 +7,6 @@ whole poll, so partial grants degrade gracefully.
 
 from __future__ import annotations
 
-import hashlib
 import re
 import sqlite3
 from typing import Any, NamedTuple
@@ -58,22 +57,9 @@ def save_config_revision(conn: sqlite3.Connection, device: str, raw: str,
     None = trim nothing).
     Returns True when a new revision was written."""
     text, msg, auth = prepare_config(raw, db.redaction_key(conn))
-    sha = hashlib.sha256(text.encode()).hexdigest()
-    last = conn.execute(
-        "SELECT sha FROM config_revisions WHERE device = ? "
-        "ORDER BY fetched_at DESC, id DESC LIMIT 1", (device,)).fetchone()
-    if last and last["sha"] == sha:
-        return False
-    conn.execute(
-        "INSERT INTO config_revisions (device, fetched_at, sha, message, author, text) "
-        "VALUES (?, ?, ?, ?, ?, ?)", (device, db.now(), sha, msg, auth, text))
-    if keep:
-        conn.execute(
-            "DELETE FROM config_revisions WHERE device = ? AND id NOT IN "
-            "(SELECT id FROM config_revisions WHERE device = ? "
-            " ORDER BY fetched_at DESC, id DESC LIMIT ?)",
-            (device, device, keep))
-    return True
+    return db.store_revision(conn, source=NAME, device=device, text=text, keep=keep,
+                             message=msg, author=auth)
+
 
 NAME = "opnsense"
 
@@ -368,7 +354,8 @@ class OpnsenseCollector:
                 vlan_tag = i.get("vlan_tag")
                 if vlan_tag is not None:
                     try:
-                        vlan_rows.append((short_name, name, int(vlan_tag), NAME))
+                        if int(vlan_tag) > 0:
+                            vlan_rows.append((short_name, name, int(vlan_tag)))
                     except (ValueError, TypeError):
                         pass
                 db.upsert_interface(
@@ -383,43 +370,23 @@ class OpnsenseCollector:
                     speed_bps=_parse_line_rate(i.get("statistics") or {}),
                 )
                 n_ifaces += 1
-            # This collector owns its port_vlans rows: delete-then-insert,
-            # so a VLAN sub-interface removed from OPNsense leaves the
-            # model too. Only when the export succeeded — a 403 above must
-            # not wipe rows that are still true.
-            conn.execute("DELETE FROM port_vlans WHERE source = ? AND device = ?",
-                         (NAME, short_name))
-            conn.executemany(
-                "INSERT INTO port_vlans (device, interface, vid, tagged, source) "
-                "VALUES (?, ?, ?, 0, ?) ON CONFLICT(device, interface, vid) DO NOTHING",
-                vlan_rows)
-            # Purge tunnel interfaces written before the filter was in
-            # place. interfaces has no source column, so target by prefix.
-            conn.execute(
-                "DELETE FROM interfaces WHERE device_id = ? AND ("
-                "name LIKE 'tun%' OR name LIKE 'ovpn%' OR name LIKE 'gif%' "
-                "OR name LIKE 'gre%' OR name LIKE 'ipsec%' OR name LIKE 'wg%')",
-                (dev_id,),
-            )
+            # A VLAN sub-interface removed from OPNsense leaves the model
+            # too. Only when the export succeeded: a 403 above must not wipe
+            # rows that are still true.
+            db.save_port_vlans(conn, source=NAME, rows=vlan_rows)
+            db.drop_tunnel_ports(conn, source=NAME, device=short_name,
+                                 prefixes=_TUNNEL_PREFIXES)
 
         gws = take("gws")
         if gws is not None:
             db.save_raw(conn, source=NAME, endpoint="routes/gateway/status", payload=gws)
-            # prune only on a real listing (fetched above, before any write):
-            # a renamed or removed gateway must not keep its last status. An
-            # empty listing is no evidence, so the staleness bound in the
-            # views covers the last gateway going away.
-            if gws.get("items"):
-                conn.execute("DELETE FROM gateways WHERE source = ?", (NAME,))
-            for g in gws.get("items", []):
-                conn.execute(
-                    "INSERT INTO gateways (name, address, status, loss, delay, source, last_seen) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(name) DO UPDATE SET address=excluded.address, "
-                    "status=excluded.status, loss=excluded.loss, delay=excluded.delay, "
-                    "last_seen=excluded.last_seen",
-                    (g.get("name"), *_gateway_row(g), NAME, db.now()),
-                )
+            # an empty listing is no evidence that the last gateway went, so it
+            # keeps the rows; the views' staleness bound covers that
+            db.save_gateways(conn, source=NAME, rows=[
+                dict(zip(("name", "address", "status", "loss", "delay"),
+                         (g["name"], *_gateway_row(g))))
+                for g in gws["items"] if g.get("name")]
+                if gws.get("items") else None)
 
         # VPN tunnels (#42): first-class objects, never interfaces (the
         # export above keeps skipping tun/ovpn/wg/ipsec). Each type's
@@ -545,27 +512,14 @@ class OpnsenseCollector:
         if routes:
             db.save_raw(conn, source=NAME, endpoint="routes", payload=routes)
         routes = listing(routes, "diagnostics/interface/get_routes", notes)
-        n_routes = 0
         if routes:
-            fw_name = short_name
-            conn.execute("DELETE FROM routes WHERE source = ?", (NAME,))
-            for rt in routes:
-                dest, proto = rt.get("destination"), rt.get("proto")
-                if not dest or not proto:
-                    continue
-                if dest == "default":
-                    # a default route can't say a subnet is *reachable*
-                    # (consumers skip /0 destinations), but it names the
-                    # WAN exit interface — the routed view's internet rail
-                    dest = "0.0.0.0/0" if proto == "ipv4" else "::/0"
-                conn.execute(
-                    "INSERT OR REPLACE INTO routes (device, destination, gateway, "
-                    "interface, proto, flags, source, last_seen) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (fw_name, dest, rt.get("gateway"), rt.get("netif"),
-                     proto, rt.get("flags"), NAME, db.now()))
-                n_routes += 1
-            notes.append(f"{n_routes} routes")
+            found = [
+                {"device": short_name, "destination": rt["destination"],
+                 "gateway": rt.get("gateway"), "interface": rt.get("netif"),
+                 "proto": rt["proto"], "flags": rt.get("flags")}
+                for rt in routes if rt.get("destination") and rt.get("proto")]
+            db.save_routes(conn, source=NAME, rows=found)
+            notes.append(f"{len(found)} routes")
 
         all_rows = take("leases")
         if all_rows:
