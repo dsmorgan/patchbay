@@ -26,7 +26,7 @@ def conn():
 
 def dev(c, name, role=None, **kw):
     return pdb.upsert_device(c, name=name, source="test", role=role,
-                             status="up", last_seen=pdb.now(), **kw)
+                             status="up", **kw)
 
 
 def iface(c, did, name, **kw):
@@ -1441,7 +1441,7 @@ def test_virt_domain_named_after_the_vsphere_server(conn):
     assert g["virt_platform"] is None            # source "test" names nothing
     assert g["virt_name"] is None
     pdb.upsert_device(conn, name="hyp2", source="vsphere", role="hypervisor",
-                      status="up", last_seen=pdb.now())
+                      status="up")
     g = build_routed_graph(conn, s)
     assert g["virt_platform"] == "vsphere"
     assert g["virt_name"] == "vcsa"              # FQDN shortens to its label

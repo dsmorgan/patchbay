@@ -4,11 +4,12 @@ userinfo masking. All values are fake."""
 import ast
 import hashlib
 import inspect
+import re
 import textwrap
 
 import pytest
 
-from patchbay import redact
+from patchbay import config_document, redact, snapshot
 from patchbay.redact import hide_userinfo, redact_xml, strip_stamps
 
 BLOB = "QUJD" * 60  # 240 chars of base64-looking content
@@ -88,33 +89,95 @@ def test_strip_stamps():
     assert strip_stamps("<Key>redacted:0123abcd</Key>") == "<Key>redacted</Key>"
 
 
-# REDACTION_VERSION -> fingerprint of the rules it names. A rule change that
-# moves the fingerprint must bump REDACTION_VERSION (so db.init re-redacts
-# stored history) and add the new pair here.
-RULE_FINGERPRINTS = {2: "b05e56ab5e2a5d35", 3: "665ea88f8d6aa087"}
+# REDACTION_VERSION -> fingerprint of the rules it names: everything that
+# decides what is stored in the config history. A rule change that moves the
+# fingerprint must bump REDACTION_VERSION (so db.init re-redacts stored history)
+# and add the new pair here. 3 also covers a plugin's documents (#643), which no
+# release stored before it had their rules.
+RULE_FINGERPRINTS = {2: "b05e56ab5e2a5d35", 3: "b1ef9d85db472c12"}
 
 
-def _code(fn) -> str:
-    """A function's logic without its docstring, comments, or layout, so
-    only a behavior change moves the fingerprint."""
-    node = ast.parse(textwrap.dedent(inspect.getsource(fn))).body[0]
-    if ast.get_docstring(node) is not None:
-        node.body = node.body[1:]
+def _code(node) -> str:
+    """A function's or class's logic without its docstrings, comments, or
+    layout, so only a behavior change moves the fingerprint."""
+    node = ast.parse(textwrap.dedent(inspect.getsource(node))).body[0]
+    for n in ast.walk(node):
+        if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(n) is not None:
+            n.body = n.body[1:]
     return ast.dump(node)
 
 
+def _rules(*roots) -> dict[str, str]:
+    """Each rule that `roots` reach, in the modules that hold rules: the
+    functions, patterns, and word lists that their code names."""
+    homes = (redact, config_document, snapshot)
+    found: dict[str, str] = {}
+    todo = [(m, name) for m, name in roots]
+    while todo:
+        module, name = todo.pop()
+        at, value = f"{module.__name__}.{name}", getattr(module, name)
+        if at in found:
+            continue
+        if isinstance(value, re.Pattern):
+            found[at] = f"{value.pattern}/{int(value.flags)}"
+            continue
+        if not callable(value):
+            found[at] = repr(sorted(value) if isinstance(value, (set, frozenset)) else value)
+            continue
+        found[at] = _code(value)
+        names = {n.id for n in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(value))))
+                 if isinstance(n, ast.Name)}
+        for n in names:
+            # a name from its own module, or one that a function imports
+            home = next((m for m in (module, *homes) if hasattr(m, n)), None)
+            v = getattr(home, n, None)
+            if callable(v):
+                home = next((m for m in homes if m.__name__ == getattr(v, "__module__", "")), None)
+            if home and not inspect.ismodule(v) and n != "REDACTION_VERSION":
+                todo.append((home, n))
+    return found
+
+
+STORES = ((redact, "redact_xml"), (redact, "rekey"), (redact, "STAMP_RE"),
+          (config_document, "read"), (config_document, "prepare"),
+          (config_document, "prepare_text"), (config_document, "prepare_again"))
+
+
+def _fingerprint() -> str:
+    return hashlib.sha256("\n".join(f"{k}={v}" for k, v in sorted(
+        _rules(*STORES).items())).encode()).hexdigest()[:16]
+
+
 def test_rule_change_bumps_redaction_version():
-    patterns = (redact._SECRET_NAME_RE, redact._ELEMENT_RE, redact._UNWRAP_RE,
-                redact._LONG_BLOB_RE, redact._ALREADY, redact.STAMP_RE)
-    parts = [repr(redact.SECRET_TAG_WORDS), repr(redact.SECRET_TAG_NAMES),
-             redact.PLACEHOLDER,
-             *(f"{p.pattern}/{int(p.flags)}" for p in patterns),
-             *(_code(f) for f in (redact._is_secret, redact.stamp,
-                                  redact.rekey, redact.redact_xml))]
-    got = hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+    got = _fingerprint()
     assert RULE_FINGERPRINTS.get(redact.REDACTION_VERSION) == got, (
         f"redaction rules changed (fingerprint {got}): bump "
         "redact.REDACTION_VERSION and record the new fingerprint here")
+
+
+@pytest.mark.parametrize("module, name", [
+    (redact, "_SECRET_NAME_RE"), (redact, "_ELEMENT_RE"), (redact, "_LONG_BLOB_RE"),
+    (redact, "_UNWRAP_RE"), (redact, "_ALREADY"), (redact, "STAMP_RE"),
+    (snapshot, "SECRET_PAT"), (snapshot, "HASH_PAT"), (snapshot, "SCRUB_TAGS"),
+    (snapshot, "URL_PAT"), (snapshot, "_TOKENISH"), (snapshot, "_PEM_MARK"),
+    (snapshot, "_HARMLESS_REST"), (snapshot, "LINE_BLOB_PAT"), (snapshot, "CIPHER_PAT"),
+    (config_document, "_LABEL"), (config_document, "_VALUE"), (config_document, "_MORE_NAMES"),
+    (config_document, "_KNOWN_WORDS"), (config_document, "_BARE"),
+])
+def test_the_fingerprint_covers_every_rule(module, name, monkeypatch):
+    before = _fingerprint()
+    rule = getattr(module, name)
+    monkeypatch.setattr(module, name, re.compile(rule.pattern + "|zz", rule.flags)
+                        if isinstance(rule, re.Pattern) else rule | {"zz"})
+    assert _fingerprint() != before
+
+
+def test_the_fingerprint_covers_the_code():
+    found = _rules(*STORES)
+    assert {"patchbay.snapshot.scrub_config", "patchbay.snapshot._scrub_urls",
+            "patchbay.snapshot._key_markers", "patchbay.config_document._Rules",
+            "patchbay.config_document._plain", "patchbay.redact._is_secret",
+            "patchbay.redact.stamp"} <= set(found)
 
 
 @pytest.mark.parametrize("text, want", [

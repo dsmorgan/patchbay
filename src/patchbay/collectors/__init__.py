@@ -363,6 +363,11 @@ def check_configured(name: str, collector: Collector,
     return found, None
 
 
+def failed_checks() -> frozenset[str]:
+    """The collectors whose last check raised: broken, and not turned off."""
+    return frozenset(_CHECK_LOGGED)
+
+
 def available(settings: Settings) -> dict[str, Collector]:
     found = {n: c for n, c in all_collectors().items() if check_configured(n, c, settings)[0]}
     return (found | {n: Unusable(n, UNREADABLE.format(why=why))

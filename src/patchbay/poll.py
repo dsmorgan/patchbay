@@ -289,6 +289,34 @@ def _record_rotations(conn: sqlite3.Connection, report: Report) -> None:
         report.say(f"[warn] rotation history: {type(e).__name__}", err=True)
 
 
+# {a plugin's entry point: its name}, from when it last loaded. One that fails
+# to load can't say its name (#643).
+PLUGIN_NAMES = "plugin_names"
+
+
+def _broken(conn: sqlite3.Connection) -> list[str]:
+    """The plugins that are installed and don't work now: one that fails to
+    load, or whose configured() raised. Their rows wait for them. If patchbay
+    never saw one load, any plugin that it knows and that isn't here now can be
+    it."""
+    from . import collectors
+
+    found = collectors.plugins()
+    try:
+        names = json.loads(db.get_state(conn, PLUGIN_NAMES) or "{}")
+    except ValueError:
+        names = {}
+    names = {p["name"]: p["collector"] or names.get(p["name"]) for p in found}
+    db.set_state(conn, PLUGIN_NAMES, json.dumps({k: v for k, v in sorted(names.items()) if v}))
+    broken = set(collectors.failed_checks())
+    for p in found:
+        if p["error"]:
+            name = names[p["name"]]
+            broken |= {name} if name else (
+                set(source_kinds.read(conn).sources) - set(collectors.all_collectors()))
+    return sorted(broken)
+
+
 def _run(conn, settings, collectors, report, configured, full, normalize) -> Cycle:
     ok = True
     landed: set[str] = set()
@@ -312,7 +340,8 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
     for name, collector in sorted(collectors.items()):
         started, began = time.monotonic(), db.now()
         try:
-            summary = collector.collect(settings, conn)
+            with db.writing_as(name):
+                summary = collector.collect(settings, conn)
             if name in settings.plugins:    # a server can echo what it was sent (#644)
                 db.mask_raw(conn, name, began, masker(settings, name))
             # with its rows, and before the normalize pass that ranks them
@@ -411,7 +440,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
 
     notes: list[alerting.Notification] = []
     try:
-        db.save_configured_sources(conn, configured)
+        db.save_configured_sources(conn, configured, _broken(conn))
         _record_rotations(conn, report)
         if pinned is not None:
             db.set_state(conn, db.PIN_STATE_KEY, json.dumps(pinned))

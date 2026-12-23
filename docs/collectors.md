@@ -163,7 +163,13 @@ aren't part of it, and any release can change them. Don't read the tables
 either.
 
 No helper commits. A wrong type or an unknown field raises `TypeError` or
-`ValueError` before the helper writes anything.
+`ValueError` before the helper writes anything, and a call that fails leaves
+your rows as they were.
+
+- `source` is your collector's own name. During a poll, any other name raises.
+- A VLAN number is from 1 to 4095.
+- `db.save_subnets` and `db.save_ipam_addresses` store addresses in their short
+  form, so `2001:DB8:0::1` becomes `2001:db8::1`.
 
 ### Add or update
 
@@ -179,7 +185,7 @@ These upsert by natural key, so repeated polls converge:
 | `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip, hostname), …])` | (mac, ip, kind, source) | one call per listing; `hostname` is optional; see [Address sightings](#address-sightings) |
 | `db.save_addresses(conn, source=…, how=…, rows=[(mac, ip, nic), …], macs=[…])` | (mac, ip, how, source) | addresses that the pages list and nothing judges; see [Further addresses](#further-addresses) |
 | `db.upsert_subnet(conn, cidr=…, source=…, **fields)` | cidr | takes the network over from any other source, and never removes it. Use `db.save_subnets` instead |
-| `db.save_config(conn, source=…, device=…, document=…, keep=settings.config_keep)` | adds a revision when the config changed | see [Config history](#config-history) |
+| `db.save_config(conn, source=…, device=…, document=…, keep=settings.config_keep, secrets=[…])` | adds a revision when the config changed | see [Config history](#config-history) |
 | `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | raw API payload for debugging; kept for an hour, and the newest of each `(source, endpoint)` for up to 7 days |
 | `db.record_rates(conn, device, iface, in_bps=…, out_bps=…, in_errors=…, …)` | appends one sample | a port's rates for the load view and the port canaries; see [Reporting port rates](#reporting-port-rates) |
 
@@ -207,8 +213,8 @@ These remove what your source no longer lists. `keep` is what it lists now:
 
 | Helper | What it removes |
 |---|---|
-| `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names |
-| `db.retire_interfaces(conn, source=…, device=…, prefix=…, keep=[port, …])` | the device's ports whose names start with `prefix`, such as `Network adapter `. A port that LibreNMS reports stays |
+| `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names. Raises `ValueError` when you have devices and `keep` names none of them, because `keep` then probably holds IDs or labels |
+| `db.retire_interfaces(conn, source=…, device=…, prefix=…, keep=[port, …])` | the device's ports whose names start with `prefix`, such as `Network adapter `. A port that LibreNMS reports stays. After a `prefix` that ends in a digit, a longer number doesn't match: `Network adapter 1` leaves `Network adapter 10` alone |
 | `db.retire_clients(conn, source=…, keep=[mac, …])` | nothing: it takes a wireless client that left off your access points. The client keeps its name and address |
 
 **`None` and an empty list differ.** `None` means that you couldn't read it:
@@ -225,13 +231,18 @@ nothing changes. An empty list means that the source answered and has none:
 If your source can answer with an empty list when it fails, pass `rows or None`.
 
 `unread` names the devices that you couldn't read this time, when you read each
-one apart. Their rows stay, and everyone else's are replaced. Pass a list.
+one apart. Their rows stay, and everyone else's are replaced. Pass a list: `None`
+raises, because it could mean no device or all of them.
 
 **When two sources report the same thing.** The first one keeps the row until
 it drops it, and the next poll of the other one then writes it. A source that
 someone removed or renamed no longer holds its rows: the next source that
 reports one takes it over. So your poll never deletes or changes another
 source's row.
+
+A plugin that fails to load, or whose `configured()` raises, isn't removed: its
+rows wait for it. If two `ipam` sources name one VLAN, the first one's name
+stays until that source drops the VLAN or is removed.
 
 Call `db.save_vlans` last of the VLAN helpers. A VLAN that you no longer list
 goes only when no device, port, or adapter has it.
@@ -273,27 +284,36 @@ db.save_config(conn, source=NAME, device="fw1", document=config,
                keep=settings.config_keep)
 ```
 
-- `document` is text, or JSON-like data: a dict or a list of text, numbers,
-  dicts, and lists. Text that holds JSON counts as JSON. In JSON, the order of an
-  object's keys and the spacing aren't a change; the order of a list is.
+- `document` is a dict or a list, nested up to 100 levels, or text that holds a
+  JSON object or array. Any other text raises `TypeError`: parse XML, YAML, or a
+  CLI config into a dict or a list first, because patchbay needs the structure to
+  find the secrets. The order of an object's keys isn't a change; the order of a
+  list is.
 - **patchbay replaces each secret that it recognizes with a keyed stamp** before
-  it stores anything, so a changed password still shows as a change. **Pass a
-  dict or a list if your source has one**, because patchbay can follow its
-  structure: everything below a key such as `password`, `psk`, or `api_key` is a
-  secret, and so is everything beside a name that says so, as in
-  `{"name": "password", "value": "…"}`.
-- Text has no structure to follow, so patchbay hides more than it has to: after a
-  secret's name and a `:`, `=`, or `{`, everything up to the next line that is
-  indented no deeper. The keywords, key blocks, hashes, and logins in URLs that it
-  knows from switch configs go too.
-- A secret that nothing names stays readable, such as a password under the key
-  `note`. Remove it before the call.
+  it stores anything, so a changed password still shows as a change. It hides:
+  - everything below a key such as `password`, `psk`, or `api_key`
+  - everything beside a name that says so, as in
+    `{"name": "password", "value": "…"}`
+  - every later item in a list, as in `["set", "password", "…"]`
+  - a text of several lines that holds a secret's name, a key block, or a hash
+  - in a single line, what follows a secret's name, and logins in URLs
+- `secrets=["pin", …]` adds field names that are secrets in your source. It never
+  turns a rule off.
+- **What nothing names stays readable.** Remove it before the call, or name its
+  field in `secrets`. Examples:
+  - a password under the key `note`
+  - a login without a scheme, such as `admin:…@host`
+  - names and values in separate lists or rows, such as
+    `{"columns": ["user", "password"], "rows": [["admin", "…"]]}`
+  - a secret that comes before its name, in a line or in a list of three or more
+  - a command's short option, such as `-p`
 - Leave out what changes on its own, such as a counter, a lease, or the time of
   the export. Each revision after the first raises the **config-changed** alert.
 - `None` means that you couldn't read the config, and stores nothing.
 - `keep` is the setting **Config versions to keep**. The call deletes your older
   revisions of that device past it.
-- `message` and `author` are optional: what the change was, and who made it.
+- `message` and `author` are optional: what the change was, and who made it. A
+  secret that they name is replaced too.
 
 A device can have a history from more than one source. Each one is compared only
 with its own last revision. When someone removes your plugin, its history stays.

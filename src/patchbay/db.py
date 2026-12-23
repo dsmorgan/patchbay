@@ -7,6 +7,7 @@ in raw_payloads for debugging, for an hour (prune_raw_payloads).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import ipaddress
 import json
@@ -18,7 +19,8 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from typing import Any, Callable, Iterable, Iterator
 from urllib.parse import quote
 
@@ -1402,25 +1404,27 @@ def _reredact_config_revisions(conn: sqlite3.Connection) -> None:
             conn.rollback()   # another process finished it first
             return
         key = redaction_key(conn)
-        for rid, text in conn.execute(
-                "SELECT id, text FROM config_revisions").fetchall():
+        for rid, source, text, message, author in conn.execute(
+                "SELECT id, source, text, message, author FROM config_revisions").fetchall():
             try:
-                new = text
-                if done is not None and done < 2:   # unkeyed stamps first
-                    new = redact.STAMP_RE.sub(
-                        lambda m: "redacted:" + redact.rekey(m.group(1), key), new)
-                # XML gets the element rules alone, as OPNsense's collector
-                # applies them; a plugin's other documents get theirs (#643)
-                new = redact.redact_xml(new, key)[0] if new.lstrip().startswith("<") \
-                    else config_document.prepare(new, key)
+                new, said, by = text, message, author
+                if source in (None, FIRST_WRITERS["config_revisions"]):
+                    if done is not None and done < 2:   # unkeyed stamps first
+                        new = redact.STAMP_RE.sub(
+                            lambda m: "redacted:" + redact.rekey(m.group(1), key), new)
+                    new, _ = redact.redact_xml(new, key)
+                else:       # a plugin's document has rules of its own (#643)
+                    new = config_document.prepare_again(new, key)
+                    said, by = (v and config_document.prepare_text(v, key) for v in (said, by))
             except Exception:
                 log.exception("config revision %s could not be re-redacted; "
                               "left as stored", rid)
                 continue
-            if new != text:
+            if (new, said, by) != (text, message, author):
                 conn.execute(
-                    "UPDATE config_revisions SET text = ?, sha = ? WHERE id = ?",
-                    (new, hashlib.sha256(new.encode()).hexdigest(), rid))
+                    "UPDATE config_revisions SET text = ?, sha = ?, message = ?, author = ? "
+                    "WHERE id = ?",
+                    (new, hashlib.sha256(new.encode()).hexdigest(), said, by, rid))
         set_state(conn, REDACTION_STATE, str(redact.REDACTION_VERSION))
         conn.commit()
     except BaseException:
@@ -1788,9 +1792,16 @@ def source_successes(conn: sqlite3.Connection) -> dict[str, dict[str, float]]:
 CONFIGURED_SOURCES = "configured_sources"
 
 
-def save_configured_sources(conn: sqlite3.Connection, names: list[str]) -> None:
-    """Record the poll's configured sources. Never commits."""
+# The plugins that the last poll left out because they don't work now: one that
+# fails to load, or whose configured() raises. Nobody removed them (#643).
+BROKEN_SOURCES = "broken_sources"
+
+
+def save_configured_sources(conn: sqlite3.Connection, names: Iterable[str],
+                            broken: Iterable[str] = ()) -> None:
+    """Record the poll's configured sources, and the broken ones. Never commits."""
     set_state(conn, CONFIGURED_SOURCES, json.dumps(sorted(names)))
+    set_state(conn, BROKEN_SOURCES, json.dumps(sorted(broken)))
 
 
 def saved_configured_sources(conn: sqlite3.Connection) -> list[str] | None:
@@ -1849,7 +1860,71 @@ def snapshot_failures(conn: sqlite3.Connection) -> list[dict]:
             and isinstance(e.get("ts"), (int, float))] if isinstance(entries, list) else []
 
 
+# --- who is writing, and what (#643) -------------------------------------------
+
+_WRITER: ContextVar[str | None] = ContextVar("patchbay_writer", default=None)
+
+
+@contextmanager
+def writing_as(name: str) -> Iterator[None]:
+    """The poll runs each collector's collect() in this, so that a helper can
+    refuse rows under another source's name."""
+    token = _WRITER.set(name)
+    try:
+        yield
+    finally:
+        _WRITER.reset(token)
+
+
+def _own(source: Any, *also: str) -> None:
+    """Refuse a plugin that writes under a name that isn't its own. The
+    built-in collectors and the normalizer have words of their own."""
+    from . import source_kinds
+
+    writer = _WRITER.get()
+    if writer is not None and source != writer and source not in also \
+            and writer not in source_kinds.built_in():
+        raise ValueError(f"source must be the plugin's own name, {writer}, not {source!r:.40}")
+
+
+def _source(source: Any) -> str:
+    """The name of the source that a helper writes for."""
+    from . import source_kinds
+    from .collectors import _NAME
+    from .link_sources import RESERVED
+
+    if not isinstance(source, str) or not source:
+        raise TypeError(f"source must be the collector's name, not {source!r:.40}")
+    hints = {s.link_source for s in source_kinds.built_in().values()} - {*source_kinds.built_in()}
+    if source in RESERVED or source in hints or not _NAME.fullmatch(source):
+        raise ValueError(f"source must be the collector's name, and {source!r:.40} can't be one")
+    writer = _WRITER.get()
+    if writer is not None and source != writer:
+        raise ValueError(f"source must be the collector's own name, {writer}, not {source!r:.40}")
+    return source
+
+
+# What each upsert helper takes. A field's name goes into the SQL.
+DEVICE_FIELDS = ("mgmt_ip", "vendor", "model", "os", "role", "status", "parent", "serial",
+                 "temperature", "cpus", "mem_bytes")
+INTERFACE_FIELDS = ("ifindex", "admin_status", "oper_status", "speed_bps", "mac", "description",
+                    "last_change", "in_bps", "out_bps", "ip", "ip6", "last_speed_bps",
+                    "rated_speed_bps")
+ENDPOINT_FIELDS = ("ip", "hostname", "device", "interface", "vlan")
+SUBNET_FIELDS = ("description", "vlan")
+
+
+def _known(helper: str, fields: Mapping[str, Any], known: tuple[str, ...], *also: str) -> None:
+    for f in fields:
+        if f not in known and f not in also:
+            raise TypeError(f"{helper} has no field {f!r:.40}; it has {', '.join(known)}")
+
+
 def upsert_device(conn: sqlite3.Connection, *, name: str, source: str, **fields: Any) -> int:
+    """Insert or update a device, and return its id. `fields` are
+    DEVICE_FIELDS; one passed as None leaves the stored value alone."""
+    _own(source)
+    _known("upsert_device", fields, DEVICE_FIELDS)
     fields = {k: v for k, v in fields.items() if v is not None}
     cols = ["name", "source", "last_seen", *fields]
     vals = [name, source, now(), *fields.values()]
@@ -1879,9 +1954,12 @@ def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
     `reports_rates` is for a collector that reports current rates (LibreNMS,
     UniFi): an in_bps or out_bps it passes as None means "no rate this
     poll" and is stored as NULL, so the last poll's rate isn't kept as
-    current (#561). Other sources leave rates they don't report alone, so
+    current (#561). `fields` are INTERFACE_FIELDS. Other sources leave rates they don't report alone, so
     they never clear what another source wrote. A port such a source
     reports down has no current rate."""
+    if source is not None:
+        _own(source)
+    _known("upsert_interface", fields, INTERFACE_FIELDS, "librenms_seen")
     unknown = ({k for k in ("in_bps", "out_bps") if fields.get(k) is None}
                if reports_rates else set())
     if reports_rates and str(fields.get("oper_status") or "").lower() in (
@@ -1930,6 +2008,7 @@ def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
 
 def upsert_link(conn: sqlite3.Connection, *, a_device: str, a_interface: str,
                 b_device: str, b_interface: str, source: str) -> None:
+    _own(source, "lldp")        # what a device itself says, whoever asked it
     # store links direction-normalized so A<>B and B<>A are one row
     a, b = sorted([(a_device, a_interface), (b_device, b_interface)])
     conn.execute(
@@ -1947,6 +2026,7 @@ def save_passthroughs(conn: sqlite3.Connection, *, source: str,
     interface) rows, the two ends in either order (#642). None means the
     source couldn't read them, which keeps the rows; an empty list removes
     them. A row with an unknown port, or with both ends the same, is skipped."""
+    _source(source)
     listed = _tuples("rows", rows, 4)
     if listed is None:
         return 0
@@ -1954,18 +2034,24 @@ def save_passthroughs(conn: sqlite3.Connection, *, source: str,
     for ad, ai, bd, bi in listed:
         if not all((ad, ai, bd, bi)) or "?" in (ai, bi):
             continue
+        for v in (ad, ai, bd, bi):
+            _name("a device or an interface", v)
         a, b = sorted([(ad, ai), (bd, bi)])
         if a != b:
             pairs.add((*a, *b))
-    conn.execute("DELETE FROM passthroughs WHERE source = ?", (source,))
-    conn.executemany(
-        "INSERT INTO passthroughs (a_device, a_interface, b_device, b_interface, "
-        "source, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
-        [(*p, source, now()) for p in sorted(pairs)])
+    with _whole(conn):
+        conn.execute("DELETE FROM passthroughs WHERE source = ?", (source,))
+        conn.executemany(
+            "INSERT INTO passthroughs (a_device, a_interface, b_device, b_interface, "
+            "source, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
+            [(*p, source, now()) for p in sorted(pairs)])
     return len(pairs)
 
 
 def upsert_subnet(conn: sqlite3.Connection, *, cidr: str, source: str, **fields: Any) -> None:
+    """Insert or update a network. `fields` are SUBNET_FIELDS."""
+    _own(source)
+    _known("upsert_subnet", fields, SUBNET_FIELDS)
     fields = {k: v for k, v in fields.items() if v is not None}
     cols = ["cidr", "source", "last_seen", *fields]
     vals = [cidr, source, now(), *fields.values()]
@@ -1981,7 +2067,10 @@ def upsert_endpoint(conn: sqlite3.Connection, *, mac: str, source: str, **fields
     """Insert or update the endpoint row for `mac` with what `source`
     observed. A field passed as None leaves the stored value alone. A
     hostname passed makes the row's name the observer's: the phpIPAM
-    collector stops refreshing a name it lent there (#215)."""
+    collector stops refreshing a name it lent there (#215). `fields` are
+    ENDPOINT_FIELDS."""
+    _own(source)
+    _known("upsert_endpoint", fields, ENDPOINT_FIELDS)
     fields = {k: v for k, v in fields.items() if v is not None}
     if "hostname" in fields:
         fields["hostname_lent"] = 0
@@ -2018,6 +2107,7 @@ def save_sightings(conn: sqlite3.Connection, *, source: str, kind: str,
     (the source didn't answer) and an empty list both change nothing. Rows
     without a MAC or an address are skipped. Returns the number recorded.
     Never commits."""
+    _source(source)
     if kind not in SIGHTING_KINDS:
         raise ValueError(f"unknown sighting kind {kind!r}")
     listed = _tuples("rows", rows, 2, 3) or []
@@ -2030,17 +2120,18 @@ def save_sightings(conn: sqlite3.Connection, *, source: str, kind: str,
             ips = by_mac.setdefault(mac, {})
             ips[ip] = ips.get(ip) or name
     t = now()
-    conn.executemany(
-        "INSERT INTO address_sightings (mac, ip, kind, source, last_seen, hostname) "
-        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(mac, ip, kind, source) "
-        "DO UPDATE SET last_seen = excluded.last_seen, hostname = excluded.hostname",
-        [(mac, ip, kind, source, t, name)
-         for mac, ips in by_mac.items() for ip, name in ips.items()])
-    for mac, ips in by_mac.items():
-        conn.execute(
-            "DELETE FROM address_sightings WHERE source = ? AND kind = ? "
-            f"AND mac = ? AND ip NOT IN ({','.join('?' * len(ips))})",
-            (source, kind, mac, *sorted(ips)))
+    with _whole(conn):
+        conn.executemany(
+            "INSERT INTO address_sightings (mac, ip, kind, source, last_seen, hostname) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(mac, ip, kind, source) "
+            "DO UPDATE SET last_seen = excluded.last_seen, hostname = excluded.hostname",
+            [(mac, ip, kind, source, t, name)
+             for mac, ips in by_mac.items() for ip, name in ips.items()])
+        for mac, ips in by_mac.items():
+            conn.execute(
+                "DELETE FROM address_sightings WHERE source = ? AND kind = ? "
+                f"AND mac = ? AND ip NOT IN ({','.join('?' * len(ips))})",
+                (source, kind, mac, *sorted(ips)))
     return sum(len(ips) for ips in by_mac.values())
 
 
@@ -2087,6 +2178,7 @@ def save_addresses(conn: sqlite3.Connection, *, source: str, how: str,
     are rows without a MAC. A MAC is stored as `_padded_mac` writes it. With
     `rows` None (the source didn't answer), nothing changes. Returns the
     number recorded. Never commits."""
+    _source(source)
     if how not in ADDRESS_KINDS:
         raise ValueError(f"unknown address kind {how!r}")
     listed = _tuples("rows", rows, 2, 3)
@@ -2103,17 +2195,18 @@ def save_addresses(conn: sqlite3.Connection, *, source: str, how: str,
         if ip:
             ips[ip] = ips.get(ip) or nic
     t = now()
-    conn.executemany(
-        "INSERT INTO nic_addresses (mac, ip, how, source, nic, last_seen) "
-        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(mac, ip, how, source) "
-        "DO UPDATE SET last_seen = excluded.last_seen, nic = excluded.nic",
-        [(mac, ip, how, source, nic, t)
-         for mac, ips in by_mac.items() for ip, nic in ips.items()])
-    for mac, ips in by_mac.items():
-        conn.execute(
-            "DELETE FROM nic_addresses WHERE source = ? AND how = ? AND mac = ? "
-            f"AND ip NOT IN ({','.join('?' * len(ips))})",
-            (source, how, mac, *sorted(ips)))
+    with _whole(conn):
+        conn.executemany(
+            "INSERT INTO nic_addresses (mac, ip, how, source, nic, last_seen) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(mac, ip, how, source) "
+            "DO UPDATE SET last_seen = excluded.last_seen, nic = excluded.nic",
+            [(mac, ip, how, source, nic, t)
+             for mac, ips in by_mac.items() for ip, nic in ips.items()])
+        for mac, ips in by_mac.items():
+            conn.execute(
+                "DELETE FROM nic_addresses WHERE source = ? AND how = ? AND mac = ? "
+                f"AND ip NOT IN ({','.join('?' * len(ips))})",
+                (source, how, mac, *sorted(ips)))
     return sum(len(ips) for ips in by_mac.values())
 
 
@@ -2123,6 +2216,25 @@ def save_addresses(conn: sqlite3.Connection, *, source: str, how: str,
 # bad row or a generator that fails leaves the stored rows alone. None means
 # "the source didn't answer" and keeps the rows. docs/collectors.md lists what
 # an empty list does in each.
+
+@contextmanager
+def _whole(conn: sqlite3.Connection) -> Iterator[None]:
+    """All of a helper's writes, or none: a collector that catches the error
+    goes on, and commits."""
+    if not conn.in_transaction:
+        # a savepoint outside a transaction commits when it's released
+        conn.execute("BEGIN IMMEDIATE")
+    conn.execute("SAVEPOINT helper")
+    try:
+        yield
+    except BaseException:
+        # some errors, such as a full disk, end the transaction themselves
+        with suppress(sqlite3.Error):
+            conn.execute("ROLLBACK TO helper")
+            conn.execute("RELEASE helper")
+        raise
+    conn.execute("RELEASE helper")
+
 
 def _listed(what: str, rows: Any) -> list | None:
     """`rows` as a list, read to its end; None stays None. A string or a
@@ -2170,6 +2282,16 @@ def _name(what: str, value: Any) -> str:
     """A name or an address that a row can't be without."""
     if not isinstance(value, str) or not value:
         raise TypeError(f"{what} must be text that isn't empty, not {value!r:.40}")
+    return _storable(what, value)
+
+
+def _storable(what: str, value: Any) -> Any:
+    """SQLite takes no half of a surrogate pair, and no number over 64 bits."""
+    if isinstance(value, str):
+        if not value.isascii() and value.encode("utf-8", "replace").decode() != value:
+            raise ValueError(f"{what} isn't valid UTF-8 text")
+    elif isinstance(value, int) and not -2 ** 63 <= value < 2 ** 63:
+        raise ValueError(f"{what} is too large a number")
     return value
 
 
@@ -2180,46 +2302,116 @@ def _names_in(what: str, names: Any) -> set[str] | None:
 
 def _text(what: str, value: Any) -> Any:
     """Text to show, or None. A number is stored as it is written."""
-    if value is None or isinstance(value, str) or (
-            isinstance(value, (int, float))):
-        return value
+    if value is None or isinstance(value, (str, int, float)):
+        return _storable(what, value)
     raise TypeError(f"{what} must be text or None, not {type(value).__name__}")
 
 
-def _vid(what: str, value: Any, least: int = 1) -> int:
+def _unread(names: Any) -> set[str]:
+    """None could mean "none" or "all", and one of them deletes rows."""
+    if names is None:
+        raise TypeError("unread must be a list of names, not None. Pass rows=None when the "
+                        "source couldn't read any")
+    return _names_in("unread", names) or set()
+
+
+def _vid(what: str, value: Any, source: str, least: int = 1) -> int:
+    """A VLAN number: 1 to 4095, or from 0 where that means "unknown". A
+    built-in source's own number stays what it always was: phpIPAM can be set
+    to allow higher ones."""
+    from . import source_kinds
+
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{what} must be a whole number, not {value!r:.40}")
-    if value < least:
-        raise ValueError(f"{what} can't be {value}")
-    return value
+    if not least <= value <= 4095 and source not in source_kinds.built_in():
+        raise ValueError(f"{what} must be from {least} to 4095, not {value!r:.40}")
+    return _storable(what, value)
+
+
+def _network(what: str, value: Any, source: str) -> str:
+    """A network in its compressed form. phpIPAM's stays as it's typed there."""
+    from . import source_kinds
+
+    text = _name(what, value)
+    if source in source_kinds.built_in():
+        return text
+    try:
+        if "/" in text:
+            return str(ipaddress.ip_network(text.strip(), strict=False))
+    except ValueError:
+        pass
+    raise ValueError(f"{what} must be a network such as 192.0.2.0/24, not {value!r:.60}")
+
+
+def _address(what: str, value: Any, source: str) -> str:
+    """An address without a prefix, in its compressed form. phpIPAM's stays as
+    it's typed there."""
+    from . import source_kinds
+
+    text = _name(what, value)
+    if source in source_kinds.built_in():
+        return text.split("/", 1)[0].strip()
+    try:
+        return str(ipaddress.ip_interface(text.strip()).ip)
+    except ValueError:
+        raise ValueError(f"{what} must be an IP address, not {value!r:.60}") from None
+
+
+def _namer(conn: sqlite3.Connection) -> Callable[[str], set[str]]:
+    """A function that gives every name that a device's rows can be under:
+    normalize moves them from the collector's own name to the one it stores
+    the device by."""
+    from .normalize import canonical_name, stored_name_resolver
+
+    resolve = stored_name_resolver(conn)
+    return lambda name: {name, canonical_name(name), resolve(name)}
 
 
 def _stored_names(conn: sqlite3.Connection, names: Iterable[str]) -> set[str]:
-    """Every name that these devices' rows can be under: normalize moves them
-    from the collector's own name to the one it stores the device by."""
-    from .normalize import canonical_name, stored_name_resolver
-
     names = set(names)
-    if not names:
-        return names
-    resolve = stored_name_resolver(conn)
-    return names | {canonical_name(n) for n in names} | {resolve(n) for n in names}
+    return set().union(*map(_namer(conn), names)) if names else names
 
 
 def _gone_sources(conn: sqlite3.Connection, source: str) -> tuple[str, ...]:
-    """The other sources that patchbay knows and that the last poll didn't
-    have, because someone removed or renamed them. Nobody else would ever
-    release their rows. Never one of patchbay's own words for a source, such
-    as `trunk`, and none before a poll has stored its list. A built-in source
-    never takes a row over from another built-in one, as before #643."""
+    """The other sources that patchbay knows and that someone removed, renamed,
+    or turned off, as of the last poll. Nobody else would ever release their
+    rows. A plugin that doesn't work now (BROKEN_SOURCES) isn't gone: it finds
+    its rows when it works again. Never one of patchbay's own words for a
+    source, such as `trunk`, and none before a poll has stored its list. A
+    built-in source never takes a row over from another built-in one, as
+    before #643."""
     from . import source_kinds
 
     configured = saved_configured_sources(conn)
     if configured is None:
         return ()
+    try:
+        broken = json.loads(get_state(conn, BROKEN_SOURCES) or "[]")
+    except ValueError:
+        return ()
     built_in = source_kinds.built_in()
     return tuple(sorted(set(source_kinds.read(conn).sources) - set(configured) - {source}
-                        - (set(built_in) if source in built_in else set())))
+                        - set(broken) - (set(built_in) if source in built_in else set())))
+
+
+def _take_over(conn: sqlite3.Connection, table: str, key: tuple[str, ...],
+               gone: tuple[str, ...], rows: list[dict]) -> None:
+    """Delete the gone sources' rows that `rows` replace. The conflict clause
+    of an INSERT can't see one whose device has another name now: normalize
+    stored it as `fw1`, and the new source says `fw1.example.net`."""
+    if not gone or not rows:
+        return
+    held = conn.execute(f"SELECT rowid, {', '.join(key)} FROM {table} "
+                        f"WHERE source IN ({','.join('?' * len(gone))})", gone).fetchall()
+    if not held:
+        return
+    names = functools.cache(_namer(conn))
+    rest = [k for k in key if k != "device"]
+    new = {(d, *(r[k] for k in rest)) for r in rows for d in names(r["device"])}
+    at = [1 + key.index(k) for k in rest]
+    conn.executemany(f"DELETE FROM {table} WHERE rowid = ?", [
+        (h[0],) for h in held
+        if any((d, *(h[i] for i in at)) in new for d in names(h[1 + key.index("device")]))])
 
 
 def _replace(conn: sqlite3.Connection, table: str, key: tuple[str, ...], source: str,
@@ -2230,68 +2422,97 @@ def _replace(conn: sqlite3.Connection, table: str, key: tuple[str, ...], source:
     claim one row: the first one keeps it until it drops it or is gone
     (_gone_sources), and the next poll of the other then writes it. A row of
     one of `shared_with` takes the new values and keeps its owner."""
-    keep = sorted(_stored_names(conn, unread))
-    conn.execute(f"DELETE FROM {table} WHERE source = ?"
-                 + (f" AND device NOT IN ({','.join('?' * len(keep))})" if keep else ""),
-                 (source, *keep))
     rows = [{**r, "source": source} for r in rows]
-    if not rows:
-        return 0
-    cols = list(rows[0])
-    gone = _gone_sources(conn, source)
-    shared = tuple(sorted(set(shared_with) - {source}))
-    owner = (f"CASE WHEN {table}.source IN ({','.join('?' * len(shared))}) "
-             f"THEN {table}.source ELSE excluded.source END" if shared else "excluded.source")
-    sets = ", ".join(f"{c} = " + (owner if c == "source" else f"excluded.{c}")
-                     for c in cols if c not in key)
-    writable = (source, *shared, *gone)
-    conn.executemany(
-        f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
-        f"ON CONFLICT({', '.join(key)}) DO UPDATE SET {sets or 'source = excluded.source'} "
-        f"WHERE {table}.source IN ({','.join('?' * len(writable))})",
-        [(*r.values(), *shared, *writable) for r in rows])
+    with _whole(conn):
+        keep = sorted(_stored_names(conn, unread))
+        conn.execute(f"DELETE FROM {table} WHERE source = ?"
+                     + (f" AND device NOT IN ({','.join('?' * len(keep))})" if keep else ""),
+                     (source, *keep))
+        if not rows:
+            return 0
+        cols = list(rows[0])
+        gone = _gone_sources(conn, source)
+        if "device" in key and "source" not in key:
+            _take_over(conn, table, key, gone, rows)
+        shared = tuple(sorted(set(shared_with) - {source}))
+        owner = (f"CASE WHEN {table}.source IN ({','.join('?' * len(shared))}) "
+                 f"THEN {table}.source ELSE excluded.source END" if shared else "excluded.source")
+        sets = ", ".join(f"{c} = " + (owner if c == "source" else f"excluded.{c}")
+                         for c in cols if c not in key)
+        writable = (source, *shared, *gone)
+        conn.executemany(
+            f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
+            f"ON CONFLICT({', '.join(key)}) DO UPDATE SET {sets or 'source = excluded.source'} "
+            f"WHERE {table}.source IN ({','.join('?' * len(writable))})",
+            [(*r.values(), *shared, *writable) for r in rows])
     return len(rows)
 
 
 # --- VLANs --------------------------------------------------------------------
 
+# {VLAN number: the address manager that its name is from}. `vlans.source` is
+# whoever found the VLAN first, often a switch (#643)
+VLAN_NAMES = "vlan_names"
+
+
 def save_vlans(conn: sqlite3.Connection, *, source: str,
                rows: Iterable[tuple] | None) -> int:
     """Record the (VLAN number, name) rows that `source` knows. The name may
-    be None. An address manager's name wins over any other source's, except
-    another address manager's on its own VLAN. Every other source only fills
-    in a missing name. A VLAN that `source` was the first to report goes when
-    it isn't in `rows`, unless a device, a port, or a VM's adapter still has
-    it, so save those first. None changes nothing. Never commits."""
+    be None. An address manager's name wins over any other source's. Of two
+    address managers, the first one that names a VLAN keeps the name until it
+    drops the VLAN or is gone. Every other source only fills in a missing name.
+    A VLAN that `source` was the first to report goes when it isn't in `rows`,
+    unless a device, a port, or a VM's adapter still has it, so save those
+    first. None changes nothing. Never commits."""
     from . import source_kinds
 
+    _source(source)
     listed = _tuples("rows", rows, 2)
     if listed is None:
         return 0
-    found = [(_vid("a VLAN number", vid), _text("a VLAN's name", name))
+    found = [(_vid("a VLAN number", vid, source), _text("a VLAN's name", name))
              for vid, name in listed]
-    kinds = source_kinds.read(conn)
-    gone = _gone_sources(conn, source)
-    named: tuple[str, ...] = ()
-    name = "COALESCE(vlans.name, excluded.name)"
-    if kinds.kind(source) == source_kinds.IPAM:
-        named = tuple(s.name for s in kinds.of(source_kinds.IPAM)
-                      if s.name != source and s.name not in gone)
-        name = (f"CASE WHEN vlans.source IN ({','.join('?' * len(named))}) THEN {name} "
-                "ELSE COALESCE(excluded.name, vlans.name) END")
-    conn.executemany(
-        "INSERT INTO vlans (vid, name, source, last_seen) VALUES (?, ?, ?, ?) "
-        f"ON CONFLICT(vid) DO UPDATE SET last_seen = excluded.last_seen, name = {name}, "
-        f"source = CASE WHEN vlans.source IN ({','.join('?' * len(gone))}) "
-        "THEN excluded.source ELSE vlans.source END",
-        [(vid, n, source, now(), *named, *gone) for vid, n in found])
-    vids = sorted({vid for vid, _ in found})
-    conn.execute(
-        f"DELETE FROM vlans WHERE source = ? AND vid NOT IN ({','.join('?' * len(vids))}) "
-        "AND vid NOT IN (SELECT vid FROM device_vlans) "
-        "AND vid NOT IN (SELECT vid FROM port_vlans) "
-        "AND vid NOT IN (SELECT vid FROM vnic_vlans)", (source, *vids))
+    with _whole(conn):
+        kinds, gone = source_kinds.read(conn), _gone_sources(conn, source)
+        fills = _names_held(conn, source, found, kinds, gone) \
+            if kinds.kind(source) == source_kinds.IPAM else {vid for vid, _ in found}
+        conn.executemany(
+            "INSERT INTO vlans (vid, name, source, last_seen) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(vid) DO UPDATE SET last_seen = excluded.last_seen, "
+            "name = CASE WHEN ? THEN COALESCE(vlans.name, excluded.name) "
+            "ELSE COALESCE(excluded.name, vlans.name) END, "
+            f"source = CASE WHEN vlans.source IN ({','.join('?' * len(gone))}) "
+            "THEN excluded.source ELSE vlans.source END",
+            [(vid, n, source, now(), vid in fills, *gone) for vid, n in found])
+        vids = sorted({vid for vid, _ in found})
+        conn.execute(
+            f"DELETE FROM vlans WHERE source = ? AND vid NOT IN ({','.join('?' * len(vids))}) "
+            "AND vid NOT IN (SELECT vid FROM device_vlans) "
+            "AND vid NOT IN (SELECT vid FROM port_vlans) "
+            "AND vid NOT IN (SELECT vid FROM vnic_vlans)", (source, *vids))
     return len(found)
+
+
+def _names_held(conn: sqlite3.Connection, source: str, found: list[tuple], kinds: Any,
+                gone: tuple[str, ...]) -> set[int]:
+    """The VLANs of `found` whose names are another address manager's, after
+    recording which ones are `source`'s."""
+    from . import source_kinds
+
+    others = {s.name for s in kinds.of(source_kinds.IPAM)} - {source, *gone}
+    try:
+        stored = json.loads(get_state(conn, VLAN_NAMES) or "{}")
+    except ValueError:
+        stored = {}
+    held = {int(v): s for v, s in stored.items() if s in others}
+    # a VLAN that another one found is its own, also before it named it here
+    first = {r[0]: r[1] for r in conn.execute("SELECT vid, source FROM vlans") if r[1] in others}
+    taken = {vid for vid, _ in found if vid in held or vid in first}
+    mine = {vid: source for vid, name in found if name and vid not in taken}
+    new = {str(v): s for v, s in sorted({**held, **mine}.items())}
+    if new != stored:
+        set_state(conn, VLAN_NAMES, json.dumps(new))
+    return taken
 
 
 def save_device_vlans(conn: sqlite3.Connection, *, source: str,
@@ -2300,10 +2521,11 @@ def save_device_vlans(conn: sqlite3.Connection, *, source: str,
     a VLAN, when it can't say on which ports. The rows of the devices in
     `unread`, which it couldn't read this time, stay. None keeps every row,
     and an empty list removes them all. Never commits."""
-    listed, skip = _tuples("rows", rows, 2), _names_in("unread", unread) or ()
+    _source(source)
+    listed, skip = _tuples("rows", rows, 2), _unread(unread)
     if listed is None:
         return 0
-    found = dict.fromkeys((_name("a device", d), _vid("a VLAN number", v)) for d, v in listed)
+    found = dict.fromkeys((_name("a device", d), _vid("a VLAN number", v, source)) for d, v in listed)
     return _replace(conn, "device_vlans", ("device", "vid"), source,
                     [{"device": d, "vid": v} for d, v in found], skip)
 
@@ -2313,7 +2535,8 @@ def save_port_vlans(conn: sqlite3.Connection, *, source: str,
     """Replace the (device, interface, VLAN number, tagged) rows of `source`:
     the VLANs of each port. `tagged` is optional and False without it.
     `unread`, None, and an empty list are as in save_device_vlans."""
-    listed, skip = _tuples("rows", rows, 3, 4), _names_in("unread", unread) or ()
+    _source(source)
+    listed, skip = _tuples("rows", rows, 3, 4), _unread(unread)
     if listed is None:
         return 0
     found: dict[tuple, bool] = {}
@@ -2321,7 +2544,7 @@ def save_port_vlans(conn: sqlite3.Connection, *, source: str,
         if rest and not isinstance(rest[0], (bool, int)):
             raise TypeError(f"tagged must be True or False, not {rest[0]!r:.40}")
         found.setdefault((_name("a device", device), _name("an interface", interface),
-                          _vid("a VLAN number", vid)), bool(rest and rest[0]))
+                          _vid("a VLAN number", vid, source)), bool(rest and rest[0]))
     return _replace(conn, "port_vlans", ("device", "interface", "vid"), source,
                     [{"device": d, "interface": i, "vid": v, "tagged": int(tagged)}
                      for (d, i, v), tagged in found.items()], skip)
@@ -2339,7 +2562,8 @@ def save_port_roles(conn: sqlite3.Connection, *, source: str,
     ports with a special purpose. `role` is one of PORT_ROLES, and `detail`,
     a few words for the pages, is optional. `unread`, None, and an empty list
     are as in save_device_vlans."""
-    listed, skip = _tuples("rows", rows, 3, 4), _names_in("unread", unread) or ()
+    _source(source)
+    listed, skip = _tuples("rows", rows, 3, 4), _unread(unread)
     if listed is None:
         return 0
     found: dict[tuple, Any] = {}
@@ -2361,6 +2585,7 @@ def save_adapter_vlans(conn: sqlite3.Connection, *, source: str,
     port group's or bridge's name, is optional. 4095 means that the guest tags
     its own traffic. Leave out an adapter without a VLAN. None keeps every row,
     and an empty list removes them all. Never commits."""
+    _source(source)
     listed = _tuples("rows", rows, 2, 3)
     if listed is None:
         return 0
@@ -2368,7 +2593,7 @@ def save_adapter_vlans(conn: sqlite3.Connection, *, source: str,
     for mac, vid, *rest in listed:
         mac = _padded_mac(_name("a MAC", mac))
         found.pop(mac, None)
-        found[mac] = (_vid("a VLAN number", vid),
+        found[mac] = (_vid("a VLAN number", vid, source),
                       _text("a network's name", rest[0]) if rest else None)
     return _replace(conn, "vnic_vlans", ("mac",), source,
                     [{"mac": m, "vid": v, "portgroup": n} for m, (v, n) in found.items()])
@@ -2384,14 +2609,15 @@ def save_mac_table(conn: sqlite3.Connection, *, source: str,
     the source last saw the entry), and `aged` (True for one that the switch
     no longer has and the source keeps). `unread`, None, and an empty list are
     as in save_device_vlans. Never commits."""
+    _source(source)
     listed = _dicts("rows", rows, ("device", "interface", "mac"), ("vlan", "seen_at", "aged"))
-    skip = _names_in("unread", unread) or ()
+    skip = _unread(unread)
     if listed is None:
         return 0
     found: dict[tuple, dict] = {}
     for r in listed:
         row = {"device": r["device"], "interface": r["interface"], "mac": _padded_mac(r["mac"]),
-               "vlan": _vid("vlan", r.get("vlan") or 0, 0),
+               "vlan": _vid("vlan", r.get("vlan") or 0, source, 0),
                "seen_at": _text("seen_at", r.get("seen_at")), "aged": int(bool(r.get("aged")))}
         found.setdefault((row["device"], row["interface"], row["mac"], row["vlan"]), row)
     return _replace(conn, "fdb", ("device", "interface", "mac", "source", "vlan"), source,
@@ -2409,6 +2635,7 @@ def save_gateways(conn: sqlite3.Connection, *, source: str,
     an empty list removes them. Never commits."""
     from . import source_kinds
 
+    _source(source)
     fields = ("address", "status", "loss", "delay")
     listed = _dicts("rows", rows, ("name",), fields)
     if listed is None:
@@ -2430,9 +2657,10 @@ def save_routes(conn: sqlite3.Connection, *, source: str,
     without it, so a `default` needs one), and `flags`, where the letters `B`
     and `R` mark a route that discards its traffic. `unread`, None, and an
     empty list are as in save_device_vlans. Never commits."""
+    _source(source)
     listed = _dicts("rows", rows, ("device", "destination"),
                     ("gateway", "interface", "proto", "flags"))
-    skip = _names_in("unread", unread) or ()
+    skip = _unread(unread)
     if listed is None:
         return 0
     found: dict[tuple, dict] = {}
@@ -2467,26 +2695,33 @@ def save_tunnels(conn: sqlite3.Connection, *, device: str, source: str,
     type. Never pass key material. Never commits."""
     from . import source_kinds
 
+    _source(source)
+    _name("type_", type_)
     fields = ("peer", "interface", "status", "last_handshake", "detail", "allowed_ips")
     listed = _dicts("rows", rows, ("name",), fields)
     if listed is None:
         return
     found = {t["name"]: [_text(f, t.get(f)) for f in fields] for t in listed}
-    names = sorted(_stored_names(conn, [_name("device", device)]))
-    conn.execute(f"DELETE FROM tunnels WHERE device IN ({','.join('?' * len(names))}) "
-                 "AND source = ? AND type = ?", (*names, source, type_))
-    # as in _replace. Between two built-in firewalls the last one polled wins,
-    # as before #643
-    built_in = source_kinds.built_in()
-    mine = (source, *_gone_sources(conn, source), *(built_in if source in built_in else ()))
-    conn.executemany(
-        f"INSERT INTO tunnels (device, type, name, {', '.join(fields)}, source, last_seen) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(device, type, name) DO UPDATE SET "
-        + ", ".join(f"{f} = excluded.{f}" for f in (*fields, "source", "last_seen"))
-        + f" WHERE tunnels.source IN ({','.join('?' * len(mine))})",
-        [(device, type_, name, *values, source, now(), *mine)
-         for name, values in found.items()])
+    _name("device", device)
+    with _whole(conn):
+        names = sorted(_stored_names(conn, [device]))
+        conn.execute(f"DELETE FROM tunnels WHERE device IN ({','.join('?' * len(names))}) "
+                     "AND source = ? AND type = ?", (*names, source, type_))
+        gone = _gone_sources(conn, source)
+        _take_over(conn, "tunnels", ("device", "type", "name"), gone,
+                   [{"device": device, "type": type_, "name": n} for n in found])
+        # as in _replace. Between two built-in firewalls the last one polled
+        # wins, as before #643
+        built_in = source_kinds.built_in()
+        mine = (source, *gone, *(built_in if source in built_in else ()))
+        conn.executemany(
+            f"INSERT INTO tunnels (device, type, name, {', '.join(fields)}, source, last_seen) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(device, type, name) DO UPDATE SET "
+            + ", ".join(f"{f} = excluded.{f}" for f in (*fields, "source", "last_seen"))
+            + f" WHERE tunnels.source IN ({','.join('?' * len(mine))})",
+            [(device, type_, name, *values, source, now(), *mine)
+             for name, values in found.items()])
 
 
 # --- documented networks ------------------------------------------------------
@@ -2500,28 +2735,27 @@ def save_subnets(conn: sqlite3.Connection, *, source: str,
     commits."""
     from . import source_kinds
 
+    _source(source)
     listed = _dicts("rows", rows, ("cidr",), ("description", "vlan"))
     if listed is None:
         return 0
-    for r in listed:
-        _text("description", r.get("description"))
-        if r.get("vlan") is not None:
-            _vid("vlan", r["vlan"], 0)
-    kinds, gone = source_kinds.read(conn), _gone_sources(conn, source)
-    for r in listed:
-        fields = {f: r.get(f) for f in ("description", "vlan")}
-        owner = conn.execute("SELECT source FROM subnets WHERE cidr = ?",
-                             (r["cidr"],)).fetchone()
-        if owner is None or owner[0] in (source, *gone) \
-                or kinds.merge_rank(source) < kinds.merge_rank(owner[0]):
-            upsert_subnet(conn, cidr=r["cidr"], source=source, **fields)
-        else:
-            conn.execute("UPDATE subnets SET description = COALESCE(description, ?), "
-                         "vlan = COALESCE(vlan, ?) WHERE cidr = ?",
-                         (*fields.values(), r["cidr"]))
-    cidrs = sorted({r["cidr"] for r in listed})
-    conn.execute("DELETE FROM subnets WHERE source = ? "
-                 f"AND cidr NOT IN ({','.join('?' * len(cidrs))})", (source, *cidrs))
+    found = [(_network("cidr", r["cidr"], source), {
+        "description": _text("description", r.get("description")),
+        "vlan": None if r.get("vlan") is None else _vid("vlan", r["vlan"], source, 0)})
+        for r in listed]
+    with _whole(conn):
+        kinds, gone = source_kinds.read(conn), _gone_sources(conn, source)
+        for cidr, fields in found:
+            owner = conn.execute("SELECT source FROM subnets WHERE cidr = ?", (cidr,)).fetchone()
+            if owner is None or owner[0] in (source, *gone) \
+                    or kinds.merge_rank(source) < kinds.merge_rank(owner[0]):
+                upsert_subnet(conn, cidr=cidr, source=source, **fields)
+            else:
+                conn.execute("UPDATE subnets SET description = COALESCE(description, ?), "
+                             "vlan = COALESCE(vlan, ?) WHERE cidr = ?", (*fields.values(), cidr))
+        cidrs = sorted({cidr for cidr, _ in found})
+        conn.execute("DELETE FROM subnets WHERE source = ? "
+                     f"AND cidr NOT IN ({','.join('?' * len(cidrs))})", (source, *cidrs))
     return len(listed)
 
 
@@ -2540,6 +2774,7 @@ def save_ipam_addresses(conn: sqlite3.Connection, *, source: str,
     only a name: this never says that a client is there. None keeps the book,
     and an empty list empties it. Never commits."""
     # phpIPAM's own ids are for the links into its pages, and not for a plugin
+    _source(source)
     ids = ("ipam_id", "ipam_subnet_id", "ipam_section_id")
     text = ("hostname", "description", "state")
     listed = _dicts("rows", rows, ("ip",), (*text, "mac", "subnet", *ids))
@@ -2550,19 +2785,20 @@ def save_ipam_addresses(conn: sqlite3.Connection, *, source: str,
         if (state := r.get("state")) is not None and state not in IPAM_STATES:
             raise ValueError(f"unknown state {state!r:.40}; it's one of {', '.join(IPAM_STATES)}")
         mac = _text("mac", r.get("mac")) or None
-        ip = r["ip"].split("/", 1)[0].strip()
+        ip, subnet = _address("ip", r["ip"], source), _text("subnet", r.get("subnet"))
         found.pop(ip, None)     # its last row counts
         found[ip] = {"ip": ip, **{f: _text(f, r.get(f)) or None for f in text},
                      "mac": _documented_mac(mac) if isinstance(mac, str) else mac,
-                     "subnet_cidr": _text("subnet", r.get("subnet")), "last_seen": now(),
-                     **{f: r.get(f) for f in ids}}
+                     "subnet_cidr": subnet and _network("subnet", subnet, source),
+                     "last_seen": now(), **{f: _text(f, r.get(f)) for f in ids}}
     # with the rows of an address manager that is gone: nobody updates them, and
     # this book takes its place. NULL is a row from before the column
-    others = _gone_sources(conn, source)
-    conn.execute("DELETE FROM ipam_addresses WHERE source IS NULL OR "
-                 f"source IN ({','.join('?' * (1 + len(others)))})", (source, *others))
-    _replace(conn, "ipam_addresses", ("ip",), source, found.values())
-    _lend_hostnames(conn)
+    with _whole(conn):
+        others = _gone_sources(conn, source)
+        conn.execute("DELETE FROM ipam_addresses WHERE source IS NULL OR "
+                     f"source IN ({','.join('?' * (1 + len(others)))})", (source, *others))
+        _replace(conn, "ipam_addresses", ("ip",), source, found.values())
+        _lend_hostnames(conn)
     return len(found)
 
 
@@ -2614,35 +2850,36 @@ def _lend_hostnames(conn: sqlite3.Connection) -> None:
 # --- config history -----------------------------------------------------------
 
 def save_config(conn: sqlite3.Connection, *, source: str, device: str, document: Any,
-                keep: int | None, message: str | None = None,
-                author: str | None = None) -> bool:
+                keep: int | None, message: str | None = None, author: str | None = None,
+                secrets: Iterable[str] = ()) -> bool:
     """Add a device's config to its history if it changed, and return whether
-    it did. `document` is text, or JSON-like data: a dict or a list. Its
+    it did. `document` is structured data: a dict, a list, or text that holds a
+    JSON object or array. Any other text raises TypeError: parse it first. Its
     secrets become keyed stamps before anything is stored, so a changed secret
-    shows as a change without its value (config_document.py). Leave out what
-    changes on its own, such as a counter or a time. The order of an object's
-    keys doesn't count.
+    shows as a change without its value (config_document.py). `secrets` names
+    more fields that hold one, such as `pin`. Leave out what changes on its own,
+    such as a counter or a time. The order of an object's keys doesn't count.
 
     `keep` is `settings.config_keep`: how many revisions of this device's
     config from this source stay. `message` and `author` describe the change,
     if the source knows. None, and an empty document, mean that the source
     couldn't read the config: nothing is stored. Never commits."""
-    _name("source", source)
+    _source(source)
     _name("device", device)
     if keep is not None and (isinstance(keep, bool) or not isinstance(keep, int) or keep < 0):
         raise TypeError(f"keep must be settings.config_keep, not {keep!r:.40}")
     for what, value in (("message", message), ("author", author)):
         if value is not None and not isinstance(value, str):
             raise TypeError(f"{what} must be text or None, not {type(value).__name__}")
-    if document is not None:    # a wrong type is an error even when it's empty
-        config_document.check(document)
-    if config_document.is_empty(document):
+    more = sorted(_names_in("secrets", secrets) or ())
+    data = config_document.read(document)
+    if not data:
         return False
     key = redaction_key(conn)
     return store_revision(
-        conn, source=source, device=device, text=config_document.prepare(document, key),
-        keep=keep, message=config_document.prepare(message, key) if message else None,
-        author=author or None)
+        conn, source=source, device=device, text=config_document.prepare(data, key, more),
+        keep=keep, **{what: config_document.prepare_text(value, key, more) if value else None
+                      for what, value in (("message", message), ("author", author))})
 
 
 def store_revision(conn: sqlite3.Connection, *, source: str, device: str, text: str,
@@ -2659,12 +2896,13 @@ def store_revision(conn: sqlite3.Connection, *, source: str, device: str, text: 
         (*names, FIRST_WRITERS["config_revisions"], source))]
     if held and held[0][1] == sha:
         return False
-    conn.execute(
-        "INSERT INTO config_revisions (device, fetched_at, sha, message, author, text, source) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)", (device, now(), sha, message, author, text, source))
-    if keep:
-        conn.executemany("DELETE FROM config_revisions WHERE id = ?",
-                         [(rid,) for rid, _ in held[keep - 1:]])
+    with _whole(conn):
+        conn.execute(
+            "INSERT INTO config_revisions (device, fetched_at, sha, message, author, text, source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)", (device, now(), sha, message, author, text, source))
+        if keep:
+            conn.executemany("DELETE FROM config_revisions WHERE id = ?",
+                             [(rid,) for rid, _ in held[keep - 1:]])
     return True
 
 
@@ -2681,11 +2919,19 @@ def retire_devices(conn: sqlite3.Connection, *, source: str, keep: Iterable[str]
 
     Neither None nor an empty `keep` deletes anything: a source that fails can
     answer with an empty list, and a device takes its ports, places, and
-    history with it. So the last device of a source stays. Never commits."""
+    history with it. So the last device of a source stays. A `keep` that matches
+    no stored device is refused: its names are wrong, and every device would go.
+    Save the devices first. Never commits."""
+    _source(source)
     names, only = _names_in("keep", keep), _names_in("roles", roles)
     if not names:
         return []
-    return drop_devices(conn, source=source, known=_stored_names(conn, names), roles=only)
+    known = _stored_names(conn, names)
+    stored = [(r[0], r[1]) for r in conn.execute("SELECT name, source FROM devices")]
+    if any(s == source for _, s in stored) and not any(n in known for n, _ in stored):
+        raise ValueError("no name in keep is a stored device's, so every device would go. "
+                         "Call upsert_device first, with the same names")
+    return drop_devices(conn, source=source, known=known, roles=only)
 
 
 def retire_interfaces(conn: sqlite3.Connection, *, source: str, device: str, prefix: str,
@@ -2693,28 +2939,32 @@ def retire_interfaces(conn: sqlite3.Connection, *, source: str, device: str, pre
     """Delete the ports of `device` whose names start with `prefix` and that
     aren't in `keep`, with the links that `source` reported on them. patchbay
     doesn't record who named a port, so `prefix` says which names are yours,
-    such as `Network adapter `. A port that LibreNMS reports too stays. None
+    such as `Network adapter `. One that ends in a digit names a whole number:
+    `eth1` is no prefix of `eth10`. A port that LibreNMS reports too stays. None
     deletes nothing, and an empty list deletes every port with the prefix.
     Returns the names of the deleted ports. Never commits."""
     from .normalize import canonical_name
 
+    _source(source)
     names = _names_in("keep", keep)
     _name("prefix", prefix)
+    devices = dict.fromkeys((_name("device", device), canonical_name(device)))
     if names is None:
         return []
-    devices = dict.fromkeys((_name("device", device), canonical_name(device)))
+    mine = re.compile(re.escape(prefix) + (r"(?!\d)" if prefix[-1].isdigit() else ""))
     gone = []
-    for dev in devices:
-        for r in conn.execute(
-                "SELECT i.id, i.name FROM interfaces i JOIN devices d ON d.id = i.device_id "
-                "WHERE d.name = ? AND i.librenms_seen IS NULL", (dev,)).fetchall():
-            if r[1].startswith(prefix) and r[1] not in names:
-                conn.execute("DELETE FROM interfaces WHERE id = ?", (r[0],))
-                gone.append(r[1])
-    conn.executemany(
-        "DELETE FROM links WHERE source = ? AND ((a_device = ? AND a_interface = ?) "
-        "OR (b_device = ? AND b_interface = ?))",
-        [(source, dev, port, dev, port) for dev in devices for port in gone])
+    with _whole(conn):
+        for dev in devices:
+            for r in conn.execute(
+                    "SELECT i.id, i.name FROM interfaces i JOIN devices d ON d.id = i.device_id "
+                    "WHERE d.name = ? AND i.librenms_seen IS NULL", (dev,)).fetchall():
+                if mine.match(r[1]) and r[1] not in names:
+                    conn.execute("DELETE FROM interfaces WHERE id = ?", (r[0],))
+                    gone.append(r[1])
+        conn.executemany(
+            "DELETE FROM links WHERE source = ? AND ((a_device = ? AND a_interface = ?) "
+            "OR (b_device = ? AND b_interface = ?))",
+            [(source, dev, port, dev, port) for dev in devices for port in gone])
     return sorted(set(gone))
 
 
@@ -2725,6 +2975,7 @@ def retire_clients(conn: sqlite3.Connection, *, source: str,
     name and address: it can be on a wire now, or asleep. None changes nothing,
     and an empty list says that no client is connected. Returns how many it
     took off. Never commits."""
+    _source(source)
     macs = _names_in("keep", keep)
     if macs is None:
         return 0
@@ -2748,9 +2999,12 @@ def upsert_vm(conn: sqlite3.Connection, *, name: str, source: str, host: str | N
     a firewall. Its record is then left to that source: this sets only where it
     runs, and its status if you pass one, and returns None. Write no ports for
     it, and retire the ones from before that source came (retire_interfaces).
-    Never commits."""
+    `fields` are DEVICE_FIELDS but `role` and `parent`. Never commits."""
     from .normalize import canonical_name
 
+    _source(source)
+    _known("upsert_vm", fields, tuple(f for f in DEVICE_FIELDS if f not in (
+        "role", "parent", "status")))
     for n in dict.fromkeys((name, canonical_name(name))):
         found = conn.execute("SELECT name, role FROM devices WHERE name = ?", (n,)).fetchone()
         if found is None:
@@ -2780,9 +3034,10 @@ def drop_devices(conn: sqlite3.Connection, *, source: str, known: Iterable[str],
     gone = [r[0] for r in conn.execute("SELECT name, role FROM devices WHERE source = ?",
                                        (source,)).fetchall()
             if r[0] not in known and (roles is None or r[1] in roles)]
-    conn.executemany("DELETE FROM devices WHERE name = ? AND source = ?",
-                     [(n, source) for n in gone])
-    forget_links(conn, gone)
+    with _whole(conn):
+        conn.executemany("DELETE FROM devices WHERE name = ? AND source = ?",
+                         [(n, source) for n in gone])
+        forget_links(conn, gone)
     return gone
 
 
@@ -2797,6 +3052,7 @@ def drop_tunnel_ports(conn: sqlite3.Connection, *, source: str, device: str,
                      "(SELECT id FROM devices WHERE name = ?)", (f"{p}%", device))
         conn.execute("DELETE FROM port_vlans WHERE interface LIKE ? AND source = ? "
                      "AND device = ?", (f"{p}%", source, device))
+
 
 # raw_payloads is a debugging aid, but source APIs return credential fields
 # in otherwise-useful payloads (LibreNMS device rows carry the SNMPv3

@@ -28,8 +28,7 @@ def _net(c, vid, name, cidr=None):
 def _router(c, name, vids, wan_vid=None, gw="100.64.0.1", parent=None):
     """A firewall that routes `vids` and leaves through igb0, an untagged
     member of `wan_vid` (None: a port no lane knows)."""
-    fw = pdb.upsert_device(c, name=name, source="test", role="firewall", status="up",
-                           last_seen=pdb.now(), parent=parent)
+    fw = pdb.upsert_device(c, name=name, source="test", role="firewall", status="up", parent=parent)
     for v in vids:
         pdb.upsert_interface(c, device_id=fw, name=f"igb{v}", ip=f"198.18.{v}.1/24")
     pdb.upsert_interface(c, device_id=fw, name="igb0", ip=gw.rsplit(".", 1)[0] + ".9/24")
@@ -49,8 +48,7 @@ def _site(c, guest=True, wan=True):
     _net(c, 103, "storage", "198.18.103.0/24")
     if wan:
         _net(c, 199, "uplink")
-    hv = pdb.upsert_device(c, name="hv1", source="test", role="hypervisor", status="up",
-                           last_seen=pdb.now())
+    hv = pdb.upsert_device(c, name="hv1", source="test", role="hypervisor", status="up")
     pdb.upsert_interface(c, device_id=hv, name="vmk1", ip="198.18.103.11")
     _router(c, "fw1", (10, 20, 30, 40, 50), 199 if wan else None,
             parent="hv1" if guest else None)

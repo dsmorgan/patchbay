@@ -598,6 +598,73 @@ def test_a_plugin_that_raises_stops_nothing(install, clean_env, tmp_path, monkey
     assert caplog.text.count(type(error).__name__ + "\n") == 1     # once, not per page
 
 
+@pytest.mark.parametrize("loaded_before", [True, False])
+@pytest.mark.parametrize("how", ["configured", "import", "refused"])
+def test_a_broken_plugin_gets_its_rows_back(install, clean_env, monkeypatch, conn, how,
+                                            loaded_before):
+    """A plugin that fails to load, or whose configured() raises, wasn't
+    removed (#643). One that was, or that says it's turned off, was."""
+    monkeypatch.setattr(collectors, "_CHECK_LOGGED", set())
+    works = [True]
+
+    def check(self, settings):
+        return works[0] if isinstance(works[0], bool) else 1 / 0
+
+    def gateways(status):
+        return lambda self, settings, conn: str(pdb.save_gateways(conn, source=self.name, rows=[
+            {"name": "WAN", "status": status}]))
+    # its entry point has another name than the plugin
+    a = plugin(name="acme-a", configured=check, collect=gateways("a"))
+    b = plugin(name="acme-b", collect=gateways("b"))
+
+    def poll_all():
+        settings = load_settings()
+        cols = {n: c for n, c in collectors.available(settings).items() if n.startswith("acme")}
+        poll.run_cycle(conn, settings, cols, poll.Report(), configured=list(cols), full=True)
+        return [tuple(r) for r in conn.execute("SELECT status, source FROM gateways")]
+
+    def reinstall(first):
+        install()
+        monkeypatch.setattr(collectors, "_discovered", False)
+        monkeypatch.setattr(metadata, "entry_points", lambda group: [*first, Ep(b)])
+
+    reinstall([Ep(a, "first")])
+    assert poll_all() == [("a", "acme-a")]
+    if not loaded_before:
+        conn.execute("DELETE FROM app_state WHERE key = ?", (poll.PLUGIN_NAMES,))
+    if how == "configured":
+        works[0] = None
+    elif how == "import":
+        def fail():
+            raise ImportError("x")
+        reinstall([Ep(fail, "first")])
+    else:
+        reinstall([Ep(plugin(name="acme-a", contract_version=99), "first")])
+    assert [poll_all() for _ in range(3)] == [[("a", "acme-a")]] * 3
+    works[0] = True
+    reinstall([Ep(a, "first")])
+    assert [poll_all() for _ in range(2)] == [[("a", "acme-a")]] * 2
+    if how == "configured":
+        works[0] = False                    # turned off
+    else:
+        reinstall([])                       # removed
+    assert [poll_all() for _ in range(2)][1] == [("b", "acme-b")]
+
+
+def test_a_plugin_cant_write_as_another_source(install, conn):
+    def collect(self, settings, conn):
+        pdb.save_mac_table(conn, source="librenms", rows=[])
+        return ""
+    settings = load_settings()
+    pdb.save_mac_table(conn, source="librenms", rows=[
+        {"device": "sw1", "interface": "p", "mac": ex.APP_NIC}])
+    conn.commit()
+    p, report = plugin(collect=collect), poll.Report()
+    assert not poll.run_cycle(conn, settings, {p.name: p}, report, configured=[p.name], full=True).ok
+    assert "own name, example-plc" in " ".join(report.lines)
+    assert conn.execute("SELECT COUNT(*) FROM fdb").fetchone()[0] == 1
+
+
 def test_a_plugin_that_exits_while_it_collects_fails_alone(
         install, clean_env, tmp_path, monkeypatch, caplog, capsys):
     from patchbay import alerting, cli, web
