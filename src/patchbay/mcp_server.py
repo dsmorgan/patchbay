@@ -1679,8 +1679,8 @@ def routed() -> Routed:
 
 
 # --- config_changes and config_diff -----------------------------------------
-# Config history comes from two places (config_view): firewall config.xml
-# revisions patchbay stores itself, and the Oxidized it proxies. Config
+# Config history comes from two places (config_view): the revisions
+# patchbay stores itself, such as a firewall's config.xml, and the Oxidized it proxies. Config
 # content is opt-in (Decision 4): config_changes answers metadata only, and
 # config_diff, the one tool that returns config text, is registered only
 # with PATCHBAY_MCP_CONFIG_DIFFS=on.
@@ -1728,7 +1728,7 @@ DIFFS_ON = ("config_diff(device, revision) returns any change listed here as a "
             "scrubbed diff.")
 
 ConfigSource = Literal["patchbay", "oxidized"]
-_SOURCE_HELP = ("patchbay: firewall config.xml revisions patchbay stores itself; "
+_SOURCE_HELP = ("patchbay: revisions patchbay stores itself, such as a firewall's config.xml; "
                 "oxidized: the Oxidized backup history patchbay reads live")
 
 
@@ -1738,7 +1738,11 @@ class ConfigNode(BaseModel):
                         "enrolled it under")
     label: str = Field(description="The device name /configs shows for it")
     source: ConfigSource = Field(description=_SOURCE_HELP)
-    model: str | None = Field(description="config.xml, or Oxidized's model, such as ios")
+    data_source: str | None = Field(
+        default=None, description="Which data source stores the revisions, such as opnsense or "
+                                  "a plugin's name; null for oxidized")
+    model: str | None = Field(description="config.xml, JSON, or text for patchbay's own "
+                              "history, or Oxidized's model, such as ios")
     last_backup: str | None = Field(description="When the newest revision was "
                                     "taken (UTC); null when never")
     backup_status: str | None = Field(
@@ -1751,6 +1755,7 @@ class ConfigChange(BaseModel):
     device: str = Field(description="The name config_diff takes")
     label: str
     source: ConfigSource
+    data_source: str | None = Field(default=None, description="As in nodes")
     revision: str = Field(description="The revision config_diff takes: the stored "
                           "revision's number (patchbay) or the commit id (oxidized)")
     previous: str | None = Field(
@@ -1809,8 +1814,8 @@ def config_changes(
             description="How many hours back the changes go")] = CHANGES_HOURS
         ) -> ConfigChanges:
     """Which device configs changed, when, and by how many lines, from
-    the history /configs shows: the firewall config.xml revisions patchbay
-    stores itself and the Oxidized backup history. Metadata only: no
+    the history /configs shows: the revisions patchbay stores itself, such
+    as a firewall's config.xml, and the Oxidized backup history. Metadata only: no
     config text. Covers the last since_hours (default {default_h}, up to
     {max_h}), newest first and at most {limit}; set device to one name or
     label from nodes for its changes alone.
@@ -1826,16 +1831,14 @@ def config_changes(
     flags = {"truncated": False}
     with _read_only(settings) as conn:
         canon = config_view.canon_names(conn)
-        held = config_view.held_devices(conn)
+        held = config_view.held_histories(conn)
         entries = [{**e, "source": "patchbay"}
                    for e in config_view.held_timeline(conn, per_node=None)]
     nodes: list[dict] = []
-    for name in held:
-        mine = [e for e in entries if e["node"] == name]
-        nodes.append({"device": name, "label": name, "source": "patchbay",
-                      "model": "config.xml",
-                      "last_backup": iso_utc(max(e["ts"] for e in mine)),
-                      "backup_status": "success"})
+    for h in held:
+        nodes.append({"device": h["device"], "label": h["device"], "source": "patchbay",
+                      "data_source": h["source"], "model": h["model"],
+                      "last_backup": iso_utc(h["ts"]), "backup_status": "success"})
 
     ox_state, ox_problem, unread = "off", None, []
     if "oxidized" in settings.unusable:
@@ -1877,7 +1880,8 @@ def config_changes(
     entries.sort(key=lambda e: e["ts"], reverse=True)
     for n in nodes:
         n["changes"] = sum(1 for e in entries if e["node"] == n["device"]
-                           and e["source"] == n["source"])
+                           and e["source"] == n["source"]
+                           and e.get("data_source") == n.get("data_source"))
     shown = _cap(entries, CHANGES_LIMIT, flags)
 
     counts: dict[int, tuple[int, int]] = {}
@@ -1929,6 +1933,7 @@ def config_changes(
         total=len(entries),
         changes=[ConfigChange(
             device=e["node"], label=e["label"], source=e["source"],
+            data_source=e.get("data_source"),
             revision=e["oid"], previous=e["prev"], at=iso_utc(e["ts"]),
             message=e["message"] or None, author=e["author"],
             lines_added=counts[id(e)][0] if id(e) in counts else None,

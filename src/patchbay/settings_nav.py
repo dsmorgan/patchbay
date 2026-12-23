@@ -154,7 +154,7 @@ SECTIONS: tuple[Section, ...] = (
         short="Polling"),
     Section(
         "backups", "Behavior", "Backups and snapshots",
-        "Scheduled database backups, daily and alert snapshots, and how many firewall config "
+        "Scheduled database backups, daily and alert snapshots, and how many config "
         "versions to keep.",
         ("backups", "live-backups", "live-share", "live-download"),
         groups=("backups", "snapshots", "alert-snapshots", "config-history"),

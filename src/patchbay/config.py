@@ -64,7 +64,7 @@ def read_poll_interval(env: ChainMap) -> float:
         "poll_interval", POLL_INTERVAL_DEFAULT)
 
 
-# Firewall config revisions kept per device when PATCHBAY_CONFIG_KEEP is unset.
+# Stored config revisions kept per device when PATCHBAY_CONFIG_KEEP is unset.
 CONFIG_KEEP_DEFAULT = 50
 
 # Snapshot on critical (#66): off unless a site turns it on; at most one per
