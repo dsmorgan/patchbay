@@ -452,7 +452,7 @@ class OxidizedCollector:
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
         parsed = []
-        seen_vids: set[int] = set()
+        vlans: list[tuple[int, str | None]] = []
         # every config is fetched before the first write: the caller's
         # transaction holds SQLite's write lock from then on (#109)
         configs: dict[str, str] = {}
@@ -546,6 +546,12 @@ class OxidizedCollector:
         db.save_raw(conn, source=NAME, endpoint=UNREAD_NODES, payload=[
             {"node": n, "device": resolve(unread_nodes[n]), "why": w, "at": at}
             for n, (w, at) in sorted(unread_why.items())])
+        # From here, port_vlans, port_roles, config_backups, and the VLANs that
+        # a config proves are written by hand (#643). Two nodes can be one
+        # device, and one of them can have no news: the ports that go, the
+        # backup times, and "has any row left" follow from each other across
+        # the four tables. db's helpers replace a source's rows device by
+        # device, and only Oxidized would use more than that.
         # what the last poll left is under the name that normalize moved it
         # to, if `dev` is an alias (#284). Every delete comes before the first
         # write: two nodes can be one device. If one of them has no news, its
@@ -606,13 +612,7 @@ class OxidizedCollector:
                 conn.execute(
                     "INSERT OR IGNORE INTO device_vlans (device, vid, source) "
                     "VALUES (?, ?, 'config')", (dev, vid))
-            for vid, vname in names.items():
-                conn.execute(
-                    "INSERT INTO vlans (vid, name, source, last_seen) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(vid) DO UPDATE SET last_seen=excluded.last_seen, "
-                    "name=COALESCE(vlans.name, excluded.name)",
-                    (vid, vname or None, NAME, db.now()))
-            seen_vids |= set(names)
+            vlans += [(vid, vname or None) for vid, vname in names.items() if vid]
             monitors = sum(role.startswith("monitor-") for _, role, _ in roles)
             parsed.append(f"{dev}: {counted(len(rows), 'port/vlan row')}"
                           + (f", {counted(monitors, 'monitor port')}" if monitors else ""))
@@ -640,15 +640,7 @@ class OxidizedCollector:
         # only, never one something still claims (a skipped or unparseable
         # device keeps its port_vlans rows, and those claims protect its
         # VLANs here). Guarded on a non-empty union across parsed configs.
-        if seen_vids:
-            vids = sorted(seen_vids)
-            conn.execute(
-                "DELETE FROM vlans WHERE source = ? "
-                f"AND vid NOT IN ({','.join('?' * len(vids))}) "
-                "AND vid NOT IN (SELECT vid FROM device_vlans) "
-                "AND vid NOT IN (SELECT vid FROM port_vlans) "
-                "AND vid NOT IN (SELECT vid FROM vnic_vlans)",
-                (NAME, *vids))
+        db.save_vlans(conn, source=NAME, rows=vlans or None)
         said = "; ".join(parsed) if parsed else "no parseable configs"
         if unread_why:
             items = [f"{n} ({UNREAD_SHORT[w]})" for n, (w, _) in sorted(unread_why.items())]
