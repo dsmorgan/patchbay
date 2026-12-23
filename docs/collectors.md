@@ -216,9 +216,9 @@ These remove what your source no longer lists. `keep` is what it lists now:
 
 | Helper | What it removes |
 |---|---|
-| `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names. Raises `ValueError` when you have devices and `keep` names none of them, because `keep` then probably holds IDs or labels. Another source's device doesn't count |
+| `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. The clients of an access point that goes keep their names and addresses. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names. Raises `ValueError` when you have devices and `keep` names none of them, because `keep` then probably holds IDs or labels. Another source's device doesn't count |
 | `db.retire_interfaces(conn, source=…, device=…, prefix=…, keep=[port, …])` | the device's ports whose names start with `prefix`, such as `Network adapter `. A port that LibreNMS reports stays. After a `prefix` that ends in a digit, a longer number doesn't match: `Network adapter 1` leaves `Network adapter 10` alone |
-| `db.retire_clients(conn, source=…, keep=[mac, …])` | nothing: it takes a wireless client that left off your access points. The client keeps its name and address. Call it before `db.retire_devices`: it looks only at the access points that you still have, so a client of a retired one can stay on it for as long as any source, such as a firewall's ARP table, still sees the client |
+| `db.retire_clients(conn, source=…, keep=[mac, …])` | nothing: it takes a wireless client that left off your access points. The client keeps its name and address. |
 
 **`None` and an empty list differ.** `None` means that you couldn't read it:
 nothing changes. An empty list means that the source answered and has none:

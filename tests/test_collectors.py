@@ -6676,6 +6676,28 @@ def test_unifi_records_a_clients_ipv6_addresses(conn, clean_env, monkeypatch):
     assert _addrs(conn) == []
 
 
+def test_unifi_takes_the_clients_of_a_removed_ap_off_it(conn, clean_env, monkeypatch):
+    """#656: one client is gone with the access point, one is on another now."""
+    from patchbay.collectors.unifi import UnifiCollector
+    ap2 = {**_UAP, "name": "ap-floor2", "mac": "02:00:00:00:06:56", "ip": "192.0.2.56"}
+    moved = {**_WIRELESS_CLIENT, "mac": "02:00:00:00:06:57", "ip": "192.0.2.57"}
+
+    def poll(devices, clients):
+        class C(_UnifiClient):
+            def get(self, url, **kw):
+                r = super().get(url, **kw)
+                if "stat/device" in url or "stat/sta" in url:
+                    r.json = lambda: {"data": devices if "stat/device" in url else clients}
+                return r
+        monkeypatch.setattr(httpx, "Client", C)
+        UnifiCollector().collect(_unifi_settings(clean_env), conn)
+        return dict(conn.execute("SELECT mac, device FROM endpoints WHERE mac IN (?, ?)",
+                                 (_WIRELESS_CLIENT["mac"], moved["mac"])).fetchall())
+    assert set(poll([_USW, _UAP, ap2], [_WIRELESS_CLIENT, moved]).values()) == {_UAP["name"]}
+    assert poll([_USW, ap2], [{**moved, "ap_mac": ap2["mac"]}]) == {
+        _WIRELESS_CLIENT["mac"]: None, moved["mac"]: "ap-floor2"}
+
+
 def test_unifi_without_ipv6_addresses_keeps_what_it_had(conn, clean_env, monkeypatch):
     """An older controller leaves the field out: that says nothing, so the
     rows stay until they age out."""

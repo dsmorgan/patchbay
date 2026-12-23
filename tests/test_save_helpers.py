@@ -225,6 +225,33 @@ def test_retire_devices(conn):
     assert conn.execute("SELECT COUNT(*) FROM links").fetchone()[0] == 0
 
 
+def test_the_clients_of_a_retired_access_point_leave_it(conn):
+    """#656: another source that still sees a client kept it on an access point
+    that was gone."""
+    for name, source, role in (("ap1", "mine", "ap"), ("ap2.example.net", "mine", "ap"),
+                               ("ap3", "other", "ap"), ("sw1", "mine", "switch")):
+        db.upsert_device(conn, name=name, source=source, role=role)
+    nm.normalize(conn)          # ap2 has its short name now
+    for i, dev in enumerate(("ap1", "ap2", "ap3", "sw1"), 1):
+        db.upsert_endpoint(conn, mac=f"02:00:00:00:00:0{i}", source="mine", ip=f"192.0.2.{i}",
+                           hostname=f"c{i}", device=dev, interface="wifi")
+
+    def places():
+        return [tuple(r) for r in conn.execute(
+            "SELECT hostname, ip, device, interface FROM endpoints ORDER BY mac")]
+    # not one of the roles that the call names: nothing moves
+    before = places()
+    assert db.retire_devices(conn, source="mine", keep=["ap1", "ap2", "sw1"]) == []
+    assert db.retire_devices(conn, source="mine", keep=["sw1"], roles=["switch"]) == []
+    assert places() == before
+    assert db.retire_devices(conn, source="mine", keep=["ap1", "sw1"]) == ["ap2"]
+    assert places() == [("c1", "192.0.2.1", "ap1", "wifi"), ("c2", "192.0.2.2", None, None),
+                        ("c3", "192.0.2.3", "ap3", "wifi"), ("c4", "192.0.2.4", "sw1", "wifi")]
+    # the firewall still sees it, which places it nowhere
+    db.upsert_endpoint(conn, mac="02:00:00:00:00:02", source="fw", ip="192.0.2.2")
+    assert places()[1] == ("c2", "192.0.2.2", None, None)
+
+
 def test_retire_interfaces(conn):
     dev = db.upsert_device(conn, name="vm1", source="other", role="firewall")
     for port in ("Network adapter 1", "Network adapter 2", "em0"):

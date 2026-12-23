@@ -81,6 +81,8 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
+          # the Podman job doesn't use uv, and saving an empty cache fails the job
+          enable-cache: false
 
       # container names resolve on a Podman network with netavark (stack-test.yml)
       - name: Podman's network backend

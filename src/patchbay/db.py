@@ -2923,7 +2923,8 @@ def retire_devices(conn: sqlite3.Connection, *, source: str, keep: Iterable[str]
     """Delete the devices of `source` that aren't in `keep`, the names that it
     lists now, with their ports, links, and pass-throughs. `roles` limits this
     to devices with one of those roles, for a source that lists its hosts and
-    its VMs apart. Call it before you write this poll's links, which bring back
+    its VMs apart. The clients of an access point that goes keep their names
+    and addresses. Call it before you write this poll's links, which bring back
     a link that something still reports. A record that a stronger source owns
     is that source's to retire. Returns the names of the deleted devices.
 
@@ -3040,16 +3041,21 @@ def upsert_vm(conn: sqlite3.Connection, *, name: str, source: str, host: str | N
 def drop_devices(conn: sqlite3.Connection, *, source: str, known: Iterable[str],
                  roles: Iterable[str] | None) -> list[str]:
     """retire_devices for names that are looked up already. vSphere's collector
-    knows which of its hosts' and VMs' aliases still hold."""
+    knows which of its hosts' and VMs' aliases still hold. A client of an access
+    point that goes is on none (#656), and keeps its name and address: the source
+    places it again if it's connected."""
     from .normalize import forget_links
 
     known = set(known)
     if not known:
         return []
-    gone = [r[0] for r in conn.execute("SELECT name, role FROM devices WHERE source = ?",
-                                       (source,)).fetchall()
+    rows = [(r[0], r[1]) for r in conn.execute(
+                "SELECT name, role FROM devices WHERE source = ?", (source,)).fetchall()
             if r[0] not in known and (roles is None or r[1] in roles)]
+    gone = [name for name, _ in rows]
     with _whole(conn):
+        conn.executemany("UPDATE endpoints SET device = NULL, interface = NULL WHERE device = ?",
+                         [(name,) for name, role in rows if role == "ap"])
         conn.executemany("DELETE FROM devices WHERE name = ? AND source = ?",
                          [(n, source) for n in gone])
         forget_links(conn, gone)
