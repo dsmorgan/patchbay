@@ -354,6 +354,21 @@ def test_the_map_names_and_colors_a_cable_source(install, clean_env, tmp_path):
     assert "Example Powerline" in client.get("/ops?tab=collect").text
 
 
+def test_a_cable_sources_pass_through_places_the_hosts(install, conn):
+    """The guessed switch goes, and its hosts are at the far adapter."""
+    network(conn)
+    nm.normalize(conn)
+    assert len(ghosts(conn)) == 1
+    install(ex.ExampleCable())
+    for _ in range(2):
+        poll_installed(conn)
+        assert ghosts(conn) == []
+        assert {tuple(r) for r in conn.execute(
+            "SELECT device, interface FROM endpoints WHERE mac LIKE '02:00:00:00:50:%'")
+                } == {("plc-b", "eth0")}
+    assert conn.execute("SELECT COUNT(*) FROM endpoints WHERE device = 'plc-b'").fetchone()[0] == 5
+
+
 def test_the_legend_leaves_out_a_cable_source_without_links(install, conn):
     network(conn)
     install(ex.ExampleCable())
@@ -579,6 +594,15 @@ def test_a_check_that_works_again_is_logged_again_when_it_fails(monkeypatch, cap
     got = [collectors.check_configured("example-plc", p, None)[0] for _ in range(4)]
     assert got == [False, False, True, False]
     assert caplog.text.count("configured() failed") == 2
+
+
+def test_the_demo_logs_no_failed_check(install, tmp_path, monkeypatch, caplog):
+    from patchbay import demo
+
+    monkeypatch.setattr(collectors, "_CHECK_LOGGED", set())
+    install()
+    demo.seed(fresh(tmp_path / "demo.db"))
+    assert "configured() failed" not in caplog.text
 
 
 def test_ctrl_c_in_a_plugin_still_stops_patchbay(install):

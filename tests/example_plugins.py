@@ -127,6 +127,9 @@ class ExampleCable(Plugin):
                        b_device="plc-b", b_interface="plc0", source=self.name)
         db.upsert_link(conn, a_device=self.near[0], a_interface=self.near[1],
                        b_device="sw1", b_interface="1/0/5", source=self.name)
+        # the hosts that sw1 learns on that port are behind the other adapter
+        db.save_passthroughs(conn, source=self.name,
+                             rows=[("plc-a", "eth0", "plc-b", "eth0")])
         return "1 pair"
 
 
