@@ -290,7 +290,8 @@ def test_a_backup_and_an_export_still_read_a_database_from_before_the_floor(clea
     assert fingerprint(path) == before
 
 
-@pytest.mark.parametrize("damaged", ["not-a-release", "", b"\xff\xfe\x00", 7])
+@pytest.mark.parametrize("damaged", ["not-a-release", "", b"\xff\xfe\x00", 7,
+                                     "0." + "9" * 5000 + ".0", "9" * 5000 + ".0.0", "0.9999999999"])
 def test_a_damaged_record_counts_as_this_release_and_the_next_init_replaces_it(tmp_path, damaged):
     path = str(tmp_path / "odd.db")
     make(path)
@@ -299,7 +300,7 @@ def test_a_damaged_record_counts_as_this_release_and_the_next_init_replaces_it(t
         conn.execute(f"INSERT INTO app_state VALUES (?, {value})", (release.STATE_KEY, damaged))
     start = assess(path)
     assert (start.kind, start.supported, start.is_upgrade) == ("same", True, False)
-    assert start.recorded is not None
+    assert start.recorded is not None and start.damaged
     with db.connect(path) as conn:
         db.init(conn)
         assert release.recorded_release(conn) == ".".join(map(str, parse(release.__version__)))

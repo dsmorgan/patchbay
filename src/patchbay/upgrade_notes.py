@@ -141,10 +141,12 @@ def _damaged_record(conn: sqlite3.Connection, before: str, to: str) -> None:
     review.add(conn, f"damaged-release-record:{time.strftime('%Y%m%d', time.gmtime())}",
                "confirm", "The database's release record was damaged",
                "The database records which release last migrated it, and that record couldn't be "
-               f"read. patchbay treated the database as one of {to} and wrote the record again. If "
-               "you had just upgraded, this upgrade made no backup and its upgrade notes aren't "
-               "listed here: read them in the changelog. Damage in one place can mean damage in "
-               "others, so if something looks wrong, restore a backup.", release=to)
+               f"read. patchbay treated the database as one of {to} and wrote the record again. A "
+               "start backs up the database first, in the backups folder beside it, in a file "
+               f"named pre-upgrade-unrecorded-to-{to}-<time>.db. If it couldn't, the log says so. "
+               "If you had just upgraded, the upgrade notes aren't listed here: read them in the "
+               "changelog. Damage in one place can mean damage in others, so if something looks "
+               "wrong, restore a backup.", release=to)
 
 
 def on_migrated(conn: sqlite3.Connection, came_from: str | None, notes=None) -> None:

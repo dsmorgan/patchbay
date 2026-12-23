@@ -272,7 +272,8 @@ to run 0.49.x first and let it poll once.
 - **No record on a database that holds data means too old.** Releases before
   0.35.0 wrote none. An empty database still starts.
 - **A damaged record locks nobody out.** patchbay treats the database as one of
-  its own release, and warns in the log and on **Ops**.
+  its own release, takes the pre-upgrade backup first if it can, and warns in
+  the log and on **Ops**.
 - **A restore follows the same rule**, by command or on the setup page, and
   leaves the current data as it was.
 - **From the floor on, rule 5 holds:** each migration stays until the next major.
