@@ -496,10 +496,12 @@ def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
     # so Requires= doesn't run it again (#668). Each start creates a missing one;
     # --ignore leaves an existing network as it is. Not through RemainAfterExit=no
     # in the .network file: Podman 4.9 and 5.0 overwrite that key.
+    # The leading - lets the start go on if this fails, such as where podman is
+    # in another folder: podman run then reports a network that is missing.
     if svc.get("network_mode") != "none":
         for net, _ in _networks(name, svc):
             flag = "--internal " if net in internal else ""
-            serv.append(("ExecStartPre", f"/usr/bin/podman network create --ignore {flag}{unit_stem(net)}"))
+            serv.append(("ExecStartPre", f"-/usr/bin/podman network create --ignore {flag}{unit_stem(net)}"))
     serv.append(("TimeoutStartSec", START_TIMEOUT))
     if "stop_grace_period" in svc:
         grace = _seconds(svc["stop_grace_period"], name)
