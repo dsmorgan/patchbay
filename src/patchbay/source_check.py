@@ -254,8 +254,10 @@ def explain(name: str, e: BaseException, title: str) -> str:
         return f"The server answered with an error (HTTP {code})."
     if "InvalidLogin" in kinds:
         return "The server answered, and refused the credential."
+    if isinstance(e, omada.UnknownSite):
+        return "The controller has no site with that name."
     if isinstance(e, omada.OmadaError):
-        if e.code is not None:
+        if e.code in omada._AUTH_ERRS:
             return ("The server answered, and refused the credential. Check it, "
                     "and what it has permission to read.")
         return f"A server answered, but not the way {title} does. Check the address."
