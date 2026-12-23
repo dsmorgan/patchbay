@@ -2171,7 +2171,9 @@ back.
 
 The request files are in the `requests` volume, which `patchbay`, `poller`,
 and `monitor` mount read-write; patchbay writes them whole and renames them
-into place, with mode 0600. The engine reads them strictly: a file that isn't
+into place, with mode 0600. The folder is patchbay's: uid and gid 10001, mode
+0700. The engine checks that at each start, and corrects the folder's owner
+and mode when they differ, without touching what is in it (#671). The engine reads the files strictly: a file that isn't
 a regular format-1 file of at most 4 KiB (256 KiB for `monitor-snmp.json`),
 with every key below in its form, is ignored. The engine opens
 `monitor-snmp.json` once, without following a link, and reads it only when it

@@ -173,6 +173,10 @@ def curl(args):
 
 def chown(args):
     s = load()
+    if s.get("chown_fails"):
+        return 1
+    if args[0] == "-h":     # the requests folder's (#671)
+        args = args[1:]
     owner, path = args
     s["owners"][str(os.stat(path).st_ino)] = owner.replace(":", " ")
     call(s, "chown", owner, Path(path).name)

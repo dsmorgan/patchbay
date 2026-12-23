@@ -213,6 +213,38 @@ check_link_dir() {
     [ "$got" = "0:10001 750" ] || fail "the $1 volume's folder is $got after the first start, not 0:10001 750"
     echo "the $1 volume's folder: $got"
 }
+# volume_dir <volume>: owner and mode of a volume's folder, in the user namespace
+volume_dir() {
+    local dir
+    dir=$(podman volume inspect --format '{{.Mountpoint}}' "$1") || fail "can't find the $1 volume"
+    podman unshare stat -c '%u:%g %a' "$dir" || fail "can't stat the $1 volume's folder"
+}
+# check_requests_dir <when>: the requests folder is patchbay's alone, and both
+# of patchbay's containers write it (#671)
+check_requests_dir() {
+    local got c
+    got=$(volume_dir patchbay-requests)
+    [ "$got" = "10001:10001 700" ] || fail "$1: the requests folder is $got, not 10001:10001 700"
+    for c in patchbay patchbay-poller; do
+        px -u 10001 "$c" sh -c 'touch /run/patchbay/requests/.ci && rm /run/patchbay/requests/.ci' \
+            || fail "$1: $c can't write the requests folder"
+    done
+    echo "$1: the requests folder is $got"
+}
+# check_first_mount <image> <path> <owner> <mode>: a new volume that this
+# image alone mounts gets that owner and mode. In the stack, which image mounts
+# a volume first is a race, and Podman 4.9 sets the owner only then (Podman 5
+# does again while the volume is empty), so each image is checked by itself.
+check_first_mount() {
+    local got
+    podman volume create patchbay-ci-mount > /dev/null
+    podman run --rm --network none --entrypoint /bin/true -v "patchbay-ci-mount:$2" "ghcr.io/dsmorgan/$1:ci" \
+        || fail "$1 didn't start with a new volume at $2"
+    got=$(volume_dir patchbay-ci-mount)
+    podman volume rm patchbay-ci-mount > /dev/null
+    [ "$got" = "$3 $4" ] || fail "a new volume that $1 mounts at $2 is $got, not $3 $4"
+    echo "$1, $2: $got"
+}
 running() {
     [ "$(podman inspect --format '{{.State.Status}} {{.State.Restarting}}' "$1" 2> /dev/null)" = "running false" ]
 }
@@ -445,6 +477,18 @@ fi
 # ---------------------------------------------------------------------------
 # A fresh install of the new bundle
 # ---------------------------------------------------------------------------
+step "each image gives a new volume the right owner, whichever mounts it first (#438, #671)"
+# tests/test_stack.py checks that this list's images agree on every shared volume
+for image in patchbay patchbay-monitor; do
+    check_first_mount "$image" /run/patchbay/requests 10001:10001 700
+    check_first_mount "$image" /run/patchbay/engine 10001:10001 700
+    check_first_mount "$image" /run/patchbay/link 0:10001 750
+done
+for image in patchbay patchbay-config-backup; do
+    check_first_mount "$image" /run/patchbay/requests-config-backup 10001:10001 700
+    check_first_mount "$image" /run/patchbay/link-config-backup 0:10001 750
+done
+
 step "install the bundle, as the guide does, and start patchbay"
 [ ! -e "$env_dir/init.env" ] || fail "init.env exists before the first start"
 install_bundle "$new_bundle" 1
@@ -540,6 +584,10 @@ if px patchbay-monitor sh -c 'command -v patchbay-setup' > /dev/null 2>&1; then
     # the owner of the first mount point it copies, so the folder, seen from
     # the user namespace, must already be the setup's, whichever container won
     check_link_dir patchbay-link
+    # the images' mount points did it, not the engine's repair
+    check_requests_dir "after the first start"
+    ! podman logs patchbay-monitor 2>&1 | grep 'set the owner and mode of /run/patchbay/requests' \
+        || fail "the first start had to repair the requests folder"
     for c in patchbay patchbay-poller; do
         px -u 10001 "$c" python -c "import json; json.load(open('/run/patchbay/link/monitor.json'))" \
             || fail "$c can't read the link file as 10001"
@@ -700,6 +748,24 @@ podman healthcheck run patchbay-poller || fail "podman healthcheck run patchbay-
 # podman ps shows it once the first timed check has run
 until_ok 300 "podman to report patchbay healthy" is_healthy patchbay
 until_ok 300 "podman to report the poller healthy" is_healthy patchbay-poller
+
+step "a requests folder that belongs to root: a restart of the monitoring engine gives it back to patchbay (#671)"
+podman unshare chown 0:0 "$(podman volume inspect --format '{{.Mountpoint}}' patchbay-requests)"
+[ "$(volume_dir patchbay-requests)" = "0:0 700" ] || fail "the test didn't give the requests folder to root"
+! px -u 10001 patchbay-poller sh -c 'touch /run/patchbay/requests/.ci' 2> /dev/null || fail "patchbay still writes root's requests folder"
+poll=$(px patchbay-poller patchbay poll 2>&1) || true
+grep -q "couldn't acknowledge the engine's API token" <<< "$poll" || { echo "$poll"; fail "the poll doesn't warn about the requests folder"; }
+sctl restart patchbay-monitor
+repaired() { podman logs patchbay-monitor 2>&1 | grep 'set the owner and mode of /run/patchbay/requests to 10001:10001, 0700 (it was: 0 0 700)'; }
+until_ok 180 "the monitoring engine to repair the requests folder" repaired
+check_requests_dir "after the restart"
+monitor_answers
+# the engine's name can fail to resolve just after the restart (#418)
+acked() {
+    poll=$(px patchbay-poller patchbay poll 2>&1) || true
+    grep -q '^\[ok\]   librenms: ' <<< "$poll" && ! grep -q "couldn't acknowledge" <<< "$poll"
+}
+until_ok 180 "a poll that acknowledges the engine's API token" acked
 
 step "a crash of patchbay restarts the whole stack under Podman, and it comes back by itself (#514)"
 # Every other unit is PartOf=patchbay.service, and systemd passes the restart job

@@ -31,6 +31,8 @@ class Engine:
         bin_dir.mkdir()
         self.requests = tmp / "requests"
         self.requests.mkdir()
+        self.mounts = tmp / "mountinfo"
+        self.mount_requests("rw,nosuid")
         self.halted = tmp / "halted"
         halt = tmp / "halt"
         halt.write_text(f'#!/bin/sh\necho halt >> "{self.halted}"\n')
@@ -54,6 +56,7 @@ class Engine:
                          ("api_wait_s=1800 ", "api_wait_s=2 "),
                          ("discovery_wait_s=900 ", "discovery_wait_s=4 "),
                          ("requests_dir=/run/patchbay/requests ", f"requests_dir={self.requests} "),
+                         ("mounts=/proc/self/mountinfo ", f"mounts={self.mounts} "),
                          ("serve_s=10 ", "serve_s=0.1 "),
                          ("requester=10001 ", f"requester={os.getuid()} "),
                          ("db_wait_s=120 ", "db_wait_s=1 "),
@@ -69,6 +72,15 @@ class Engine:
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
                     "FAKE_ENGINE": str(self.state), "DB_HOST": "monitor-db",
                     "DB_PASSWORD_FILE": str(tmp / "pw")}
+
+    def mount_requests(self, options):
+        """The container's mount table, with the requests volume mounted with
+        OPTIONS, or without it for None."""
+        rows = ["1 0 0:1 / / rw - overlay overlay rw",
+                f"2 1 8:1 /v/link/_data {self.link_dir} rw - ext4 /dev/sda1 rw"]
+        if options:
+            rows.append(f"3 1 8:1 /v/requests/_data {self.requests} {options} - ext4 /dev/sda1 rw")
+        self.mounts.write_text("\n".join(rows) + "\n")
 
     def load(self):
         return json.loads(self.state.read_text())
@@ -527,6 +539,96 @@ def test_the_link_folder_is_set_again_when_a_first_mount_left_another_owner(engi
     # right already: no second message
     rc, out = engine.run()
     assert "set the owner and mode of" not in out
+
+
+def requests_folder(engine, owner, mode):
+    engine.edit(owners={**engine.load()["owners"], str(engine.requests.stat().st_ino): owner})
+    engine.requests.chmod(mode)
+
+
+def start_until(engine, *texts, seconds=20):
+    """`start` in the background, as the startup script runs it, until its log
+    has each of TEXTS; its whole log."""
+    engine.edit(calls=[])
+    log = engine.tmp / "start.log"
+    with log.open("w") as f:
+        p = subprocess.Popen(["sh", str(engine.script), "start"], env=engine.env,
+                             stdout=f, stderr=subprocess.STDOUT)
+    try:
+        end = time.time() + seconds
+        while not all(t in log.read_text() for t in texts):
+            assert time.time() < end and p.poll() is None, log.read_text()
+            time.sleep(0.05)
+    finally:
+        p.terminate()
+        p.wait(timeout=20)
+    return log.read_text()
+
+
+@pytest.mark.parametrize("owner,mode", [("0 0", 0o700), ("0 0", 0o755), ("10001 10001", 0o755)])
+def test_a_start_gives_the_requests_folder_back_to_patchbay(engine, owner, mode):
+    """#671: Podman 5 gives an empty volume to root when an image without the
+    folder mounts it. The next start of the engine puts it right, first of
+    all, and touches nothing that patchbay put in it."""
+    me = os.getuid()
+    owner = owner.replace("10001", str(me))
+    outside = engine.tmp / "outside"
+    outside.mkdir(mode=0o755)
+    (engine.requests / "planted").symlink_to(outside)
+    (engine.requests / "file").write_text("x")
+    (engine.requests / "file").chmod(0o644)
+    requests_folder(engine, owner, mode)
+    out = start_until(engine, "made an API token")
+    first = f"set the owner and mode of {engine.requests} to {me}:{me}, 0700 (it was: {owner} {mode:o})"
+    assert out.splitlines()[0] == f"patchbay-setup: {first}"
+    assert engine.requests.stat().st_mode & 0o777 == 0o700
+    s = engine.load()
+    assert s["owners"][str(engine.requests.stat().st_ino)] == f"{me} {me}"
+    assert [c for c in s["calls"] if c[0] == "chown" and c[2] not in ("link",)
+            and not c[2].startswith(".monitor")] == [["chown", f"{me}:{me}", "requests"]]
+    assert outside.stat().st_mode & 0o777 == 0o755
+    assert (engine.requests / "file").stat().st_mode & 0o777 == 0o644
+    # right already: the next start says and changes nothing
+    out = start_until(engine, "nothing to change")
+    assert str(engine.requests) not in out
+    assert ["chown", f"{me}:{me}", "requests"] not in engine.load()["calls"]
+
+
+def test_a_read_only_requests_volume_is_left_alone(engine):
+    """A stack file of revision 1 mounts it read-only in the engine."""
+    engine.mount_requests("ro,nosuid")
+    requests_folder(engine, "0 0", 0o755)
+    out = start_until(engine, "made an API token")
+    assert "isn't patchbay's alone (it is: 0 0 755), and this container mounts it read-only" in out
+    assert engine.requests.stat().st_mode & 0o777 == 0o755
+    assert not [c for c in engine.load()["calls"] if c[0] == "chown" and c[2] == "requests"]
+
+
+def test_the_requests_folder_of_the_image_alone_is_no_volume(engine):
+    """The image has the folder (#671), so only a mount counts as the volume."""
+    engine.mount_requests(None)
+    requests_folder(engine, "0 0", 0o755)
+    out = start_until(engine, "no requests volume")
+    assert "rotation from Ops is off" in out and "set the owner and mode of " + str(engine.requests) not in out
+    assert engine.requests.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_link_in_the_requests_folders_place_is_not_followed(engine):
+    outside = engine.tmp / "outside"
+    outside.mkdir()
+    outside.chmod(0o755)
+    engine.requests.rmdir()
+    engine.requests.symlink_to(outside)
+    out = start_until(engine, "made an API token")
+    assert str(engine.requests) not in out
+    assert outside.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_requests_folder_that_cant_be_changed_doesnt_stop_the_start(engine):
+    requests_folder(engine, "0 0", 0o700)
+    engine.edit(chown_fails=True)
+    out = start_until(engine, "couldn't set the owner and mode of " + str(engine.link_dir))
+    assert f"couldn't set the owner and mode of {engine.requests} (it is: 0 0 700)" in out
 
 
 def test_the_manual_fallback_names_podman_under_podman(engine):

@@ -322,7 +322,7 @@ def test_a_stop_between_two_sleeps_still_exits_143(engine):
 
 
 def test_no_requests_volume_turns_rotation_off(engine):
-    engine.requests.rmdir()
+    engine.mount_requests(None)       # the image has the folder either way (#671)
     rc, out = engine.run("rotate-token")
     assert rc == 0 and "rotation from Ops is off" in out
 
