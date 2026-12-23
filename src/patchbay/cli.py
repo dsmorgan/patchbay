@@ -590,13 +590,14 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
         return refused
     settings = load_settings()
     try:
-        from .snapshot import write_snapshot
+        # snapshot imports the pages only when it renders one, so ask for them here
+        from . import config_view, web  # noqa: F401
+        from .snapshot import DeliveryError, write_snapshot
     except ImportError as e:
         print(f"snapshot needs the web extra "
               f"(pip install 'patchbay[web] @ git+https://github.com/dsmorgan/patchbay'): {e}",
               file=sys.stderr)
         return 2
-    from .snapshot import DeliveryError
 
     try:
         path = write_snapshot(settings, args.out)
