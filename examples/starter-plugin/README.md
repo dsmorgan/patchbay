@@ -104,11 +104,21 @@ Compose](https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md), wit
 sign-in on, at 0.51.0 or later. Run the `docker compose` commands below in the
 folder with `compose.yaml`.
 
-1. Copy your plugin's folder to `plugins`, beside `compose.yaml`.
-1. Create `plugins.requirements`, containing `/plugins` on a line.
+1. Build your plugin's wheel with patchbay's image, into `plugins`:
+
+   ```sh
+   mkdir -p plugins
+   docker run --rm --user "$(id -u):$(id -g)" \
+     -v "$PWD:/src:ro" -v "$PWD/plugins:/out" \
+     --entrypoint uv ghcr.io/dsmorgan/patchbay:latest build --no-cache --wheel -o /out /src
+   ```
+
+1. Copy `plugins/*.whl` into the `plugins` folder beside `compose.yaml` (with
+   the wheel of any dependency that patchbay doesn't ship). For the made-up
+   controller, copy `made_up_server.py` there too.
 1. Add the `compose.override.yaml` lines from [Install a
    plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md#install-a-plugin).
-1. Start it; the image installs the plugin at startup:
+1. Start it; the image installs the wheels offline at startup:
 
    ```sh
    docker compose up -d
@@ -128,17 +138,24 @@ Remove it with `docker rm -f starter-server`.
 
 You need patchbay [installed with the Podman
 units](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md), at 0.51.0
-or later. Put your plugin's folder at `~/patchbay-plugins/plugin`, create
-`~/patchbay-plugins/requirements.txt` containing `/plugins`, and follow
-[Install a plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md#install-a-plugin)
-to mount both in the patchbay units.
+or later. Build the wheel into `~/patchbay-plugins`:
 
-To try it with the made-up controller, start that on patchbay's network with
+```sh
+mkdir -p ~/patchbay-plugins
+podman run --rm --user "$(id -u):$(id -g)" \
+  -v "$PWD:/src:ro,z" -v "$HOME/patchbay-plugins:/out:z" \
+  --entrypoint uv ghcr.io/dsmorgan/patchbay:latest build --no-cache --wheel -o /out /src
+```
+
+Follow [Install a
+plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md#install-a-plugin)
+to mount that folder in the patchbay units. For the made-up controller, copy
+`made_up_server.py` there too, then start it on patchbay's network with
 patchbay's image:
 
 ```sh
 podman run -d --name starter-server --network patchbay-default \
-  -v "$HOME/patchbay-plugins/plugin/made_up_server.py:/srv/made_up_server.py:ro,z" \
+  -v "$HOME/patchbay-plugins/made_up_server.py:/srv/made_up_server.py:ro,z" \
   --entrypoint python "ghcr.io/dsmorgan/patchbay:${VERSION:-latest}" \
   /srv/made_up_server.py --host 0.0.0.0
 ```

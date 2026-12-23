@@ -3,12 +3,13 @@
 # the way its README and the install guides say:
 #
 # 1. Its tests run on a copy of the folder, with patchbay installed.
-# 2. A patchbay image builds from this checkout.
-# 3. patchbay starts with plugins.requirements mounting the folder, installing
-#    it at startup, and sign-in on. The made-up server starts beside it, and
-#    the plugin's settings go in through the routes that Settings uses: the
-#    connection test, a save, and a poll. The devices appear, and the token is
-#    in no log, page, or database file.
+# 2. A patchbay image builds from this checkout, and builds the plugin's wheel.
+# 3. patchbay starts with the wheel folder mounted at /plugins, installing it
+#    offline at startup, and sign-in on. The made-up server starts beside it,
+#    and the plugin's settings go in through the routes that Settings uses: the
+#    connection test, a save, a poll, and a command run with exec. The devices
+#    appear, and the token is in no log, page, or database file.
+# 4. The starter plugin's Dockerfile builds an image with the plugin baked in.
 #
 #   scripts/starter_plugin_ci.sh docker|podman [BASE_TAG]
 #
@@ -70,6 +71,7 @@ cleanup() {
         podman network rm "$run" > /dev/null 2>&1
     fi
     [ -n "${built:-}" ] && "$engine" image rm "ghcr.io/dsmorgan/patchbay:$tag" > /dev/null 2>&1
+    [ -n "${plugin_image:-}" ] && "$engine" image rm "$plugin_image" > /dev/null 2>&1
     rm -rf "$work"
     exit "$rc"
 }
@@ -81,7 +83,7 @@ cp -R "$here/examples/starter-plugin" "$plugin"
 find "$plugin" \( -name .venv -o -name __pycache__ -o -name .pytest_cache \) -prune -exec rm -rf {} +
 if [ "$engine" = docker ]; then     # once is enough
     uv venv -q "$work/venv"
-    uv pip install -q --python "$work/venv/bin/python" "$here" "$plugin[test]"
+    uv pip install -q --python "$work/venv/bin/python" "$here" "${plugin}[test]"
     (cd "$plugin" && "$work/venv/bin/python" -m pytest -q -p no:cacheprovider)
     find "$plugin" \( -name __pycache__ -o -name '*.egg-info' \) -prune -exec rm -rf {} +
 fi
@@ -92,28 +94,39 @@ if [ $# -lt 2 ]; then
     "$engine" build -q -t "ghcr.io/dsmorgan/patchbay:$tag" "$here"
 fi
 
-step "start patchbay with the plugin in plugins.requirements"
-printf '/plugins\n' > "$work/plugins.requirements"
+step "build a wheel from the plugin folder, with patchbay's image"
+mkdir -p "$work/plugins"
 if [ "$engine" = docker ]; then
-    # patchbay alone, with the guide's own override lines, and the folder as
+    docker run --rm --user "$(id -u):$(id -g)" \
+        -v "$plugin:/src:ro" -v "$work/plugins:/out" \
+        --entrypoint uv "ghcr.io/dsmorgan/patchbay:$tag" build --no-cache --wheel -o /out /src
+else
+    podman run --rm --user "$(id -u):$(id -g)" \
+        -v "$plugin:/src:ro,z" -v "$work/plugins:/out:z" \
+        --entrypoint uv "ghcr.io/dsmorgan/patchbay:$tag" build --no-cache --wheel -o /out /src
+fi
+ls "$work/plugins"/*.whl > /dev/null || fail "no wheel built from the plugin folder"
+cp "$plugin/made_up_server.py" "$work/plugins/made_up_server.py"
+
+step "start patchbay with the wheels mounted at /plugins"
+if [ "$engine" = docker ]; then
+    # patchbay alone, with the guide's own override lines, and the wheels as
     # plugins/ beside it, as the README says
     cp "$here/compose.app.yaml" "$work/compose.yaml"
-    cp -R "$plugin" "$work/plugins"
     awk '/^### Install a plugin$/ { in_part = 1 } in_part && /^ *```yaml$/ { grab = 1; match($0, /^ */); cut = RLENGTH; next }
          grab && /^ *```$/ { exit } grab { print substr($0, cut + 1) }' \
         "$here/docs/deployment.md" > "$work/compose.override.yaml"
-    grep -q './plugins.requirements:/data/plugins.requirements:ro' "$work/compose.override.yaml" \
-        || fail "no requirements mount under Install a plugin in docs/deployment.md"
+    grep -q './plugins:/plugins:ro' "$work/compose.override.yaml" \
+        || fail "no plugins mount under Install a plugin in docs/deployment.md"
     compose up -d
 else
-    # plain containers in place of the units, with the same two mounts the
-    # Podman guide's drop-ins add
+    # plain containers in place of the units, with the same mount the Podman
+    # guide's drop-ins add
     podman network create "$run" > /dev/null
     # PATCHBAY_STACK as the units set it: a new install then asks for a password
     podman run -d --name "$run-web" --network "$run" -p "127.0.0.1:$port:8080" -e PATCHBAY_STACK=2 \
         -v "$run-data:/data" \
-        -v "$work/plugins.requirements:/data/plugins.requirements:ro,z" \
-        -v "$plugin:/plugins:ro,z" \
+        -v "$work/plugins:/plugins:ro,z" \
         "ghcr.io/dsmorgan/patchbay:$tag" > /dev/null
 fi
 
@@ -188,6 +201,11 @@ for device in starter-sw1 starter-ap1 starter-ap2; do
 done
 has /topology starter-ap2 || fail "the map lacks starter-ap2"
 has /clients starter-laptop || fail "the clients page lacks starter-laptop"
+step "a command run with exec sees the plugin too"
+answer=$(in_web patchbay poll --source starter 2>&1) || fail "$(hide <<< "$answer")"
+keep "$answer"
+grep -q '3 devices, 2 clients' <<< "$answer" \
+    || fail "exec didn't see the plugin: $(hide <<< "$answer")"
 if [ "$engine" = docker ]; then
     step "the poller has the plugin too"
     answer=$(compose exec -T poller patchbay poll --source starter 2>&1) || fail "$(hide <<< "$answer")"
@@ -209,6 +227,20 @@ for seen in "$work/seen.logs" "$work/seen.answers" "$work/seen.pages"; do
 done
 printf %s "$token" | in_web sh -c 'cat > /tmp/find && test -s /data/patchbay.db && ! grep -qaF -f /tmp/find /data/patchbay.db*; r=$?; rm /tmp/find; exit $r' \
     || fail "the token is in the database as text"
+
+step "the same plugin baked into an image"
+plugin_image=$run-image
+if [ "$engine" = docker ]; then
+    docker build -q -t "$plugin_image" -f "$plugin/Dockerfile" \
+        --build-arg "PATCHBAY_IMAGE=ghcr.io/dsmorgan/patchbay:$tag" "$plugin"
+    docker run --rm --entrypoint python "$plugin_image" -c \
+        "from importlib.metadata import entry_points; assert any(ep.name == 'starter' for ep in entry_points(group='patchbay.collectors'))"
+else
+    podman build -q -t "$plugin_image" -f "$plugin/Dockerfile" \
+        --build-arg "PATCHBAY_IMAGE=ghcr.io/dsmorgan/patchbay:$tag" "$plugin"
+    podman run --rm --entrypoint python "$plugin_image" -c \
+        "from importlib.metadata import entry_points; assert any(ep.name == 'starter' for ep in entry_points(group='patchbay.collectors'))"
+fi
 
 echo
 echo "The starter plugin works with $engine."

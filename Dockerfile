@@ -10,11 +10,10 @@
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 FROM python:3.13-slim
 
-# Plugins named by plugins.requirements are installed at startup with uv;
-# git lets a requirement name a git+https source. Without a compiler, a
-# plugin's own dependencies need wheels or a pure-Python source build.
+# Plugins are wheels mounted at /plugins and installed offline at startup
+# with uv; no git, compiler, or package index is needed or present.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git \
+ && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=uv /uv /bin/uv
@@ -34,11 +33,18 @@ COPY README.md LICENSE ./
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --extra web --no-editable
-# Freeze what the image shipped with before anything is added at runtime, so
-# a plugin at startup can't replace a library patchbay was tested with.
+# Name what the image shipped with before anything is added at runtime, so
+# uv excludes those packages from a plugin's dependencies and they stay at
+# patchbay's versions.
 RUN uv pip freeze --python /app/.venv/bin/python \
-    | grep -vE '^(patchbay([=@ ]|$)|-e )' > /app/patchbay-constraints.txt
+    | sed 's/[=@ ].*//' | sort -u > /app/patchbay-excludes.txt
 ENV PATH="/app/.venv/bin:$PATH"
+# Writable by any user, because the docs allow setting `user:`, and on
+# site-packages' path through a .pth after patchbay's own libraries. The
+# plugins folder itself is created by the first install, so the image does
+# not ship a directory that overlayfs cannot replace.
+RUN mkdir -m 777 /var/lib/patchbay \
+ && /app/.venv/bin/python -c "import pathlib, sysconfig; pathlib.Path(sysconfig.get_paths()['purelib'], 'patchbay-plugins.pth').write_text('/var/lib/patchbay/plugins\n')"
 
 # Runs as a fixed unprivileged user and never chowns anything. /data is
 # owned by that user here, before VOLUME, so a fresh named volume inherits

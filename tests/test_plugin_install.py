@@ -1,10 +1,12 @@
-"""Runtime installation of collector plugins from plugins.requirements."""
+"""Runtime installation of collector plugins from a folder of wheels."""
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
-import sys
+import unittest
+import zipfile
 from pathlib import Path
 
 from patchbay import plugin_install as pi
@@ -12,126 +14,210 @@ from patchbay import plugin_install as pi
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _need_uv() -> None:
+    if not shutil.which("uv"):
+        raise unittest.SkipTest("uv isn't installed")
+
+
 def _result(code: int = 0, stdout: str = "", stderr: str = ""):
     return subprocess.CompletedProcess([], code, stdout, stderr)
 
 
+def _wheel(out: Path, name: str, version: str, *, deps: tuple[str, ...] = (),
+           body: str = "") -> Path:
+    path = out / f"{name.replace('-', '_')}-{version}-py3-none-any.whl"
+    dist = f"{name.replace('-', '_')}-{version}.dist-info"
+    module = name.replace("-", "_")
+    metadata = (f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+                + "".join(f"Requires-Dist: {dep}\n" for dep in deps))
+    with zipfile.ZipFile(path, "w") as wheel:
+        wheel.writestr(f"{dist}/METADATA", metadata)
+        wheel.writestr(f"{dist}/WHEEL",
+                       "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
+                       "Tag: py3\n")
+        wheel.writestr(f"{dist}/RECORD", "")
+        wheel.writestr(f"{module}/__init__.py", body or f"VERSION = {version!r}\n")
+    return path
+
+
+def _setup(tmp_path):
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\nhttpx\n", encoding="utf-8")
+    _wheel(plugins, "patchbay-example", "1.2.3", deps=("patchbay", "httpx", "helper-lib"))
+    _wheel(plugins, "helper-lib", "0.4.0")
+    target = tmp_path / "state" / "plugins"
+    return plugins, excludes, target
+
+
 def _runner(calls, code=0, marker="plugin"):
-    def run(requirements, target, constraints, root):
-        calls.append((requirements, target, constraints, root))
+    def run(projects, target, plugins_dir, excludes, timeout):
+        calls.append((list(projects), target, plugins_dir, excludes, timeout))
         if code == 0:
             (target / f"{marker}.py").write_text("ok = 1\n", encoding="utf-8")
         return _result(code, "", "install error" if code else "")
     return run
 
 
-def _setup(tmp_path):
-    data = tmp_path / "data"
-    data.mkdir()
-    requirements = data / pi.REQUIREMENTS_NAME
-    requirements.write_text("patchbay-example==1.2.3\n", encoding="utf-8")
-    constraints = tmp_path / "constraints.txt"
-    constraints.write_text("httpx==0.29.0\n", encoding="utf-8")
-    return data, requirements, constraints
+def test_installs_real_wheels_offline_and_skips_image_libraries(tmp_path):
+    _need_uv()
+    plugins, excludes, target = _setup(tmp_path)
+    assert pi.install(plugins, target, excludes) is True
+    entries = {path.name for path in target.iterdir()}
+    assert "patchbay_example" in entries
+    assert "helper_lib" in entries
+    assert not any(name.startswith("patchbay-") for name in entries)
+    assert not any(name.startswith("httpx") for name in entries)
+    assert "VERSION = '0.4.0'" in (target / "helper_lib" / "__init__.py").read_text()
+    assert (target.parent / f"{target.name}.stamp").is_file()
+    # unchanged wheels skip the work
+    assert pi.install(plugins, target, excludes) is False
 
 
-def test_installs_once_and_reinstalls_when_inputs_change(tmp_path):
-    data, requirements, constraints = _setup(tmp_path)
+def test_two_versions_of_one_project_install_the_latest_compatible(tmp_path):
+    _need_uv()
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\n", encoding="utf-8")
+    _wheel(plugins, "twice", "1.0.0")
+    _wheel(plugins, "twice", "2.0.0")
+    target = tmp_path / "state" / "plugins"
+    assert pi.install(plugins, target, excludes) is True
+    assert "VERSION = '2.0.0'" in (target / "twice" / "__init__.py").read_text()
+
+
+def test_one_bad_wheel_leaves_the_other_working(tmp_path, capsys):
+    _need_uv()
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\n", encoding="utf-8")
+    _wheel(plugins, "good-plugin", "1.0.0")
+    _wheel(plugins, "bad-plugin", "1.0.0", deps=("missing-dependency",))
+    target = tmp_path / "state" / "plugins"
+    assert pi.install(plugins, target, excludes) is True
+    entries = {path.name for path in target.iterdir()}
+    assert "good_plugin" in entries
+    assert "bad_plugin" not in entries
+    error = capsys.readouterr().err
+    assert "skipping plugin bad-plugin" in error
+    assert "installed plugins" in error
+
+
+def test_removes_plugins_when_the_folder_is_missing_or_empty(tmp_path):
+    plugins, excludes, target = _setup(tmp_path)
+    assert pi.install(plugins, target, excludes, run=_runner([])) is True
+    assert target.is_dir()
+    for wheel in plugins.iterdir():
+        wheel.unlink()
+    assert pi.install(plugins, target, excludes, run=_runner([])) is True
+    assert not target.exists()
+    assert not (target.parent / f"{target.name}.stamp").exists()
+    shutil.rmtree(plugins)
+    assert pi.install(plugins, target, excludes, run=_runner([])) is False
+
+
+def test_failure_logs_and_clears_the_previous_plugins(tmp_path, capsys):
+    plugins, excludes, target = _setup(tmp_path)
     calls = []
-    assert pi.install(data, constraints, run=_runner(calls)) is True
-    site = data / "plugins" / "site"
-    assert (site / "plugin.py").is_file()
-    assert (data / "plugins" / ".stamp").is_file()
-    assert len(calls) == 1
-    assert calls[0][0] == requirements
-    assert calls[0][1].parent == data / "plugins"
-    assert not calls[0][1].exists()     # the build directory became site
+    assert pi.install(plugins, target, excludes, run=_runner(calls)) is True
+    assert (target / "plugin.py").is_file()
 
-    assert pi.install(data, constraints, run=_runner(calls)) is False
-    assert len(calls) == 1
-
-    constraints.write_text("httpx==0.29.1\n", encoding="utf-8")
-    assert pi.install(data, constraints, run=_runner(calls)) is True
-    assert len(calls) == 2
-
-    requirements.write_text("patchbay-example==1.2.4\n", encoding="utf-8")
-    assert pi.install(data, constraints, run=_runner(calls)) is True
-    assert len(calls) == 3
+    for wheel in plugins.iterdir():
+        wheel.unlink()
+    _wheel(plugins, "patchbay-example", "9.9.9")
+    assert pi.install(plugins, target, excludes, run=_runner(calls, code=1)) is False
+    assert not target.exists()
+    assert not (target.parent / f"{target.name}.stamp").exists()
+    error = capsys.readouterr().err
+    assert "install error" in error
+    assert "starting without plugins" in error
 
 
-def test_removes_plugins_when_requirements_are_empty_or_absent(tmp_path):
-    data, requirements, constraints = _setup(tmp_path)
+def test_unreadable_or_invalid_wheels_are_skipped(tmp_path, capsys):
+    plugins, excludes, target = _setup(tmp_path)
+    (plugins / "broken-1.0-py3-none-any.whl").write_text("not a zip", encoding="utf-8")
     calls = []
-    assert pi.install(data, constraints, run=_runner(calls)) is True
-    site = data / "plugins" / "site"
-
-    requirements.write_text("# nothing installed anymore\n\n", encoding="utf-8")
-    assert pi.install(data, constraints, run=_runner(calls)) is True
-    assert not site.exists()
-    assert not (data / "plugins" / ".stamp").exists()
-
-    assert pi.install(data, constraints, run=_runner(calls)) is False
-    assert len(calls) == 1
+    assert pi.install(plugins, target, excludes, run=_runner(calls)) is True
+    assert "skipping plugin wheel" in capsys.readouterr().err
+    assert calls[0][0] == ["helper-lib", "patchbay-example"]
 
 
-def test_failure_keeps_the_previous_install_and_continues(tmp_path, capsys):
-    data, requirements, constraints = _setup(tmp_path)
+def test_a_time_limit_starts_without_plugins(tmp_path, capsys):
+    plugins, excludes, target = _setup(tmp_path)
     calls = []
-    assert pi.install(data, constraints, run=_runner(calls)) is True
-    site = data / "plugins" / "site"
-    stamp = (data / "plugins" / ".stamp").read_text(encoding="utf-8")
+    assert pi.install(plugins, target, excludes, run=_runner(calls)) is True
+    _wheel(plugins, "patchbay-example", "2.0.0")
 
-    requirements.write_text("patchbay-example==9.9.9\n", encoding="utf-8")
-    assert pi.install(data, constraints, run=_runner(calls, code=1)) is False
-    assert (site / "plugin.py").is_file()
-    assert (data / "plugins" / ".stamp").read_text(encoding="utf-8") == stamp
-    assert "keeping the previous plugins" in capsys.readouterr().err
-    assert not list((data / "plugins").glob("site.new.*"))
+    def slow(projects, target_dir, plugins_dir, excludes_path, timeout):
+        raise subprocess.TimeoutExpired(["uv"], timeout)
 
-
-def test_first_failure_leaves_no_partial_install(tmp_path, capsys):
-    data, requirements, constraints = _setup(tmp_path)
-    assert pi.install(data, constraints, run=_runner([], code=1)) is False
-    assert not (data / "plugins" / "site").exists()
-    assert not (data / "plugins" / ".stamp").exists()
-    assert "install error" in capsys.readouterr().err
+    assert pi.install(plugins, target, excludes, run=slow) is False
+    assert not target.exists()
+    assert "timed out" in capsys.readouterr().err
 
 
-def test_uv_gets_the_plugin_cache_and_a_writable_home(tmp_path):
-    env = pi._uv_env(tmp_path)
-    assert env["UV_CACHE_DIR"] == str(tmp_path / "cache")
-    assert env["HOME"] == str(tmp_path)
+def test_missing_excludes_starts_without_plugins(tmp_path, capsys):
+    plugins, excludes, target = _setup(tmp_path)
+    assert pi.install(plugins, target, excludes, run=_runner([])) is True
+    excludes.unlink()
+    assert pi.install(plugins, target, excludes, run=_runner([])) is False
+    assert not target.exists()
+    assert "cannot read" in capsys.readouterr().err
 
 
-def test_entrypoint_installs_plugins_and_puts_them_on_pythonpath(tmp_path):
-    data = tmp_path / "data"
-    data.mkdir()
-    (data / pi.REQUIREMENTS_NAME).write_text("patchbay-example==1.2.3\n", encoding="utf-8")
+def test_the_image_puts_the_writable_plugin_folder_on_site_path():
+    text = (ROOT / "Dockerfile").read_text()
+    assert "mkdir -m 777 /var/lib/patchbay" in text
+    assert "patchbay-plugins.pth" in text
+    assert "/app/patchbay-excludes.txt" in text
+    assert "ca-certificates git" not in text
+
+
+def _fake_python(tmp_path: Path, code: str) -> tuple[Path, Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    fake_uv = bin_dir / "uv"
-    fake_uv.write_text(
+    record = tmp_path / "python-args"
+    script = bin_dir / "python"
+    script.write_text(
         "#!/bin/sh\n"
-        "target=\n"
-        "while [ $# -gt 0 ]; do\n"
-        "  case $1 in --target) target=$2; shift 2 ;; *) shift ;; esac\n"
-        "done\n"
-        "mkdir -p \"$target\"\n"
-        "printf 'ok = 1\\n' > \"$target/plugin_marker.py\"\n",
+        f"printf '%s\\n' \"$@\" > {record}\n"
+        f"exit {code}\n",
         encoding="utf-8")
-    fake_uv.chmod(0o755)
+    script.chmod(0o755)
+    return bin_dir, record
+
+
+def test_entrypoint_installs_plugins_and_still_runs_the_command(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    bin_dir, record = _fake_python(tmp_path, "0")
     env = {
-        "PATH": os.environ["PATH"],
-        "PYTHONPATH": str(ROOT / "src"),
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "PATCHBAY_DB": str(data / "patchbay.db"),
         "PATCHBAY_ENV": str(tmp_path / "absent.env"),
-        "PATCHBAY_PYTHON": sys.executable,
-        "PATCHBAY_UV": str(fake_uv),
     }
     result = subprocess.run(
-        ["sh", str(ROOT / "docker-entrypoint.sh"), sys.executable, "-c",
-         "import os, plugin_marker; print(os.environ['PYTHONPATH']); print(plugin_marker.ok)"],
+        ["sh", str(ROOT / "docker-entrypoint.sh"), "sh", "-c", "echo ran"],
         capture_output=True, text=True, env=env, cwd=ROOT)
     assert result.returncode == 0, result.stderr
-    lines = result.stdout.strip().splitlines()
-    assert lines == [f"{data / 'plugins' / 'site'}:{ROOT / 'src'}", "1"]
+    assert result.stdout.strip() == "ran"
+    assert record.read_text().splitlines() == ["-m", "patchbay.plugin_install"]
+
+
+def test_entrypoint_starts_even_when_the_installer_fails(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    bin_dir, _ = _fake_python(tmp_path, "1")
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "PATCHBAY_DB": str(data / "patchbay.db"),
+        "PATCHBAY_ENV": str(tmp_path / "absent.env"),
+    }
+    result = subprocess.run(
+        ["sh", str(ROOT / "docker-entrypoint.sh"), "sh", "-c", "echo ran"],
+        capture_output=True, text=True, env=env, cwd=ROOT)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ran"

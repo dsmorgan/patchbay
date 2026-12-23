@@ -1,16 +1,18 @@
-"""Install container plugins before the entrypoint starts patchbay.
+"""Install container plugins from a mounted folder of wheels.
 
-Operators list collector plugins in ``plugins.requirements`` beside the
-database. This module runs in the container entrypoint as uid 10001, before
-the web UI or poller starts, and puts the installed packages in a target
-directory that the entrypoint adds to ``PYTHONPATH``. Nothing here runs in an
-ordinary checkout or for an install without that file.
+Operators mount a read-only folder of wheels at ``/plugins``. This module runs
+in the container entrypoint as any user, before the web UI or poller starts,
+and installs the wheels offline into a writable directory inside the
+container. A ``.pth`` file in the image's site-packages names that directory,
+so patchbay's own libraries come first and ``docker exec`` sees the plugins
+too. Nothing here runs in an ordinary checkout or for an install without
+wheels.
 
-The constraints file is baked into the image from the packages the image
-shipped with, so a plugin cannot silently replace a library patchbay was
-tested with. Installation is fail-open: a failed download or bad requirement
-logs the error and keeps the previous plugin set, because a plugin must not
-stop patchbay from starting.
+The image's own packages (including patchbay itself) are passed to uv's
+``--excludes``, so a plugin may depend on them and still stays at the versions
+the image shipped with. Installation is fail-open: an unreadable wheel, a
+failed dependency, or a time limit logs the error and starts patchbay without
+the plugins (or with the wheels that did install, when any did).
 """
 
 from __future__ import annotations
@@ -19,54 +21,101 @@ import argparse
 import fcntl
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import zipfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
-STAMP_VERSION = "1"
-REQUIREMENTS_NAME = "plugins.requirements"
-PLUGINS_NAME = "plugins"
-SITE_NAME = "site"
-DEFAULT_CONSTRAINTS = "/app/patchbay-constraints.txt"
+STAMP_VERSION = "2"
+DEFAULT_PLUGINS_DIR = Path("/plugins")
+DEFAULT_TARGET = Path("/var/lib/patchbay/plugins")
+DEFAULT_EXCLUDES = Path("/app/patchbay-excludes.txt")
+DEFAULT_TIMEOUT = 120.0
 DEFAULT_UV = "uv"
 
-Runner = Callable[..., subprocess.CompletedProcess[str]]
+Runner = Callable[[list[str], Path, Path, Path, float], subprocess.CompletedProcess[str]]
 
 
-def _fingerprint(requirements: bytes, constraints: bytes) -> str:
+def _normalize(name: str) -> str:
+    """PEP 503 project name, which uv accepts in place of a wheel path."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _wheel_project(path: Path) -> str:
+    """The project name inside a wheel's metadata."""
+    with zipfile.ZipFile(path) as wheel:
+        metadata = [name for name in wheel.namelist()
+                    if name.endswith(".dist-info/METADATA") and name.count("/") == 1]
+        if not metadata:
+            raise ValueError("no .dist-info/METADATA")
+        text = wheel.read(sorted(metadata)[0]).decode("utf-8", "replace")
+    for line in text.splitlines():
+        if line.lower().startswith("name:"):
+            name = line.split(":", 1)[1].strip()
+            if name:
+                return _normalize(name)
+    raise ValueError("no Name in METADATA")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1 << 16), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _discover(plugins_dir: Path) -> dict[str, list[tuple[str, str]]]:
+    """Wheel projects in the folder, keyed by normalized project name.
+
+    Several wheels of one project (different versions or architectures) share
+    an entry; uv gets the project name once and picks the compatible wheel.
+    Unreadable or invalid wheels are logged and skipped.
+    """
+    projects: dict[str, list[tuple[str, str]]] = {}
+    for path in sorted(plugins_dir.iterdir(), key=lambda item: item.name):
+        if path.suffix.lower() != ".whl":
+            continue
+        try:
+            project = _wheel_project(path)
+            digest = _sha256(path)
+        except (OSError, zipfile.BadZipFile, ValueError, KeyError) as error:
+            print(f"patchbay: skipping plugin wheel {path}: {error}", file=sys.stderr)
+            continue
+        projects.setdefault(project, []).append((path.name, digest))
+    return projects
+
+
+def _fingerprint(projects: dict[str, list[tuple[str, str]]], excludes: bytes) -> str:
     """The inputs that determine the installed plugin set."""
     h = hashlib.sha256()
-    for part in (STAMP_VERSION.encode(), sys.version.encode(), constraints, requirements):
+    for part in (STAMP_VERSION.encode(), sys.version.encode(), excludes):
         h.update(len(part).to_bytes(8, "big"))
         h.update(part)
+    for project in sorted(projects):
+        name = project.encode()
+        h.update(len(name).to_bytes(8, "big"))
+        h.update(name)
+        for filename, digest in projects[project]:
+            for part in (filename.encode(), digest.encode()):
+                h.update(len(part).to_bytes(8, "big"))
+                h.update(part)
     return h.hexdigest()
 
 
-def _has_requirements(data: bytes) -> bool:
-    """Whether a requirements file names anything, ignoring comments and blank lines."""
-    return any(line.strip() and not line.lstrip().startswith("#")
-               for line in data.decode("utf-8", "replace").splitlines())
-
-
-def _uv_env(root: Path) -> dict[str, str]:
-    env = os.environ.copy()
-    env["UV_CACHE_DIR"] = str(root / "cache")
-    # git and any build backend look in HOME; uid 10001 has no usable one in
-    # the image, while the plugin directory is writable.
-    env["HOME"] = str(root)
-    return env
-
-
-def _run_uv(requirements: Path, target: Path, constraints: Path,
-            root: Path) -> subprocess.CompletedProcess[str]:
-    uv = os.environ.get("PATCHBAY_UV", DEFAULT_UV)
+def _run_uv(projects: list[str], target: Path, plugins_dir: Path,
+            excludes: Path, timeout: float) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [uv, "pip", "install", "--python", sys.executable, "--target", str(target),
-         "--constraints", str(constraints), "--no-progress", "-r", str(requirements)],
-        capture_output=True, text=True, env=_uv_env(root), check=False)
+        [DEFAULT_UV, "pip", "install", "--python", sys.executable, "--target", str(target),
+         "--no-index", "--find-links", str(plugins_dir), "--offline", "--no-build",
+         "--no-cache", "--no-progress", "--no-python-downloads",
+         "--excludes", str(excludes), *projects],
+        capture_output=True, text=True, check=False, timeout=timeout)
 
 
 def _remove(path: Path) -> None:
@@ -75,16 +124,19 @@ def _remove(path: Path) -> None:
             shutil.rmtree(path)
         elif path.exists() or path.is_symlink():
             path.unlink()
-    except OSError:
-        pass
+    except OSError as error:
+        print(f"patchbay: could not remove {path}: {error}", file=sys.stderr)
 
 
-def _cleanup_stale(root: Path) -> None:
-    site, old = root / SITE_NAME, root / "site.old"
-    if not site.exists() and old.exists():
-        old.rename(site)
-    for path in root.iterdir():
-        if path.name.startswith(("site.new.", ".constraints.")) or path.name == "site.old":
+def _cleanup_stale(state: Path, target: Path) -> None:
+    old = state / f".{target.name}.old"
+    if not target.exists() and old.exists():
+        old.rename(target)
+    if not state.exists():
+        return
+    prefixes = (f".{target.name}.new.", f".{target.name}.probe.")
+    for path in state.iterdir():
+        if path.name == old.name or path.name.startswith(prefixes):
             _remove(path)
 
 
@@ -101,89 +153,203 @@ def _stamp_write(stamp: Path, value: str) -> None:
     tmp.replace(stamp)
 
 
-def install(data_dir: Path, constraints_path: Path = Path(DEFAULT_CONSTRAINTS),
-            run: Runner = _run_uv) -> bool:
-    """Bring the plugin target in line with ``plugins.requirements``.
+def _output(result: subprocess.CompletedProcess[str]) -> str:
+    return "\n".join(part for part in (result.stdout, result.stderr) if part).strip()
 
-    Returns whether the installed set changed. A failed install logs its
-    error and keeps the previous set; it does not raise for an operator's bad
-    requirement or an unreachable network.
-    """
-    data_dir = Path(data_dir)
-    requirements = data_dir / REQUIREMENTS_NAME
-    root = data_dir / PLUGINS_NAME
-    site = root / SITE_NAME
-    stamp = root / ".stamp"
-    if requirements.exists() and not requirements.is_file():
-        print(f"patchbay: {requirements} is not a regular file; skipping plugin install",
-              file=sys.stderr)
-        return False
-    if not requirements.is_file() and not root.exists():
-        return False
 
-    root.mkdir(parents=True, exist_ok=True)
-    lock_path = root / ".lock"
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        _cleanup_stale(root)
-        raw = requirements.read_bytes() if requirements.is_file() else b""
-        if not _has_requirements(raw):
-            if site.exists() or stamp.exists():
-                _remove(site)
-                _remove(stamp)
-                print("patchbay: removed installed plugins; no requirements in "
-                      f"{requirements}", file=sys.stderr)
-                return True
-            return False
+def _describe_failure(prefix: str, result: subprocess.CompletedProcess[str]) -> str:
+    output = _output(result)
+    return f"patchbay: {prefix}:\n{output}" if output else f"patchbay: {prefix}"
 
-        constraints_path = Path(constraints_path)
-        constraints = constraints_path.read_bytes() if constraints_path.exists() else b""
-        fingerprint = _fingerprint(raw, constraints)
-        if site.is_dir() and _stamp_read(stamp) == fingerprint:
-            return False
 
-        target = Path(tempfile.mkdtemp(prefix="site.new.", dir=root))
-        constraint_fd, constraints_name = tempfile.mkstemp(prefix=".constraints.", dir=root)
-        os.close(constraint_fd)
-        constraints_tmp = Path(constraints_name)
-        constraints_tmp.chmod(0o600)
+def _probe(projects: list[str], state: Path, target: Path, plugins_dir: Path,
+           excludes: Path, timeout: float, run: Runner) -> list[str]:
+    """Try each project alone, so one bad wheel does not hide the good ones."""
+    good: list[str] = []
+    deadline = time.monotonic() + timeout
+    for project in projects:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            print("patchbay: plugin installation timed out; skipping the rest",
+                  file=sys.stderr)
+            break
+        probe = Path(tempfile.mkdtemp(prefix=f".{target.name}.probe.", dir=state))
         try:
-            constraints_tmp.write_bytes(constraints)
-            print(f"patchbay: installing plugins from {requirements}", file=sys.stderr)
-            result = run(requirements, target, constraints_tmp, root)
-            if result.returncode != 0:
-                output = "\n".join(part for part in (result.stdout, result.stderr) if part).strip()
-                print("patchbay: plugin installation failed; keeping the previous "
-                      f"plugins:\n{output}", file=sys.stderr)
+            result = run([project], probe, plugins_dir, excludes, remaining)
+            if result.returncode == 0:
+                good.append(project)
+            else:
+                print(_describe_failure(f"skipping plugin {project}", result),
+                      file=sys.stderr)
+        except subprocess.TimeoutExpired:
+            print(f"patchbay: plugin {project} took too long; skipping it",
+                  file=sys.stderr)
+        except Exception as error:
+            print(f"patchbay: plugin {project} failed; skipping it: {error}",
+                  file=sys.stderr)
+        finally:
+            _remove(probe)
+    return good
+
+
+def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARGET,
+            excludes_path: Path = DEFAULT_EXCLUDES, timeout: float = DEFAULT_TIMEOUT,
+            run: Runner = _run_uv) -> bool:
+    """Install the wheels mounted at ``plugins_dir`` into ``target``.
+
+    Returns whether the installed set changed. A failure logs its error, clears
+    the installed set, and does not raise: patchbay must still start.
+    """
+    plugins_dir, target, excludes_path = Path(plugins_dir), Path(target), Path(excludes_path)
+    state = target.parent
+    stamp = state / f"{target.name}.stamp"
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(state / f".{target.name}.lock", os.O_CREAT | os.O_RDWR, 0o666)
+    except OSError as error:
+        print(f"patchbay: cannot prepare {state} for plugins; starting without "
+              f"plugins: {error}", file=sys.stderr)
+        return False
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        _cleanup_stale(state, target)
+        try:
+            excludes = excludes_path.read_bytes()
+        except OSError as error:
+            print(f"patchbay: cannot read {excludes_path}; starting without plugins: "
+                  f"{error}", file=sys.stderr)
+            _remove(target)
+            _remove(stamp)
+            return False
+        if not plugins_dir.exists():
+            projects: dict[str, list[tuple[str, str]]] = {}
+        elif not plugins_dir.is_dir():
+            print(f"patchbay: {plugins_dir} is not a folder; starting without plugins",
+                  file=sys.stderr)
+            _remove(target)
+            _remove(stamp)
+            return False
+        else:
+            try:
+                projects = _discover(plugins_dir)
+            except OSError as error:
+                print(f"patchbay: cannot read {plugins_dir}; starting without plugins: "
+                      f"{error}", file=sys.stderr)
+                _remove(target)
+                _remove(stamp)
                 return False
-            old = root / "site.old"
-            _remove(old)
-            if site.exists():
-                site.rename(old)
-            target.rename(site)
-            _remove(old)
+        if not projects:
+            changed = target.exists() or stamp.exists()
+            _remove(target)
+            _remove(stamp)
+            if changed:
+                print(f"patchbay: no plugin wheels in {plugins_dir}; removed installed "
+                      "plugins", file=sys.stderr)
+            return changed
+
+        fingerprint = _fingerprint(projects, excludes)
+        if target.is_dir() and _stamp_read(stamp) == fingerprint:
+            return False
+
+        projects = dict(sorted(projects.items()))
+        names = list(projects)
+        print(f"patchbay: installing plugins from {plugins_dir}", file=sys.stderr)
+        deadline = time.monotonic() + timeout
+        staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.new.", dir=state))
+        try:
+            result: subprocess.CompletedProcess[str] | None = None
+            try:
+                result = run(names, staging, plugins_dir, excludes_path, timeout)
+            except subprocess.TimeoutExpired:
+                print("patchbay: plugin installation timed out; starting without "
+                      "plugins", file=sys.stderr)
+                _remove(target)
+                _remove(stamp)
+                return False
+            except Exception as error:
+                print(f"patchbay: plugin installation failed; starting without plugins: "
+                      f"{error}", file=sys.stderr)
+                _remove(target)
+                _remove(stamp)
+                return False
+            if result.returncode != 0:
+                print(_describe_failure("some plugins failed", result), file=sys.stderr)
+                if len(names) == 1:
+                    print("patchbay: plugin installation failed; starting without "
+                          "plugins", file=sys.stderr)
+                    _remove(target)
+                    _remove(stamp)
+                    return False
+                good = _probe(names, state, target, plugins_dir, excludes_path,
+                              max(0.0, deadline - time.monotonic()), run)
+                if not good:
+                    print("patchbay: no plugin installed; starting without plugins",
+                          file=sys.stderr)
+                    _remove(target)
+                    _remove(stamp)
+                    return False
+                _remove(staging)
+                staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.new.", dir=state))
+                remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    result = run(good, staging, plugins_dir, excludes_path, remaining)
+                except subprocess.TimeoutExpired:
+                    print("patchbay: plugin installation timed out; starting without "
+                          "plugins", file=sys.stderr)
+                    _remove(target)
+                    _remove(stamp)
+                    return False
+                except Exception as error:
+                    print(f"patchbay: plugin installation failed; starting without "
+                          f"plugins: {error}", file=sys.stderr)
+                    _remove(target)
+                    _remove(stamp)
+                    return False
+                if result.returncode != 0:
+                    print(_describe_failure("installing the remaining plugins failed",
+                                            result), file=sys.stderr)
+                    print("patchbay: plugin installation failed; starting without "
+                          "plugins", file=sys.stderr)
+                    _remove(target)
+                    _remove(stamp)
+                    return False
+
+            _remove(target)
+            staging.rename(target)
             _stamp_write(stamp, fingerprint)
-            print(f"patchbay: installed plugins from {requirements}", file=sys.stderr)
+            print(f"patchbay: installed plugins from {plugins_dir}", file=sys.stderr)
             return True
-        except OSError as e:
-            print(f"patchbay: plugin installation failed; keeping the previous "
-                  f"plugins: {e}", file=sys.stderr)
+        except OSError as error:
+            print(f"patchbay: plugin installation failed; starting without plugins: "
+                  f"{error}", file=sys.stderr)
+            _remove(target)
+            _remove(stamp)
             return False
         finally:
-            _remove(target)
-            _remove(constraints_tmp)
+            _remove(staging)
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-dir", required=True, type=Path)
-    parser.add_argument("--constraints", default=Path(DEFAULT_CONSTRAINTS), type=Path)
+    parser.add_argument("--plugins-dir", default=DEFAULT_PLUGINS_DIR, type=Path)
+    parser.add_argument("--target", default=DEFAULT_TARGET, type=Path)
+    parser.add_argument("--excludes", default=DEFAULT_EXCLUDES, type=Path)
+    parser.add_argument("--timeout", default=DEFAULT_TIMEOUT, type=float)
     args = parser.parse_args(argv)
-    install(args.data_dir, args.constraints)
+    try:
+        install(args.plugins_dir, args.target, args.excludes, args.timeout)
+    except Exception as error:
+        print(f"patchbay: plugin installation failed; starting without plugins: "
+              f"{error}", file=sys.stderr)
+        try:
+            state = args.target.parent
+            _remove(args.target)
+            _remove(state / f"{args.target.name}.stamp")
+        except Exception as cleanup_error:
+            print(f"patchbay: could not clear old plugins: {cleanup_error}", file=sys.stderr)
     return 0
 
 

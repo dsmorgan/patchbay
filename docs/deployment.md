@@ -298,31 +298,33 @@ services:
 ### Install a plugin
 
 A plugin adds a data source that patchbay doesn't have
-([Writing a collector](collectors.md)). It's a Python package, and the image
-installs it at startup from `plugins.requirements` in the data directory, so
-most installs need no image of their own.
+([Writing a collector](collectors.md)). It's a Python package. Build it as a
+wheel, put the wheel in a folder mounted read-only at `/plugins`, and the image
+installs it offline at startup, so most installs need no image of their own.
 
 > **A plugin is trusted code.** It runs inside patchbay and can read
 > everything that patchbay can: the database, the key file, and the address and
 > credential of every source. Install only a plugin whose author you trust,
-> and pin its version or commit.
+> and keep the wheels from a source you trust.
 
-1. Beside `compose.yaml`, create `plugins.requirements` with one requirement
-   per line, in the format `uv pip` accepts: a package and version, a
-   `git+https` address with a commit, a wheel or source address, or a path in
-   the container. For example:
+1. Build a wheel with patchbay's own image, so you need no Python on the host.
+   Run this where `compose.yaml` is, with `my-plugin` replaced by the path to
+   your plugin's folder or an extracted GitHub archive:
 
-   ```text
-   patchbay-example==1.2.3
-   # git+https://github.com/example/patchbay-acme.git@0123456789abcdef
-   # https://example.net/patchbay-acme-1.0.0-py3-none-any.whl
+   ```sh
+   mkdir -p plugins
+   docker run --rm --user "$(id -u):$(id -g)" \
+     -v "$PWD/my-plugin:/src:ro" -v "$PWD/plugins:/out" \
+     --entrypoint uv ghcr.io/dsmorgan/patchbay:latest build --no-cache --wheel -o /out /src
    ```
 
-   An unpinned branch or version can change the code that runs on the next
-   restart. The image has `git` for `git+https` sources; it has no compiler,
-   so a plugin's own dependencies need wheels or a pure-Python source build.
-   The image's own libraries are pinned as constraints, so a plugin cannot
-   replace them with another version.
+   The plugin's wheel is in `plugins`. Put any dependency wheels that patchbay
+   doesn't ship in the same folder: the install is offline, with no package
+   index, no builds, and no `git`. A plugin may depend on patchbay's own
+   libraries, and on `patchbay` itself: those packages are excluded from the
+   install and stay at the versions the image shipped with. The folder may
+   hold two versions of a wheel or wheels for more than one architecture; uv
+   picks the compatible one.
 
 1. Add this to `compose.override.yaml`. Both services need the plugin: the
    poller runs it, and the web service lists it and runs the **Poll** button.
@@ -331,20 +333,11 @@ most installs need no image of their own.
    services:
      patchbay:
        volumes:
-         - ./plugins.requirements:/data/plugins.requirements:ro
          - ./plugins:/plugins:ro
      poller:
        volumes:
-         - ./plugins.requirements:/data/plugins.requirements:ro
          - ./plugins:/plugins:ro
    ```
-
-   If the plugin comes from PyPI, a wheel address, or a `git+https` address,
-   delete the two `./plugins:/plugins:ro` lines. To install from a folder,
-   put the plugin at `./plugins` and add `/plugins` on a line in
-   `plugins.requirements`. With a named data volume instead of an override,
-   put `plugins.requirements` in `/data` with the [one-off
-   container](#move-files-into-and-out-of-a-volume); both services see it.
 
 1. If the plugin's README lists environment variables, put them in
    [`data/.env`](#patchbays-env-file-dataenv). Most plugins need none: you set them
@@ -357,10 +350,12 @@ most installs need no image of their own.
    ```
 
    On start, before the web UI or poller runs, each service installs the
-   requirements into the data volume if they changed. To watch that, run
+   wheels into a folder inside the container. To watch that, run
    `docker compose logs patchbay` and look for `patchbay: installing plugins`.
-   If installation fails, patchbay logs the error, keeps the previous plugin
-   set, and still starts.
+   If a wheel fails, the others still install when they can; if none install,
+   patchbay logs the error and starts without plugins. An unreadable file or a
+   time limit does the same. Commands run with `docker compose exec` see the
+   installed plugins too.
 
 1. Open **Settings > Sources**. The plugin's row says whether it loaded, and if
    not, why. If it says that you haven't set it up, select **Add a source**.
@@ -368,17 +363,18 @@ most installs need no image of their own.
    settings](configuration.md#plugins-in-the-settings-file) instead.
 
 At an upgrade, pull the new image and recreate the services; no build step is
-needed. A changed base image reinstalls the plugins under its new constraints:
+needed. A changed image's libraries stay at its versions when the plugin is
+installed again:
 
 ```sh
 docker compose pull && docker compose up -d
 ```
 
-After editing `plugins.requirements`, restart both services
+After changing the wheels, restart both services
 (`docker compose restart patchbay poller`). To remove a plugin, delete its
-line from `plugins.requirements` (or empty the file) and restart. What it
-reported ages out, as with any source that you remove; its settings stay on
-**Settings > Sources** until you delete them there.
+wheel (or empty the folder) and restart. What it reported ages out, as with
+any source that you remove; its settings stay on **Settings > Sources** until
+you delete them there.
 
 #### Build a plugin image instead
 
@@ -1722,8 +1718,9 @@ in it, or if the backup is larger than 4 GiB.
    docker compose pull && docker compose up -d
    ```
 
-   If you added a [plugin](#install-a-plugin), run `docker compose build --pull`
-   between the two commands.
+   If you built a [plugin image](#build-a-plugin-image-instead), build it too,
+   between the two commands: `docker compose build --pull`. A wheel folder
+   needs no build step.
 1. Open **Ops**. The header shows the new release, each source reports `[ok]` after
    the first poll, and **To review** lists what the upgrade changed and asks of you.
 
