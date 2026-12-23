@@ -45,4 +45,6 @@ AddCapability=NET_RAW
 Restart=always
 RestartSec=5s
 ExecStartPre=/bin/sh -c 'umask 077; mkdir -p "%E/patchbay" && touch "%E/patchbay/.env"'
+ExecStartPre=/usr/bin/podman network create --ignore --internal patchbay-engines
+ExecStartPre=/usr/bin/podman network create --ignore patchbay-default
 TimeoutStartSec=15min

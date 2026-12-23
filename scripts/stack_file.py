@@ -362,7 +362,8 @@ def _networks(name: str, svc: dict) -> list[tuple[str, list[str]]]:
 
 
 def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
-             oneshots: set[str], others: list[str], declared_volumes: set[str]) -> str:
+             oneshots: set[str], others: list[str], declared_volumes: set[str],
+             internal: set[str]) -> str:
     """One .container file from one service of the full stack file."""
     unknown = set(svc) - _SERVICE_KEYS
     if unknown:
@@ -491,6 +492,14 @@ def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
     # (umask 077: the file may come to hold a password, so nobody else reads it)
     serv.append(("ExecStartPre", "/bin/sh -c 'umask 077; mkdir -p \"%E/patchbay\" && touch \""
                  + env_file + "\"'"))
+    # The .network unit's service stays active after someone deletes its network,
+    # so Requires= doesn't run it again (#668). Each start creates a missing one;
+    # --ignore leaves an existing network as it is. Not through RemainAfterExit=no
+    # in the .network file: Podman 4.9 and 5.0 overwrite that key.
+    if svc.get("network_mode") != "none":
+        for net, _ in _networks(name, svc):
+            flag = "--internal " if net in internal else ""
+            serv.append(("ExecStartPre", f"/usr/bin/podman network create --ignore {flag}{unit_stem(net)}"))
     serv.append(("TimeoutStartSec", START_TIMEOUT))
     if "stop_grace_period" in svc:
         grace = _seconds(svc["stop_grace_period"], name)
@@ -538,12 +547,14 @@ def render_bundle(template: str, version: str = __version__,
     oneshots = {dep for s in services.values()
                 for dep, cfg in (s.get("depends_on") or {}).items()
                 if (cfg or {}).get("condition") == "service_completed_successfully"}
+    internal = {n for n, cfg in (doc.get("networks") or {}).items() if (cfg or {}).get("internal")}
     files: dict[str, str] = {}
     used_networks: set[str] = set()
     for name, svc in services.items():
         others = [n for n in services if n != ROOT_SERVICE]
         files[f"{unit_stem(name)}.container"] = unit_for(
-            name, svc, descriptions.get(name, ""), version, revision, oneshots, others, declared)
+            name, svc, descriptions.get(name, ""), version, revision, oneshots, others, declared,
+            internal)
         if svc.get("network_mode") != "none":
             used_networks.update(n for n, _ in _networks(name, svc))
     for vol in declared:
@@ -555,7 +566,7 @@ def render_bundle(template: str, version: str = __version__,
         raise ValueError(f"networks that the file doesn't declare: {sorted(used_networks - declared_networks)}")
     for net in sorted(used_networks):
         pairs = [("NetworkName", unit_stem(net))]
-        if ((doc.get("networks") or {}).get(net) or {}).get("internal"):
+        if net in internal:
             pairs.append(("Internal", "true"))
         files[f"{unit_stem(net)}.network"] = _file(
             f"{unit_stem(net)}.network", revision, version, [("Network", pairs, NETWORK_KEYS)])
