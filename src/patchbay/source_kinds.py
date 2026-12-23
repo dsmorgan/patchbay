@@ -52,6 +52,8 @@ class Source:
 
 def kind_of(collector: Any) -> str:
     """The kind that a collector declares, or OTHER."""
+    if known := _declared(collector):
+        return known.kind
     kind = getattr(collector, "kind", None)
     return kind if isinstance(kind, str) and kind in KINDS else OTHER
 
@@ -59,7 +61,18 @@ def kind_of(collector: Any) -> str:
 def title_of(collector: Any) -> str | None:
     """The title that a collector declares, or None if it has none that a page
     can show."""
-    title = getattr(collector, "title", None)
+    known = _declared(collector)
+    return known.title if known else clean_title(getattr(collector, "title", None))
+
+
+def _declared(collector: Any) -> Any:
+    """What a loaded plugin declared: never read again from the plugin."""
+    from .collectors import declaration
+
+    return declaration(collector)
+
+
+def clean_title(title: Any) -> str | None:
     if not isinstance(title, str) or not title.strip() or not title.isprintable():
         return None
     return title.strip()[:TITLE_MAX]

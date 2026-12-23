@@ -84,12 +84,13 @@ def source_id(entry: Mapping[str, Any] | None,
 
 
 def _find(doc: Mapping[str, Any], name: str) -> dict | None:
-    return next((e for e in doc.get(_list(name), ()) if e["source"] == name), None)
+    return next((e for e in doc.get(_list(name, doc), ()) if e["source"] == name), None)
 
 
-def _list(name: str) -> str:
-    """The setting that a source's entry is in."""
-    return "sources" if name in SOURCES else "plugins"
+def _list(name: str, doc: Mapping[str, Any]) -> str:
+    """The setting that a source's entry is in. A plugin's entry keeps its name
+    when patchbay builds that source in, until someone deletes it."""
+    return "sources" if name in SOURCES and name not in store.held_by_plugins(doc) else "plugins"
 
 
 def _check_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
@@ -102,7 +103,7 @@ def _check_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     if entry is None:
         raise Refused(f"{title} was deleted after you opened the page.", stale=True)
     raise Refused(f"{title} was changed after you opened the page.", stale=True, now={
-        "id": source_id(entry, saved), "text": store.describe(_list(name), entry)})
+        "id": source_id(entry, saved), "text": store.describe(_list(name, doc), entry)})
 
 
 # --- what someone typed -------------------------------------------------------------
@@ -153,7 +154,7 @@ def _checked(name: str, entry: dict[str, Any], errors: dict[str, str]) -> dict:
     """The entry as it is stored, or Refused naming each input to fix."""
     if not errors:
         try:
-            return store.check_entry(_list(name), entry)
+            return store.check_entry("plugins" if "settings" in entry else "sources", entry)
         except store.BadField as e:
             field = "ca_file" if e.field == "verify_certificate" else e.field
             errors = {field: f"This {e.why}."}
@@ -293,9 +294,9 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name: str
     if old is None and name in managed:
         raise Refused(f"{SOURCES[name].title} is managed by the stack file, so patchbay reads "
                       "its address and credential from the stack. Nothing was saved.")
-    entry, entered = (read_source(name, typed, old, name in saved) if name in SOURCES else
+    where = _list(name, doc)
+    entry, entered = (read_source(name, typed, old, name in saved) if where == "sources" else
                       read_plugin(name, typed, old, _saved_parts(vault, old, saved)))
-    where = _list(name)
     entries = [e for e in doc.get(where, ()) if e["source"] != name]
     at = doc[where].index(old) if old else len(entries)
     entries.insert(at, entry)
@@ -308,7 +309,7 @@ def remove(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name: s
     """For settings_store.change_sources: remove a source and its credential."""
     if _check_id(doc, saved, name, rid) is None:
         raise Refused(f"{src.title(name)} is already deleted.", stale=True)
-    where = _list(name)
+    where = _list(name, doc)
     return {**doc, where: [e for e in doc[where] if e["source"] != name]}, {}
 
 
@@ -410,7 +411,7 @@ def _inputs(entry: Mapping[str, Any]) -> dict[str, str]:
     """What an editor starts with. Never any part of a credential."""
     verify = entry.get("verify_certificate")
     own = ({"address": entry["address"], "app_id": entry.get("app_id", "")}
-           if entry["source"] in SOURCES else
+           if "settings" not in entry else
            _plugin_inputs(src.plugin_fields(entry["source"]) or (), entry["settings"]))
     return {**own, "verify": "" if verify is None else "on" if verify is True
             else "off" if verify is False else "file",
@@ -500,7 +501,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                                            if m.state == "polled"}
     found = found_plugins()
     fresh = attention.source_freshness(conn, settings)
-    failed = failed_polls(conn, settings, [p["collector"] for p in found if p["collector"]])
+    failed = failed_polls(conn, settings, set(all_collectors()) - set(SOURCES))
     for r in rows:
         r["editable"] = True
         r["poll"] = last_poll(r["name"], fresh, failed) if r["state"] in ("saved", "none") else None

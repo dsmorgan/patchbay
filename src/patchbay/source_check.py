@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterator
 import httpx
 
 from . import limits, sources
-from .collectors import PLUGIN_ERRORS, load_one, opnsense, plugins, unifi, vsphere
+from .collectors import PLUGIN_ERRORS, entry_point_of, load_one, opnsense, unifi, vsphere
 from .config import Settings
 from .plugin_settings import Values
 from .sources import SOURCES, BadCA
@@ -270,7 +270,7 @@ def _asked(name: str, settings: Settings) -> tuple[dict, dict[str, str], str]:
     return ({"plugins": {name: {"values": dict(mine.values), "secrets": mine.secrets}}},
             {k: v for k, v in os.environ.items() if _ENV.fullmatch(k)}
             | {"PATCHBAY_ENV": os.devnull},
-            next(p["name"] for p in plugins() if p["collector"] == name))
+            entry_point_of(name))
 
 
 def run(name: str, settings: Settings) -> tuple[bool, str]:

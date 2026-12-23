@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+from dataclasses import dataclass
 from typing import Callable, Protocol
 
 from .. import plugin_settings
@@ -70,8 +71,26 @@ _NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
 PLUGIN_ERRORS = (Exception, SystemExit)
 
 _REGISTRY: dict[str, Collector] = {}
-# what each plugin in it declares, as _check_plugin read it
-_DECLARED: dict[str, tuple[plugin_settings.Field, ...]] = {}
+
+
+@dataclass(frozen=True)
+class Declared:
+    """What a plugin says about itself, read once, when it loaded. An attribute
+    can be a property that raises or answers differently later, so nothing else
+    reads one from the plugin, except to call its methods."""
+    collector: object
+    name: str
+    kind: str
+    title: str | None
+    fields: tuple[plugin_settings.Field, ...]
+    checks: bool            # it has a configured() of its own
+    tests: bool             # ... and a test_connection()
+
+
+_DECLARED: dict[str, Declared] = {}
+# the entry point whose code registered each plugin. A module can register more
+# than the one that its entry point names
+_ENTRY_POINTS: dict[str, str] = {}
 
 
 class Refused(ValueError):
@@ -80,11 +99,10 @@ class Refused(ValueError):
     patchbay knows, so a page may show them."""
 
 
-def _check_plugin(collector: Collector) -> tuple[plugin_settings.Field, ...]:
-    """The settings that a plugin declares. Raise Refused for one that must
-    not load."""
+def _check_plugin(collector: Collector) -> Declared:
+    """What a plugin declares. Raise Refused for one that must not load."""
     from ..link_sources import RESERVED
-    from ..source_kinds import KINDS
+    from ..source_kinds import KINDS, OTHER, clean_title
     from ..sources import SOURCES
 
     # the version first: a newer contract can change what the rest means
@@ -104,8 +122,8 @@ def _check_plugin(collector: Collector) -> tuple[plugin_settings.Field, ...]:
         if fields and version < SETTINGS_SINCE:
             raise Refused(f"it declares settings, so its contract_version must be "
                           f"{SETTINGS_SINCE} or higher")
-    if not callable(getattr(collector, "configured", None)) and (
-            not fields or getattr(collector, "configured", None) is not None):
+    check = getattr(collector, "configured", None)
+    if not callable(check) and (not fields or check is not None):
         raise Refused("it has no configured() method")
     if not callable(getattr(collector, "collect", None)):
         raise Refused("it has no collect() method")
@@ -126,16 +144,34 @@ def _check_plugin(collector: Collector) -> tuple[plugin_settings.Field, ...]:
     kind = getattr(collector, "kind", None)
     if kind is not None and kind not in KINDS:
         raise Refused(f"its kind isn't one that patchbay knows: {', '.join(KINDS)}")
-    return fields or ()
+    return Declared(collector, name, kind or OTHER, clean_title(getattr(collector, "title", None)),
+                    fields or (), check is not None,
+                    callable(getattr(collector, "test_connection", None)))
 
 
 def register(collector: Collector) -> Collector:
     """Add a collector. A plugin's is checked first, also when the plugin
     calls this itself: it can't take the place of another source."""
-    if not type(collector).__module__.startswith(f"{__name__}."):
-        _DECLARED[collector.name] = _check_plugin(collector)
-    _REGISTRY[collector.name] = collector
+    if type(collector).__module__.startswith(f"{__name__}."):
+        _REGISTRY[collector.name] = collector
+    else:
+        _enter(collector)
     return collector
+
+
+def _enter(collector: Collector) -> Declared:
+    """Register a plugin under what it declares, which is read only once."""
+    known = declaration(collector)
+    if known is None:
+        known = _check_plugin(collector)
+        _DECLARED[known.name] = known
+        _REGISTRY[known.name] = collector
+    return known
+
+
+def declaration(collector: object) -> Declared | None:
+    """What a loaded plugin declared. None for a built-in collector."""
+    return next((d for d in _DECLARED.values() if d.collector is collector), None)
 
 
 _discovered = False
@@ -189,15 +225,19 @@ def plugins() -> list[dict[str, str]]:
 def declared(name: str) -> tuple[plugin_settings.Field, ...] | None:
     """The settings that an installed plugin declares, () when it declares
     none, None when no such plugin loaded."""
-    if name not in all_collectors() or name in built_in_collectors():
-        return None
-    return _DECLARED.get(name, ())
+    known = declaration(all_collectors().get(name))
+    return known.fields if known else None
 
 
 def tests_itself(name: str) -> bool:
     """Whether a plugin offers a connection test."""
-    return bool(declared(name)) and callable(
-        getattr(all_collectors()[name], "test_connection", None))
+    known = declaration(all_collectors().get(name))
+    return bool(known and known.fields and known.tests and name in _ENTRY_POINTS)
+
+
+def entry_point_of(name: str) -> str:
+    """The entry point that brings a plugin, for load_one."""
+    return _ENTRY_POINTS[name]
 
 
 def _load(ep) -> Collector:
@@ -210,16 +250,21 @@ def _load(ep) -> Collector:
 
 def load_one(entry_point: str, name: str) -> Collector:
     """One plugin, by its entry point and its own name, for a process that
-    needs no other (source_check.py). Raises what the plugin raises."""
+    needs no other (source_check.py). Raises what the plugin raises, unless
+    this one was registered before that, as in _discover_entry_points."""
     from importlib.metadata import entry_points
 
+    raised: BaseException = LookupError(name)
     for ep in entry_points(group="patchbay.collectors"):
-        if ep.name == entry_point:
-            collector = _load(ep)
-            _check_plugin(collector)
-            if collector.name == name:
-                return collector
-    raise LookupError(name)
+        if ep.name != entry_point:
+            continue
+        try:
+            _enter(_load(ep))
+        except PLUGIN_ERRORS as e:
+            raised = e
+        if name in _DECLARED:
+            return _REGISTRY[name]
+    raise raised
 
 
 def _discover_entry_points() -> None:
@@ -229,12 +274,13 @@ def _discover_entry_points() -> None:
     from importlib.metadata import entry_points
 
     for ep in entry_points(group="patchbay.collectors"):
+        had = set(_REGISTRY)
         try:
             collector = _load(ep)
-            _check_plugin(collector)    # register skips it for a built-in's own class
-            register(collector)
+            # not register(): it takes an instance of a built-in's class as built in
+            known = _enter(collector)
             _PLUGINS.append({"name": ep.name, "target": ep.value, "error": "",
-                             "collector": collector.name})
+                             "collector": known.name})
         except Refused as e:
             _PLUGINS.append({"name": ep.name, "target": ep.value,
                              "error": str(e), "collector": ""})
@@ -243,6 +289,7 @@ def _discover_entry_points() -> None:
             _PLUGINS.append({"name": ep.name, "target": ep.value,
                              "error": _short_error(e), "collector": ""})
             log_plugin_error("collector plugin %r failed to load", ep.name, e)
+        _ENTRY_POINTS.update(dict.fromkeys(set(_REGISTRY) - had, ep.name))
 
 
 def built_in_collectors() -> dict[str, Collector]:
@@ -298,10 +345,11 @@ def check_configured(name: str, collector: Collector,
     another collector. The log says so once, until the check works again.
     A plugin that declares settings is set up once they are complete, and its
     own check, which it may leave out, runs only then."""
-    if getattr(collector, "settings_fields", None):
+    known = declaration(collector)
+    if known and known.fields:
         if name not in (getattr(settings, "plugins", None) or {}):
             return False, None
-        if getattr(collector, "configured", None) is None:
+        if not known.checks:
             return True, None
     try:
         found = bool(collector.configured(settings))
@@ -331,12 +379,14 @@ def poll_mode(collector: Collector, settings: Settings) -> str | None:
     unusable: the label is a convenience and never fails a poll."""
     from ..sources import hide
 
-    fn = getattr(collector, "poll_mode", None)
-    if not callable(fn):
-        return None
+    known = declaration(collector)
     try:
+        fn = getattr(collector, "poll_mode", None)
+        if not callable(fn):
+            return None
         mode = fn(settings)
-        mode = hide(mode, settings, collector.name) if isinstance(mode, str) else None
+        mode = hide(mode, settings, known.name if known else collector.name) \
+            if isinstance(mode, str) else None
     except PLUGIN_ERRORS:
         return None
     return mode[:40] if mode else None
