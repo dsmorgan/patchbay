@@ -367,6 +367,25 @@ TABLES: dict[str, Table] = {
         order="The first one is leftmost, or at the top, depending on the layout."),
 }
 
+def _backend_names():
+    from . import stats
+
+    default = stats.DEFAULT_BACKEND
+    return [default, *sorted(n for n in stats.BACKENDS if n != default)]
+
+
+def _default_backend():
+    from . import stats
+
+    return stats.DEFAULT_BACKEND
+
+
+def _backend_choices():
+    from . import stats
+
+    return tuple((n, stats.BACKENDS[n].title) for n in _backend_names())
+
+
 SINGLES: dict[str, Single] = {
     "poll_interval": Single(
         "Time between polls",
@@ -379,6 +398,18 @@ SINGLES: dict[str, Single] = {
         "stores the rates, and no page or alert uses them yet.",
         Flag(), "off", label="Collect discard rates",
         docs="configuration.md#librenms-discard-rates"),
+    "stats_backend": Single(
+        "Statistics backend",
+        "Where device graphs and, when opted in, port rates come from. LibreNMS keeps the "
+        "current behavior; Grafana queries its datasource proxy and renders graphs.",
+        Choice(_backend_choices(), _default_backend()), "LibreNMS",
+        docs="configuration.md#statistics-backend"),
+    "stats_rate_poll": Single(
+        "Poll port rates from the statistics backend",
+        "Opt-in: in each poll, write per-port bit rates, errors and discards from the "
+        "statistics backend into the load view and port canaries. Off keeps the existing "
+        "collectors' rates.", Flag(), "off", label="Poll port rates from the backend",
+        docs="configuration.md#statistics-backend"),
     "librenms_pin_ips": Single(
         "Pin LibreNMS devices to their DNS addresses",
         "So a DNS outage doesn't mark every device down. Once sets each missing pin one time. "
@@ -459,9 +490,41 @@ SINGLES: dict[str, Single] = {
         docs="configuration.md#config-history"),
 }
 
+def _backend_singles() -> dict[str, Single]:
+    """The one-value settings that each statistics backend declares."""
+    from . import stats
+
+    out: dict[str, Single] = {}
+    for backend in stats.BACKENDS.values():
+        for spec in backend.settings:
+            if spec.name in SINGLES or spec.name in out:
+                raise ValueError(f"duplicate settings name from a statistics backend: {spec.name}")
+            if spec.kind == "flag":
+                inp: Text = Flag(default=bool(spec.default))
+                default = "on" if spec.default else "off"
+            else:
+                inp = Text()
+                default = "" if spec.default is None else str(spec.default)
+            out[spec.name] = Single(spec.title, spec.help, inp, default,
+                                    label=spec.label, docs=spec.docs)
+    return out
+
+
+SINGLES.update(_backend_singles())
+
+
+def _statistics_names() -> tuple[str, ...]:
+    from . import stats
+
+    return ("stats_backend",
+            *(spec.name for backend in stats.BACKENDS.values() for spec in backend.settings),
+            "stats_rate_poll")
+
+
 # the anchor and heading of each block of one-value settings
 GROUPS = (
     ("polling", "Polling", ("poll_interval", "librenms_discards", "librenms_pin_ips")),
+    ("statistics", "Statistics", _statistics_names()),
     ("updates", "Updates", ("update_check",)),
     ("backups", "Backups", ("backup_schedule", "backup_at", "backup_keep")),
     ("snapshots", "Snapshots", ("snapshot_at", "snapshot_keep", "snapshot_share")),

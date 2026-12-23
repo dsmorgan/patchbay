@@ -7,6 +7,11 @@ minor versions; the collector contract in
 put.
 
 ## [Unreleased]
+### Added
+- Device graphs and optional port-rate polling can come from Grafana and a Prometheus-compatible datasource (such as VictoriaMetrics), chosen under **Settings > Statistics**. **LibreNMS** remains the default. A reference dashboard template is in `docs/grafana-dashboard.json`.
+- Statistics backends are pluggable (`src/patchbay/stats/`): each can declare its own settings, data source, connection test, graphs, and optional port-rate polling, so a new backend is a new module with no core edits.
+### Changed
+- **Settings** puts the statistics choices in their own **Statistics** section.
 
 ### Added
 - The OPNsense poll reads leases from every enabled lease backend (ISC DHCPv4 and Dnsmasq) and combines the answers, so ISC static mappings no longer hide Dnsmasq leases. Expired Dnsmasq leases are skipped, IPv6 leases are kept in the address lists without overwriting an endpoint's IPv4 address, and its `*` placeholder hostname is treated as no name. Two new settings under **Settings > Data sources**, **Query ISC DHCPv4 leases** and **Query Dnsmasq leases**, choose which backends patchbay asks. Both are on by default, so both lease endpoints are called until you turn one off. For Dnsmasq leases, grant **Services: Dnsmasq DNS/DHCP: Settings**. A firewall with no active ISC leases can get a 403 note on each poll until you grant it or turn **Query Dnsmasq leases** off. A 403 from another lease backend stays out of the poll summary when one supplied active leases, but stays when it supplied only static mappings. (#609)

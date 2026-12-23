@@ -252,6 +252,15 @@ def _choice(options: tuple[str, ...]) -> Callable[[Any], str]:
     return check
 
 
+def _stats_backend(v: Any) -> str:
+    from . import stats
+
+    v = _text(v)
+    if v not in stats.BACKENDS:
+        raise ValueError(f"must be one of {', '.join(sorted(stats.BACKENDS))}")
+    return v
+
+
 def _snmp_name(v: Any) -> str:
     v = _text(v)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}", v, re.ASCII):
@@ -634,6 +643,9 @@ SETTINGS: dict[str, Value | Rows] = {
     "config_keep": Value("PATCHBAY_CONFIG_KEEP", _whole, _number),
     "librenms_discards": Value("PATCHBAY_LIBRENMS_DISCARDS", _flag, _onoff,
                                lambda v: "on" if v else "off"),
+    # which backend supplies graphs and, when opted in, port rates
+    "stats_backend": Value("", _stats_backend, show=lambda v: v),
+    "stats_rate_poll": Value("", _flag, show=lambda v: "on" if v else "off"),
     # once, follow, or off (#309); true and false from a build of #307 read
     # as once and off
     "librenms_pin_ips": Value("", pins.mode_of),
@@ -752,6 +764,21 @@ SETTINGS: dict[str, Value | Rows] = {
         ("PATCHBAY_ROUTED_ORDER",), {"network": _network}, _by("network"),
         lambda e: e["network"], lambda t: {"network": t}, ordered=True),
 }
+
+def _backend_values() -> dict[str, Value]:
+    """Values that each statistics backend declares for itself."""
+    from . import stats
+
+    out: dict[str, Value] = {}
+    for backend in stats.BACKENDS.values():
+        for spec in backend.settings:
+            if spec.name in SETTINGS or spec.name in out:
+                raise ValueError(f"duplicate settings name from a statistics backend: {spec.name}")
+            out[spec.name] = Value("", spec.check)
+    return out
+
+
+SETTINGS.update(_backend_values())
 
 # every environment variable that only the first start reads
 VARS = {var: name for name, s in SETTINGS.items() for var in s.vars}

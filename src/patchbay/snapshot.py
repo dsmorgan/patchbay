@@ -448,16 +448,17 @@ def generate(settings: Settings) -> str:
                 linked_ports.add((dev, iface))
     graphs_by_dev: dict[str, list[dict]] = {}
     graphs_error: str | None = None
+    graph_backend = web.backend_for(settings)
     unreadable = "patchbay can't read its saved credential"
-    if "librenms" in settings.unusable:
+    if graph_backend.name in settings.unusable:
         graphs_error = unreadable
-    if settings.librenms_url and settings.librenms_token:
+    if graph_backend.configured(settings):
         for dev, iface in sorted(linked_ports):
             try:
                 got = web.fetch_graph_image(settings, dev, iface, "port_bits", 24, 620,
                                             timeout=GRAPH_TIMEOUT)
             except web.GraphSourceError as e:
-                # LibreNMS is down — the outage this file exists for. Skip
+                # the backend is down — the outage this file exists for. Skip
                 # every remaining graph (one dead host costs one timeout, not
                 # one per port) and say so where the graphs would be.
                 graphs_error = str(e)
@@ -534,7 +535,8 @@ def generate(settings: Settings) -> str:
     font_url = "data:font/woff2;base64," + base64.b64encode(font).decode()
     return web.templates.env.get_template("snapshot.html").render(
         graph_json=graph_json, routed_json=routed_json, peak_ready=peak_ready, d3_js=d3_js,
-        graphs_error=graphs_error, generated=local_time(time.time()), ages=ages,
+        graphs_error=graphs_error, graphs_backend=graph_backend.title,
+        generated=local_time(time.time()), ages=ages,
         devices=devices, links=links, vlans=vlans, subnets=subnets,
         endpoints=endpoints, gateways=gateways, gw_totals=gw_totals, configs=configs,
         configs_error=configs_error, configs_waiting=configs_waiting,

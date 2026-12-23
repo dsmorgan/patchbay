@@ -28,7 +28,7 @@ import re
 import ssl
 import string
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote, quote_plus, unquote
 
@@ -49,12 +49,18 @@ class Source:
     field that holds it. `vars` gives each field's environment variables, the
     current name first. `extra` are the fields that have none: a new setting of
     a source gets no variable (ADR-0005), so only the database sets it, and it
-    may be empty."""
+    may be empty. A statistics backend's source may also carry its UI words, so
+    its module holds them instead of the core."""
     title: str
     address: str
     parts: dict[str, str]
     vars: dict[str, tuple[str, ...]]
     extra: tuple[str, ...] = ()
+    part_labels: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    example: str = ""
+    hint: str = ""
+    search: str = ""
+    url: bool | None = None
 
 
 SOURCES: dict[str, Source] = {
@@ -80,13 +86,9 @@ SOURCES: dict[str, Source] = {
                       {"vsphere_host": ("VSPHERE_HOST",), "vsphere_user": ("VSPHERE_USER",),
                        "vsphere_pass": ("VSPHERE_PASS",)}),
 }
-VERIFY_VARS = {"vsphere": "VSPHERE_TLS_VERIFY"}
 
-# every variable that sets a built-in source, and the source it sets
-VARS = {var: name for name, s in SOURCES.items() for names in s.vars.values() for var in names}
-VARS |= {var: name for name, var in VERIFY_VARS.items()}
-# the fields of Settings that sources fill
-FIELDS = tuple(field for s in SOURCES.values() for field in (*s.vars, *s.extra))
+
+VERIFY_VARS = {"vsphere": "VSPHERE_TLS_VERIFY"}
 
 
 # --- a plugin that declares settings (#644) --------------------------------------
@@ -514,3 +516,27 @@ def hide(text: str, settings: Any, name: str) -> str:
     credential (`mask`), or a login in any URL: a request that fails can quote
     the header or the address it was sent with."""
     return hide_userinfo(mask(text, settings, name)) or ""
+
+
+# --- statistics backends' own sources (#stats) --------------------------------
+
+def _register_backend_sources() -> None:
+    """Add each statistics backend's declared data source to SOURCES."""
+    from . import stats
+
+    for backend in stats.BACKENDS.values():
+        spec = backend.source
+        if spec is None or backend.name in SOURCES:
+            continue
+        SOURCES[backend.name] = Source(
+            spec.title, spec.address, dict(spec.parts), dict(spec.vars),
+            part_labels=dict(spec.part_labels), example=spec.example,
+            hint=spec.hint, search=spec.search, url=spec.url)
+
+
+_register_backend_sources()
+# every variable that sets a built-in source, and the source it sets
+VARS = {var: name for name, s in SOURCES.items() for names in s.vars.values() for var in names}
+VARS |= {var: name for name, var in VERIFY_VARS.items()}
+# the fields of Settings that sources fill
+FIELDS = tuple(field for s in SOURCES.values() for field in (*s.vars, *s.extra))

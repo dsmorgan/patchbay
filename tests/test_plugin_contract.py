@@ -873,7 +873,8 @@ def test_built_in_collectors_declare_themselves():
         "librenms": ("monitoring", "LibreNMS"), "oxidized": ("monitoring", "Oxidized"),
         "unifi": ("controller", "UniFi"), "opnsense": ("firewall", "OPNsense"),
         "pfsense": ("firewall", "pfSense"), "vsphere": ("hypervisor", "vSphere"),
-        "phpipam": ("ipam", "phpIPAM")}
+        "phpipam": ("ipam", "phpIPAM"),
+        "grafana": ("other", "Grafana")}
     assert set(got) == set(sources.SOURCES)
 
 
@@ -1171,7 +1172,6 @@ ALLOWED = {
     "stack_health.py:awaited": _ENGINE,
     "stack_health.py:lost": _ENGINE,
     "upgrade_report.py:sample": "made-up data for a sample report",
-    "web.py:_librenms_graph_candidates": _PAYLOAD,
     "web.py:_no_oxidized": _BACKUP,
     "web.py:_pins_open": _ENGINE,
     "web.py:_pins_view": _ENGINE,

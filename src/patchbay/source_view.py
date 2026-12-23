@@ -68,6 +68,15 @@ HINT_LINKS = {
 }
 URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
 SETUP_SOURCE = "unifi"     # the source that setup has a screen for (#687)
+for _name, _spec in SOURCES.items():
+    if _spec.part_labels:
+        PARTS[_name] = _spec.part_labels
+    if _spec.example:
+        EXAMPLES[_name] = _spec.example
+    if _spec.hint:
+        HINTS[_name] = _spec.hint
+    if _spec.url:
+        URLS = (*URLS, _name) if _name not in URLS else URLS
 OWN, DROP = "own.", "drop."      # a plugin's input, and the one that deletes a saved secret
 AGAIN = "Enter this again. patchbay doesn't send a saved one to a new address, or without " \
         "the certificate check it was saved with."

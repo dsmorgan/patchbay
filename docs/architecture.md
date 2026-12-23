@@ -15,7 +15,8 @@ and a periodic self-contained HTML snapshot stored off-network so it's usable pr
 when the network is broken.
 
 **Approach:** hybrid. Proven open-source tools do the commodity work — **LibreNMS** for
-SNMP polling and metrics; **Oxidized** for versioned config backup. A thin
+SNMP polling and metrics; **Oxidized** for versioned config backup. Graphs and optional rates can come from a registered
+statistics backend (LibreNMS by default, Grafana/Prometheus as an option). A thin
 custom app (**FastAPI + Jinja2 + SQLite**, with vanilla JS and a vendored d3 in the
 browser) talks to those plus the native APIs that are far richer than SNMP — UniFi,
 OPNsense, vSphere, phpIPAM — and owns the unified visualization, drill-down, and
