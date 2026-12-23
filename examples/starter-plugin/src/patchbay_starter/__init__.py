@@ -45,16 +45,19 @@ class StarterCollector:
                 lists.append(answer)
         return lists
 
+    def _paths(self, settings) -> list[str]:
+        """What a poll reads, which is what the connection test tries."""
+        clients = settings.values_for(self.name)["clients"]
+        return ["/api/devices", *(["/api/clients"] if clients else [])]
+
     def test_connection(self, settings) -> None:
-        self._read(settings, "/api/devices")
+        self._read(settings, *self._paths(settings))
 
     # --- writing ------------------------------------------------------------
 
     def collect(self, settings, conn: sqlite3.Connection) -> str:
         # read everything first, then write
-        read_clients = settings.values_for(self.name)["clients"]
-        devices, *rest = self._read(
-            settings, "/api/devices", *(["/api/clients"] if read_clients else []))
+        devices, *rest = self._read(settings, *self._paths(settings))
         clients = rest[0] if rest else None     # None: not read, so nothing changes
 
         db.save_raw(conn, source=self.name, endpoint="devices", payload=devices)
@@ -68,15 +71,21 @@ class StarterCollector:
         db.retire_devices(conn, source=self.name, keep=list(ids))
 
         for d in devices:
-            ports = d.get("ports", [])
-            for port in ports:
+            # None: the answer says nothing about ports, so the stored ones stay.
+            # An empty list says that the device has none, and they go
+            ports = d.get("ports")
+            for port in ports or []:
                 mbps = port.get("speed_mbps")
+                # what a controller last heard from a device that is down is stale
+                live = d["up"]
                 db.upsert_interface(
                     conn, device_id=ids[d["name"]], name=port["name"], source=self.name,
-                    mac=port.get("mac"), oper_status="up" if port["up"] else "down",
-                    speed_bps=mbps * 1_000_000 if mbps and port["up"] else None)
-            db.retire_interfaces(conn, source=self.name, device=d["name"], prefix="port",
-                                 keep=[p["name"] for p in ports])
+                    mac=port.get("mac"),
+                    oper_status=("up" if port["up"] else "down") if live else None,
+                    speed_bps=mbps * 1_000_000 if live and mbps and port["up"] else None)
+            db.retire_interfaces(
+                conn, source=self.name, device=d["name"], prefix="port",
+                keep=None if ports is None else [p["name"] for p in ports])
             if uplink := d.get("uplink"):
                 db.upsert_link(conn, a_device=d["name"], a_interface=uplink["port"],
                                b_device=uplink["neighbor"],
@@ -94,7 +103,12 @@ class StarterCollector:
                                interface=c.get("ssid"), vlan=c.get("vlan"))
         db.save_sightings(conn, source=self.name, kind="client",
                           rows=[(c["mac"], c.get("ip"), c.get("hostname")) for c in clients])
-        db.save_vlans(conn, source=self.name,
-                      rows=[(c["vlan"], c.get("ssid")) for c in clients if c.get("vlan")])
-        # a client that left the Wi-Fi leaves its access point too
+        # None if the clients come without the field: your VLANs stay as they are
+        known = not clients or any("vlan" in c for c in clients)
+        db.save_vlans(conn, source=self.name, rows=[
+            (c["vlan"], c.get("ssid")) for c in clients if c.get("vlan")] if known else None)
+        # A client that left the Wi-Fi leaves its access point too. An empty list
+        # here says that no client is connected, and takes every client off its
+        # access point. Pass None when you couldn't read them, and `keep or None`
+        # if your API answers with an empty list when it fails
         db.retire_clients(conn, source=self.name, keep=[c["mac"] for c in clients])

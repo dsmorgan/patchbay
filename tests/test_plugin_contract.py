@@ -931,7 +931,7 @@ def test_the_starter_plugin_uses_only_the_documented_contract():
     assert {i for i in imports if i.startswith("patchbay")} <= {
         "patchbay.db", "patchbay.limits.poll_client", "patchbay.plugin_settings.Address",
         "patchbay.plugin_settings.Secret", "patchbay.plugin_settings.Switch",
-        "patchbay.plugin_settings.Text", "patchbay_starter.StarterCollector"}
+        "patchbay.plugin_settings.Text", "patchbay_starter.StarterCollector", "patchbay_starter"}
     for name in calls:
         assert f"db.{name}(" in docs, name
     for name in ("poll_client(", "values_for(", "settings_fields", "test_connection"):
@@ -941,12 +941,39 @@ def test_the_starter_plugin_uses_only_the_documented_contract():
 def test_the_starter_plugin_isnt_in_the_release():
     """Not in the images, and patchbay's own test run doesn't collect its tests."""
     root = ROOT.parent.parent
-    copied = [line for line in (root / "Dockerfile").read_text().splitlines()
-              if line.startswith(("COPY", "ADD"))]
-    assert not [line for line in copied if "examples" in line or line.split()[1:2] == ["."]]
+    assert not copies_the_examples((root / "Dockerfile").read_text())
     assert "examples" in (root / ".dockerignore").read_text().splitlines()
     assert 'testpaths = ["tests"]' in (root / "pyproject.toml").read_text()
     assert 'packages = ["src/patchbay"]' in (root / "pyproject.toml").read_text()
+
+
+def copies_the_examples(dockerfile: str) -> list[str]:
+    """The COPY and ADD lines that would put examples/ into an image."""
+    found = []
+    for line in dockerfile.splitlines():
+        words = line.split()
+        if not words or words[0].upper() not in ("COPY", "ADD"):
+            continue
+        sources = [w.strip('[]",') for w in words[1:] if not w.startswith("--")][:-1]
+        if any(s in (".", "./", "*") or "examples" in s for s in sources):
+            found.append(line)
+    return found
+
+
+@pytest.mark.parametrize("line", [
+    "COPY . .", "COPY --chown=10001:10001 . ./", "COPY --link --chmod=755 ./ /app",
+    "ADD * /app/", "COPY examples /x", 'COPY [".", "/app"]'])
+def test_the_release_guard_sees(line):
+    assert copies_the_examples(line)
+
+
+def test_no_message_says_to_install_patchbay_from_pypi():
+    """The package named patchbay on PyPI is another project's."""
+    root = ROOT.parent.parent
+    files = [*ROOT.rglob("*.py"), *ROOT.rglob("*.html"), *root.glob("docs/*.md"),
+             root / "README.md", *STARTER.glob("*.md")]
+    bad = re.compile(r"""pip install (?:-\S+ )*['"]?patchbay(?![-\w])(?!(?:\[[\w,]+\])? @ git)""")
+    assert [str(f) for f in files if bad.search(f.read_text())] == []
 
 
 def test_every_helper_in_the_docs_exists():
