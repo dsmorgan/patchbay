@@ -565,7 +565,8 @@ def start_until(engine, *texts, seconds=20):
     return log.read_text()
 
 
-@pytest.mark.parametrize("owner,mode", [("0 0", 0o700), ("0 0", 0o755), ("10001 10001", 0o755)])
+@pytest.mark.parametrize("owner,mode", [("0 0", 0o700), ("0 0", 0o755), ("10001 10001", 0o755),
+                                        ("10001 10001", 0o2700)])
 def test_a_start_gives_the_requests_folder_back_to_patchbay(engine, owner, mode):
     """#671: Podman 5 gives an empty volume to root when an image without the
     folder mounts it. The next start of the engine puts it right, first of
@@ -581,7 +582,7 @@ def test_a_start_gives_the_requests_folder_back_to_patchbay(engine, owner, mode)
     out = start_until(engine, "made an API token")
     first = f"set the owner and mode of {engine.requests} to {me}:{me}, 0700 (it was: {owner} {mode:o})"
     assert out.splitlines()[0] == f"patchbay-setup: {first}"
-    assert engine.requests.stat().st_mode & 0o777 == 0o700
+    assert engine.requests.stat().st_mode & 0o7777 == 0o700
     s = engine.load()
     assert s["owners"][str(engine.requests.stat().st_ino)] == f"{me} {me}"
     assert [c for c in s["calls"] if c[0] == "chown" and c[2] not in ("link",)
