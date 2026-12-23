@@ -1434,7 +1434,7 @@ def check_new_key(conn: sqlite3.Connection, env: Mapping[str, str], again: bool,
     vault = Vault(env)
     if vault.exists() or not holds_sealed(conn) or told:
         return
-    lost = f"The key file {vault.path} is missing. Put it back. If it's gone for good, "
+    lost = LOST.format(path=vault.path)
     if told is False:
         raise KeyProblem(lost + "add --new-key, and enter everything else that it encrypted again.")
     if "sources" not in read(conn).doc and yet_to_move(conn, env):
@@ -1444,8 +1444,13 @@ def check_new_key(conn: sqlite3.Connection, env: Mapping[str, str], again: bool,
                          "anymore, or delete all of that.")
 
 
-DELETE_SEALED = ("delete what it encrypted: plugins, webhooks, config backup logins, and SNMP "
-                 "credentials. Your data sources in the env file wait for that.")
+LOST = "The key file {path} is missing. Put it back. If it's gone for good, "
+# the command first: a device's SNMP credential goes only with the device
+DELETE_SEALED = ("run patchbay settings export FILE and then patchbay settings import --new-key "
+                 "FILE. That makes a new key file and changes no setting, and you then enter "
+                 "again what patchbay can't read. Or delete what it encrypted: plugins, webhooks, "
+                 "config backup logins, and SNMP credentials. Your data sources in the env file "
+                 "wait for one of these.")
 
 
 def _file_decides(conn: sqlite3.Connection, env: Mapping[str, str]) -> bool:
@@ -1473,6 +1478,8 @@ def _take_over(conn: sqlite3.Connection, env: Mapping[str, str],
     vault = Vault(env)
     if not holds_sealed(conn):
         vault.create()
+    elif not vault.exists():
+        raise KeyProblem(LOST.format(path=vault.path) + DELETE_SEALED)
     vault.check()
     entries, credentials, problems = src.from_env(env)
     if file is not None:
