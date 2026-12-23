@@ -4612,6 +4612,21 @@ def test_unifi_clears_stale_ap_attribution(conn, clean_env, monkeypatch):
     assert row["device"] is None and row["interface"] is None
 
 
+def test_unifi_clears_the_ap_of_a_client_now_listed_as_wired(conn, clean_env, monkeypatch):
+    """A client that moved from Wi-Fi to a wire stays in the station list, so
+    being listed doesn't keep it on the AP."""
+    from patchbay.collectors.unifi import UnifiCollector
+
+    mac = _WIRED_CLIENT["mac"]
+    pdb.upsert_endpoint(conn, mac=mac, source="unifi", device="ap-floor1",
+                        interface="corp-wifi")
+    monkeypatch.setattr(httpx, "Client", _UnifiClient)
+    UnifiCollector().collect(_unifi_settings(clean_env), conn)
+    row = conn.execute("SELECT device, interface, ip FROM endpoints WHERE mac = ?",
+                       (mac,)).fetchone()
+    assert tuple(row) == (None, None, "192.0.2.50")
+
+
 def test_vsphere_records_hypervisor_specs(conn, clean_env, monkeypatch):
     """Cores and RAM are identity (#44): recorded from vCenter's cached
     hardware summary even for a host that isn't answering, and rendered as
