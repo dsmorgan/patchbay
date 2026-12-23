@@ -10,9 +10,11 @@ import os
 import subprocess
 import sys
 import threading
+from unittest.mock import MagicMock
 
 import pytest
 
+import patchbay_starter
 from made_up_server import Server
 from patchbay_starter import StarterCollector
 
@@ -114,8 +116,8 @@ def test_an_empty_answer_removes_no_device(patchbay, server):
 class Settings:
     """What the collector asks patchbay's settings for."""
 
-    def __init__(self, address: str, token: str) -> None:
-        self.mine = {"address": address, "token": token, "site": None, "clients": True}
+    def __init__(self, address: str, token: str, clients: bool = True) -> None:
+        self.mine = {"address": address, "token": token, "site": None, "clients": clients}
 
     def values_for(self, name: str) -> dict:
         return self.mine
@@ -128,3 +130,58 @@ def test_the_connection_test(server):
     StarterCollector().test_connection(Settings(url(server), TOKEN))
     with pytest.raises(Exception, match="401"):
         StarterCollector().test_connection(Settings(url(server), "FAKE-wrong-token"))
+
+
+def test_the_connection_test_tries_the_clients_too(server):
+    del server.lists["/api/clients"]        # a token that can't read them
+    with pytest.raises(Exception, match="404"):
+        StarterCollector().test_connection(Settings(url(server), TOKEN))
+    StarterCollector().test_connection(Settings(url(server), TOKEN, clients=False))
+
+
+# --- what `patchbay show` doesn't print -------------------------------------------
+# It has no ports and no VLAN names. These tests put a recorder in place of
+# patchbay's helpers, and look at what the collector asks them to store.
+
+@pytest.fixture()
+def stored(monkeypatch, server):
+    """Collect once, and return the recorder: stored.retire_interfaces, and so on."""
+    def collect():
+        db = MagicMock()
+        monkeypatch.setattr(patchbay_starter, "db", db)
+        StarterCollector().collect(Settings(url(server), TOKEN), None)
+        return db
+    return collect
+
+
+def change(server, path, how):
+    server.lists[path] = [how(dict(row)) for row in server.lists[path]]
+
+
+def without(*fields):
+    return lambda row: {k: v for k, v in row.items() if k not in fields}
+
+
+def test_an_answer_without_ports_keeps_the_stored_ones(stored, server):
+    change(server, "/api/devices", without("ports"))
+    db = stored()
+    assert [c.kwargs["keep"] for c in db.retire_interfaces.call_args_list] == [None] * 3
+
+
+def test_a_device_with_no_port_left_loses_them(stored, server):
+    change(server, "/api/devices", lambda d: {**d, "ports": []})
+    db = stored()
+    assert [c.kwargs["keep"] for c in db.retire_interfaces.call_args_list] == [[]] * 3
+
+
+def test_a_device_that_is_down_reports_no_port_state(stored, server):
+    change(server, "/api/devices", lambda d: {**d, "up": False})
+    ports = stored().upsert_interface.call_args_list
+    assert ports
+    for c in ports:
+        assert c.kwargs["oper_status"] is None and c.kwargs["speed_bps"] is None
+
+
+def test_clients_without_a_vlan_field_keep_the_stored_vlans(stored, server):
+    change(server, "/api/clients", without("vlan"))
+    assert stored().save_vlans.call_args.kwargs["rows"] is None

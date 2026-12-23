@@ -446,8 +446,8 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     try:
         from . import mcp_server
     except ImportError:
-        print("patchbay mcp needs the web extra: pip install 'patchbay[web]'",
-              file=sys.stderr)
+        print("patchbay mcp needs the web extra: pip install "
+              "'patchbay[web] @ git+https://github.com/dsmorgan/patchbay'", file=sys.stderr)
         return 2
     mcp_server.run_stdio()
     return 0
@@ -592,7 +592,8 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     try:
         from .snapshot import write_snapshot
     except ImportError as e:
-        print(f"snapshot needs the web extra (pip install 'patchbay[web]'): {e}",
+        print(f"snapshot needs the web extra "
+              f"(pip install 'patchbay[web] @ git+https://github.com/dsmorgan/patchbay'): {e}",
               file=sys.stderr)
         return 2
     from .snapshot import DeliveryError

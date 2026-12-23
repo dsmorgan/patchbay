@@ -161,18 +161,24 @@ get /settings/sources | grep -q '<template data-kind="starter"' \
     || fail "Settings doesn't offer the plugin: $(get /settings/sources | grep -i starter | head -5)"
 
 step "the connection test"
+# every answer and output goes into this file, which is searched for the token below
+keep() { printf '%s\n' "$1" >> "$work/seen.answers"; }
 answer=$(settings /settings/source/test FAKE-wrong-token)
-echo "$answer"
+keep "$answer"
+echo "$answer" | hide
 grep -q '"connected":false' <<< "$answer" && grep -q 'HTTP 401' <<< "$answer" \
     || fail "a wrong token wasn't refused"
 answer=$(settings /settings/source/test "$token")
+keep "$answer"
 echo "$answer" | hide
 grep -q '"connected":true' <<< "$answer" || fail "the connection test failed"
 
 step "save the settings, and poll"
 answer=$(settings /settings/source "$token")
+keep "$answer"
 grep -q '"ok":true' <<< "$answer" || fail "the save failed: $(hide <<< "$answer")"
 answer=$(curl -sS --max-time 60 -b "$jar" -H "Origin: $base" -X POST "$base/ops/poll?source=starter")
+keep "$answer"
 echo "$answer" | hide
 grep -q '3 devices, 2 clients' <<< "$answer" || fail "the poll didn't read the server"
 for device in starter-sw1 starter-ap1 starter-ap2; do
@@ -183,10 +189,11 @@ get /clients | grep -q starter-laptop || fail "the clients page lacks starter-la
 if [ "$engine" = docker ]; then
     step "the poller has the plugin too"
     answer=$(compose exec -T poller patchbay poll --source starter 2>&1) || fail "$(hide <<< "$answer")"
+    keep "$answer"
     grep -q '3 devices, 2 clients' <<< "$answer" || fail "the poller didn't poll: $(hide <<< "$answer")"
 fi
 
-step "the token is in no log, page, or database file"
+step "the token is in no log, answer, page, or database file"
 logs > "$work/seen.logs"
 for page in / /ops '/ops?tab=collect' /settings/sources /settings/file /settings/export/settings.toml \
     /ops/support-bundle /topology /clients /device/starter-ap1 /alerts /configs /api/freshness; do
@@ -195,7 +202,7 @@ for page in / /ops '/ops?tab=collect' /settings/sources /settings/file /settings
     get "$page"
 done > "$work/seen.pages"
 grep -q 'name = "starter"\|source = "starter"' "$work/seen.pages" || fail "the pages that were searched lack the source"
-for seen in "$work/seen.logs" "$work/seen.pages"; do
+for seen in "$work/seen.logs" "$work/seen.answers" "$work/seen.pages"; do
     ! grep -qF "$token" "$seen" || fail "the token is in ${seen##*.}: $(grep -F "$token" "$seen" | head -3 | hide)"
 done
 printf %s "$token" | in_web sh -c 'cat > /tmp/find && test -s /data/patchbay.db && ! grep -qaF -f /tmp/find /data/patchbay.db*; r=$?; rm /tmp/find; exit $r' \
