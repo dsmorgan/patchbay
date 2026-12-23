@@ -199,58 +199,9 @@ def test_settings_and_ops_show_the_wait_with_a_link(client, conn, engines):
 
 # --- sources that an env file never had -----------------------------------------------
 
-def _polls(conn, env=None):
-    """What a poll records of its sources, as poll.run_cycle does."""
-    settings = load_settings()
-    st.record_managed_only(conn, settings)
-    db.save_configured_sources(conn, available(settings))
-    conn.commit()
-
-
-def test_engines_of_the_stack_alone_are_nothing_to_hold(conn):
-    for _ in range(3):
-        _polls(conn)
-    assert st.why_not_moved(conn, environment()) is None
-    assert st.starts_empty(conn, environment())
-
-
-def test_the_first_poll_counts_even_before_it_ends(conn):
-    st.record_managed_only(conn, load_settings())
-    db.record_source_success(conn, "librenms", db.now())
-    conn.commit()           # the data is in, the poll's record isn't yet
-    assert st.why_not_moved(conn, environment()) is None
-
-
-def test_a_source_of_the_pollers_env_file_is_still_caught(conn, engines):
-    """The poller has LIBRENMS_URL, the web service doesn't: also after a
-    Poll from the web service, which sees the managed engine only."""
-    engines.setenv("LIBRENMS_URL", "http://librenms.example.net")
-    engines.setenv("LIBRENMS_TOKEN", "t")
-    _polls(conn)
-    engines.delenv("LIBRENMS_URL")
-    engines.delenv("LIBRENMS_TOKEN")
-    for _ in range(3):
-        held = st.why_not_moved(conn, environment(), {"librenms", "oxidized"})
-        assert held and held.without == ("librenms",)
-        _polls(conn)
-
-
-def test_a_record_from_an_earlier_release_keeps_holding(conn):
-    db.save_configured_sources(conn, ["librenms", "oxidized"])
-    conn.commit()
-    _polls(conn)
-    assert st.why_not_moved(conn, environment()).without == ("librenms", "oxidized")
-
-
-def test_a_typed_address_of_the_built_in_engine_isnt_the_stacks_alone(conn, engines):
-    engines.setenv("OXIDIZED_URL", "http://config-backup:8888")
-    _polls(conn)
-    engines.delenv("OXIDIZED_URL")
-    assert st.why_not_moved(conn, environment()).without == ("oxidized",)
-
-
 def test_the_start_log_uses_the_words_of_settings(conn, engines, capsys):
-    db.save_configured_sources(conn, ["librenms"])
+    conn.execute("DELETE FROM app_state WHERE key LIKE ?", (st.ENV_SOURCES + "%",))
+    db.save_configured_sources(conn, ["librenms"])      # by a release that noted nothing
     conn.commit()
     cli._start_settings()
     err = capsys.readouterr().err
@@ -259,7 +210,9 @@ def test_the_start_log_uses_the_words_of_settings(conn, engines, capsys):
 
 
 def test_a_new_install_logs_nothing_about_an_env_file(conn, capsys):
-    _polls(conn)
+    db.record_source_success(conn, "librenms", db.now())
+    db.save_configured_sources(conn, ["librenms", "oxidized"])
+    conn.commit()
     cli._start_settings()
     assert "env file" not in capsys.readouterr().err
 
@@ -279,7 +232,7 @@ def test_the_stacks_log_names_the_published_port(clean_env, scheme):
     record = _running_line(scheme)
     assert cli._PublishedPort().filter(record)
     assert record.getMessage() == (
-        "patchbay is ready on port 8113 (8080 is only inside the container)")
+        "patchbay is ready on port 8113, unless you changed it (8080 is only inside the container)")
     assert not hasattr(record, "color_message")
 
 
@@ -347,10 +300,12 @@ def test_podman_shows_only_the_units_engine_credential_commands(clean_env):
                       "restart": rotation.RESTART, "restart_units": rotation.RESTART_UNITS})
 
     assert "docker compose restart monitor" in block() and "docker compose stop" in block()
+    assert "restarts the whole stack" not in block()
     clean_env.setenv("container", "podman")
     said = block()
     assert "systemctl --user restart patchbay-monitor" in said
     assert "podman run --rm -i" in said and "docker compose" not in said
+    assert "restarts the whole stack" in said
 
 
 def test_podman_wizard_setup_and_old_stack_file(clean_env, tmp_path):
@@ -368,6 +323,21 @@ def test_podman_wizard_setup_and_old_stack_file(clean_env, tmp_path):
         assert want in env.from_string(line).render()
 
 
+@pytest.mark.parametrize("stacked, command", [
+    (True, "docker compose exec patchbay patchbay access set-password"),
+    (False, "patchbay access set-password")])
+def test_the_log_gives_a_command_that_the_host_has(clean_env, capsys, stacked, command):
+    import types
+
+    clean_env.delenv("container", raising=False)
+    if stacked:
+        clean_env.setenv("PATCHBAY_STACK", "2")
+    clean_env.setattr(access, "issue_code", lambda conn: "4F7K-92QM")
+    cli._announce_setup(types.SimpleNamespace(
+        setup=True, db_path=environment()["PATCHBAY_DB"], tls_mode="off"), 8080)
+    assert f"from the host: {command}\n" in capsys.readouterr().out
+
+
 def test_podman_setup_lines_in_the_log(clean_env, capsys):
     clean_env.setenv("PATCHBAY_STACK", "2")
     clean_env.setenv("container", "podman")
@@ -378,112 +348,6 @@ def test_podman_setup_lines_in_the_log(clean_env, capsys):
     out = capsys.readouterr().out
     assert "PublishPort=" in out and "PATCHBAY_PORT" not in out
     assert "podman exec -it patchbay patchbay access set-password" in out
-
-
-# -- what another service's environment gave stays held (#672 review) --------
-
-def _own_librenms(env):
-    env.setenv("LIBRENMS_URL", "http://librenms.example.net")
-    env.setenv("LIBRENMS_TOKEN", "t")
-
-
-def _no_librenms(env):
-    env.delenv("LIBRENMS_URL", raising=False)
-    env.delenv("LIBRENMS_TOKEN", raising=False)
-
-
-def _unifi(env):
-    env.setenv("UNIFI_URL", "https://unifi.example.net")
-    env.setenv("UNIFI_API_KEY", "k")
-
-
-def test_the_pollers_librenms_holds_before_its_first_poll(conn, engines):
-    """The web Poll button runs first; the poller has only started, before
-    anyone set a password."""
-    engines.setenv("PATCHBAY_AUTH", "none")
-    _polls(conn)                        # the web service, which lacks it
-    _own_librenms(engines)
-    st.ensure(conn, environment())      # the poller's start
-    _no_librenms(engines)
-    engines.setenv("PATCHBAY_AUTH", "password")
-    held = st.why_not_moved(conn, environment())
-    assert held and held.without == ("librenms",)
-    assert not st.starts_empty(conn, environment())
-
-
-def test_the_pollers_start_moves_its_own_librenms(conn, engines):
-    """The same with the password set: the poller's start moves it."""
-    _polls(conn)
-    _own_librenms(engines)
-    st.ensure(conn, environment())
-    assert [e["source"] for e in st.read(conn).doc["sources"]] == ["librenms"]
-
-
-def test_the_poller_cant_move_without_what_web_had(conn, engines):
-    """Web has LibreNMS and UniFi in env, the poller only UniFi, and the
-    poller polls the managed LibreNMS before anyone sets a password."""
-    engines.setenv("PATCHBAY_AUTH", "none")
-    _own_librenms(engines)
-    _unifi(engines)
-    st.ensure(conn, environment())      # web starts
-    _no_librenms(engines)
-    st.ensure(conn, environment())      # the poller starts
-    _polls(conn)
-    engines.setenv("PATCHBAY_AUTH", "password")
-    st.ensure(conn, environment())      # the poller's next poll
-    assert "sources" not in st.read(conn).doc
-    assert st.why_not_moved(conn, environment()).without == ("librenms",)
-
-
-def test_a_missing_link_file_doesnt_make_an_env_source_the_stacks(conn, engines, tmp_path):
-    _own_librenms(engines)
-    st.ensure(conn, environment())      # the poller
-    _no_librenms(engines)
-    link = tmp_path / "link" / "monitor.json"
-    saved = link.read_text()
-    link.unlink()
-    _polls(conn)                        # a web poll without the engine
-    link.write_text(saved)
-    _polls(conn)                        # and one with it
-    db.record_source_success(conn, "librenms", db.now())
-    db.save_configured_sources(conn, ["librenms"])
-    conn.commit()
-    assert st.why_not_moved(conn, environment()).without == ("librenms",)
-
-
-def test_a_typed_engine_address_is_noted_by_the_poll_too(conn, engines):
-    engines.setenv("OXIDIZED_URL", "http://config-backup:8888")
-    st.record_managed_only(conn, load_settings())
-    conn.commit()
-    assert st._names_in(conn, st.ENV_SOURCES) == {"oxidized"}
-
-
-def test_a_busy_database_moves_nothing(conn, engines):
-    _unifi(engines)
-    other = db.connect(environment()["PATCHBAY_DB"])
-    with other as holder:
-        holder.execute("BEGIN IMMEDIATE")
-        conn.execute("PRAGMA busy_timeout = 0")
-        with pytest.raises(sqlite3.OperationalError):
-            st.ensure(conn, environment())
-        holder.rollback()
-    conn.rollback()
-    assert "sources" not in st.read(conn).doc
-
-
-def test_going_on_without_a_source_clears_what_was_noted(conn, engines):
-    engines.setenv("PATCHBAY_AUTH", "none")
-    _own_librenms(engines)
-    st.ensure(conn, environment())
-    _polls(conn)
-    _no_librenms(engines)
-    engines.setenv("PATCHBAY_AUTH", "password")
-    _unifi(engines)
-    held = st.why_not_moved(conn, environment())
-    assert held and held.without == ("librenms",)
-    st.start_without(conn, environment(), "operator", held.without)
-    assert "unifi" in [e["source"] for e in st.read(conn).doc["sources"]]
-    assert st._names_in(conn, st.ENV_SOURCES) == set()
 
 
 # -- a password that can't be read, and the pages that show a wait ------------
@@ -503,8 +367,22 @@ def test_a_password_that_cant_be_read_is_a_fault_not_a_wait(conn, engines, monke
     assert any(l.startswith("[fail] oxidized: patchbay can't read") for l in lines)
     assert "oxidized" not in db.waiting_sources(conn)
     card = _card(monkeypatch, conn, _refused)
-    assert card["state"] == "warn" and card["next"]
+    assert card["state"] == "warn"
     assert any(p["logins"] and p["state"] == "warn" for p in card["parts"])
+    assert card["next"] is None         # the engine's log knows nothing of it
+
+
+def test_the_snapshot_says_a_password_cant_be_read(conn, engines, monkeypatch):
+    from patchbay import snapshot, web
+
+    _devices(conn, "sw1")
+    _logins(conn, {"switches": "s3cret-pw"})
+    _lose_the_key(engines)
+    monkeypatch.setattr(web, "_ox_client", _refused)
+    html = snapshot.generate(load_settings())
+    assert ("Oxidized configs unavailable when this snapshot was generated. patchbay can&#39;t "
+            "read the saved password of the login switches. Put the key file back") in html
+    assert "No Oxidized configs" not in html
 
 
 def test_paused_backups_say_only_that(conn):

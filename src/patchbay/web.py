@@ -4730,13 +4730,13 @@ def _run_poll(source: str | None = None) -> list[str]:
             raise HTTPException(503, BUSY_TEXT, headers={"Retry-After": "5"})
         claimed = True
         heartbeat.enter_context(db.lease_heartbeat(settings.db_path, owner))
-        settings = poll.current_settings(conn, report)
+        settings = poll.current_settings(conn, report, settings_store.WEB)
         # a source changed since the request came in
         collectors = {n: c for n, c in available(settings).items() if not source or n == source}
         # the same cycle `patchbay poll` runs (#206)
         cycle = poll.run_cycle(conn, settings, collectors, report,
                                configured=list(available(settings)),
-                               full=not source)
+                               full=not source, service=settings_store.WEB)
     finally:
         try:
             heartbeat.close()

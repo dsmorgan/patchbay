@@ -68,14 +68,15 @@ class Cycle:
     ran: bool = True
 
 
-def current_settings(conn: sqlite3.Connection, report: Report) -> Settings:
+def current_settings(conn: sqlite3.Connection, report: Report, service: str) -> Settings:
     """The settings for a cycle, read once the caller holds the lease: a
-    poll can wait minutes for it, and a change saved meanwhile counts. The
+    poll can wait minutes for it, and a change saved meanwhile counts.
+    `service` is whose environment this is (settings_store.ensure). The
     first poll on a database seeds its settings (ADR-0005). A settings file
     that can't be used is no more an empty one than the database is: what it
     declares would be deleted, so run_cycle refuses these settings."""
     try:
-        settings_store.ensure(conn, environment())
+        settings_store.ensure(conn, environment(), service)
     except settings_store.BadSettings:
         pass        # load_settings warns about the file below
     except (sqlite3.Error, settings_store.DeclarationReadError) as e:
@@ -112,7 +113,8 @@ def _commit(conn: sqlite3.Connection, report: Report, what: str) -> bool:
 
 
 def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, object],
-              report: Report, *, configured: list[str], full: bool) -> Cycle:
+              report: Report, *, configured: list[str], full: bool,
+              service: str = settings_store.COMMAND) -> Cycle:
     """Collect from each of `collectors`, normalize, and run alerting, all on
     `conn`, which the caller has leased. `configured` names every configured
     source, whichever ran (db.CONFIGURED_SOURCES). `full` is a poll of every
@@ -131,7 +133,7 @@ def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, objec
     prior = conn.execute("PRAGMA busy_timeout").fetchone()[0]
     conn.execute(f"PRAGMA busy_timeout = {int(POLL_BUSY_TIMEOUT * 1000)}")
     try:
-        return _run(conn, settings, collectors, report, configured, full, normalize)
+        return _run(conn, settings, collectors, report, configured, full, normalize, service)
     finally:
         with contextlib.suppress(sqlite3.Error):
             conn.execute(f"PRAGMA busy_timeout = {int(prior)}")
@@ -330,21 +332,13 @@ def _broken(conn: sqlite3.Connection) -> list[str]:
     return sorted(broken)
 
 
-def _run(conn, settings, collectors, report, configured, full, normalize) -> Cycle:
+def _run(conn, settings, collectors, report, configured, full, normalize, service) -> Cycle:
     ok = True
     landed: set[str] = set()
     # every row this poll refreshes has a last_seen at or after this, so a
     # reader can tell what the poll didn't see again
     poll_started = db.now()
     waiting: dict[str, str] = {}
-    # before anything is collected: which sources only the stack's own engines
-    # have ever given, so they never count as lost from an env file (#672)
-    try:
-        settings_store.record_managed_only(conn, settings)
-        conn.commit()
-    except sqlite3.Error as e:
-        _rollback(conn)
-        report.say(f"[warn] managed engines: {e}", err=True)
 
     def run_normalize() -> str:
         return normalize(conn, settings.aliases, settings.unmanaged,
@@ -471,6 +465,11 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
 
     notes: list[alerting.Notification] = []
     try:
+        # before the record of what it polled, and saved with it: a poll that
+        # found the database too busy at its start hasn't noted this (#672)
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        settings_store.write_env_sources(conn, environment(), service)
         db.save_configured_sources(conn, configured, _broken(conn))
         # a source that this poll didn't run keeps what the last one said
         db.set_state(conn, db.WAITING_SOURCES, json.dumps(

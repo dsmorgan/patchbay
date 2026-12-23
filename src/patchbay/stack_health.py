@@ -196,7 +196,8 @@ def _config_backup(settings: Any, now: float,
             out["version"] = managed.read_config_backup_version()
             if not waiting.login:
                 return _config_backup_nodes(out, [])
-            if waiting.broken:          # a fault, with the way out
+            if waiting.broken:          # a fault, and its text has the way out
+                out["fault"] = True
                 out["parts"].append(_part("Nodes", "warn", waiting.text, logins=True))
                 return out
             out["waiting"] = True
@@ -272,6 +273,7 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
     now = time.time() if now is None else now
     out = []
     for m in getattr(settings, "managed", ()):
+        found: dict = {}
         row: dict = {"role": m.role, "source": m.source, "title": m.title, "managed": m.state,
                      "state": "ok", "version": None, "last_work": None, "last_work_ago": None,
                      "parts": [], "errors": [], "next": None}
@@ -298,7 +300,8 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
             row["state"] = {0: "ok", 1: "warn", 2: "fail"}[worst]
             if found.get("waiting") and not worst:
                 row["state"] = "waiting"
-        if row["state"] in ("warn", "fail"):
+        # the engine's log says nothing about a password that patchbay can't read
+        if row["state"] in ("warn", "fail") and (row["errors"] or not found.get("fault")):
             docker, podman = NEXT[m.role]
             row["next"] = {"docker": docker, "podman": podman}
         out.append(row)

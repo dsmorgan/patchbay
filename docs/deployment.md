@@ -25,7 +25,8 @@ patchbay  | (That is the stack file's port. If you changed it, with PATCHBAY_POR
 ```
 
 Lines from the web server follow, and end with
-`patchbay is ready on port 8113 (8080 is only inside the container)`.
+`patchbay is ready on port 8113, unless you changed it (8080 is only inside the container)`.
+patchbay can't see which port the host gives its container.
 
 The browser takes it from there, on `http://<this host>:8113/setup`, the port
 that the stack file publishes. A new install takes 7 actions in all: the 4

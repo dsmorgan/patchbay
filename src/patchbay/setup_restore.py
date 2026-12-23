@@ -412,10 +412,13 @@ def _release(db_path: str, owner: str) -> None:
             db.release_poll_lease(conn, owner)
 
 
-def _stage(path: str, owner: str, live_code: str) -> bool:
+def _stage(path: str, owner: str, live_code: str,
+           env_lists: dict[str, dict[str, bool]] | None = None) -> bool:
     """Make the upload the database to copy in: migrated to this release, with
     this restore's poll lease, none of the old engine's restore state, and a
-    pending setup code when it has no password. Returns whether setup stays."""
+    pending setup code when it has no password. `env_lists` is what this
+    install's services have in their environments: the poller keeps running, so
+    it doesn't start again to say so (#672). Returns whether setup stays."""
     with contextlib.closing(sqlite3.connect(path, timeout=10)) as conn:
         conn.execute("PRAGMA trusted_schema = OFF")     # before db.init reads or migrates it
         db.init(conn)
@@ -425,6 +428,8 @@ def _stage(path: str, owner: str, live_code: str) -> bool:
         db.set_state(conn, db.POLL_LEASE, json.dumps(
             {"owner": owner, "until": db.now() + db.POLL_LEASE_TTL}))
         db.set_state(conn, MARK_KEY, owner)
+        for service, names in (env_lists or {}).items():
+            db.set_state(conn, settings_store.ENV_SOURCES + service, json.dumps(names))
         has_password = bool((conn.execute("SELECT value FROM app_state WHERE key = ?",
                                           (access.HASH_KEY,)).fetchone() or [""])[0])
         if has_password:
@@ -479,10 +484,11 @@ def run(settings, upload: Upload, env) -> Done:
             with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
                 row = conn.execute("SELECT value FROM app_state WHERE key = ?",
                                    (access.CODE_KEY,)).fetchone()
+                lists = settings_store.env_lists(conn)
             if row is None or not row[0]:
                 raise Refused("Setup is over: sign in instead.")
             try:
-                setup_kept = _stage(upload.path, owner, row[0])
+                setup_kept = _stage(upload.path, owner, row[0], lists)
             except sqlite3.Error as e:
                 raise Refused(f"patchbay can't prepare the backup ({e}). Nothing was "
                               "changed.") from None
@@ -561,7 +567,7 @@ def _after(db_path: str, env) -> tuple[str | None, int, config_backup.Status | N
     from .cli import _start_settings
     from .config import load_settings
     access.forget()
-    _start_settings()
+    _start_settings(settings_store.WEB)
     monitor, devices, config = None, 0, None
     try:
         settings = load_settings()

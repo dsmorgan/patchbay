@@ -307,7 +307,9 @@ connection could read again. Never delete a `-journal` file.
 - **A source has one owner** (ADR-0005 rule 4): the env file, until the first
   start, poll, or settings change with sign-in or `PATCHBAY_OPEN_SOURCE_EDITING` on moves every
   built-in source into the database (`settings_store._take_over`), for good.
-  It waits while a source in use can't move (`why_not_moved`), and an env file without
+  It waits while a source in use can't move (`why_not_moved`): each service notes what its own
+  environment has at every start and poll (`note_env_sources`, #672), so pass `ensure` the
+  service whose environment it is, and never let one write another's row. An env file without
   sources is taken over only when someone adds or imports one.
   A stored doc has a `sources` key only then. Afterward `sources.editable`
   decides only whether the UI may edit them, and the server checks it on
