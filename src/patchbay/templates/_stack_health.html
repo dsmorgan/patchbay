@@ -18,9 +18,9 @@
   <details class="eng-details"{% if state in ("warn", "fail", "waiting") or (r.role == "monitor" and (rotated or (rotation and (rotation.db.state == "failed" or rotation.token.state == "failed")))) %} open{% endif %}>
     <summary>Details</summary>
     {% for p in r.parts if p.state in ("ok", "unknown", "waiting") or not r.errors %}
-    <div style="font-size: 0.85rem"><span class="muted">{{ p.name }}:</span>
+    <div style="font-size: 0.85rem">{% if not p.logins %}<span class="muted">{{ p.name }}:</span>{% endif %}
       <span style="color: var(--{{ {"fail": "crit", "unknown": "muted", "waiting": "muted"}.get(p.state, p.state) }})">{{ p.text }}</span>
-      {%- if p.state == "waiting" %} <a href="{{ settings_url('logins') }}">Settings &gt; Logins</a>{% endif %}</div>
+      {%- if p.logins %} <a href="{{ settings_url('logins') }}">Settings &gt; Logins</a>{% endif %}</div>
     {% endfor %}
     {% for e in r.errors %}
     <div class="mono" style="font-size: 0.78rem; color: var(--crit)">{{ e }}</div>

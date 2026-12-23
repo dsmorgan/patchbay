@@ -525,10 +525,9 @@ class _PublishedPort(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str) and record.msg.startswith("Uvicorn running on") \
                 and isinstance(record.args, tuple) and len(record.args) == 3:
-            scheme, _, port = record.args
-            record.msg = ("patchbay is listening. Open %s://<this host>:%d (%d is only inside "
-                          "the container; if you published another port than %d, use yours)")
-            record.args = (scheme, stack.PUBLISHED_PORT, port, stack.PUBLISHED_PORT)
+            _, _, port = record.args
+            record.msg = "patchbay is ready on port %d (%d is only inside the container)"
+            record.args = (stack.PUBLISHED_PORT, port)
             record.__dict__.pop("color_message", None)   # the terminal's copy of the old line
         return True
 

@@ -8,8 +8,8 @@
   and restart. A password created before that stays in the database, unused, while the variable is set.</p>
   {% elif signin.changeable %}
   <p class="help">Changing the password signs out every other session. Settings never turns sign-in off.
-  If you forget the password, run this on the host:</p>
-  <pre>patchbay access set-password</pre>
+  If you forget the password, set a new one from the host.</p>
+  {% if not in_stack() %}<pre>patchbay access set-password</pre>{% endif %}
   {% if under_podman() %}<p class="help">With Podman, run it in the container (add <span class="mono">sudo</span> for a rootful install):</p>
   <pre>podman exec -it patchbay patchbay access set-password</pre>
   {% else %}<p class="help">With Docker Compose, run it in the container:</p>
@@ -23,8 +23,8 @@
     <p class="foot"><button type="submit" class="go">Change the password</button></p>
   </form>
   {% else %}
-  <p class="help">Sign-in is off. To set a password and turn it on, run this on the host:</p>
-  <pre>patchbay access set-password</pre>
+  <p class="help">Sign-in is off. To set a password and turn it on, set one from the host.</p>
+  {% if not in_stack() %}<pre>patchbay access set-password</pre>{% endif %}
   {% if under_podman() %}<p class="help">With Podman, run it in the container (add <span class="mono">sudo</span> for a rootful install):</p>
   <pre>podman exec -it patchbay patchbay access set-password</pre>
   {% else %}<p class="help">With Docker Compose, run it in the container:</p>

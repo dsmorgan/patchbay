@@ -12,6 +12,10 @@ your source, add it under <a href="{{ settings_url('sources') }}">Data sources</
 <p><span class="dot down"></span>{% if oxidized_url %}Oxidized unreachable at
 <span class="mono">{{ oxidized_url }}</span>: {% endif %}<span class="muted">{{ error | settings_link("sources") }}</span></p>
 {% endif %}
+{% if waits %}
+<p><span class="dot {{ 'unknown' if waits.broken else 'off' }}"></span><span class="{{ 'warn' if waits.broken else 'muted' }}">{{ waits.text }}</span>
+{% if waits.login %}<a href="{{ settings_url('logins') }}">Settings &gt; Logins</a>{% endif %}</p>
+{% endif %}
 <h2>What changed</h2>
 {% if entries %}
 <div class="scroll"><table class="rows">

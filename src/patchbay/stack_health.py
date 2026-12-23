@@ -67,8 +67,9 @@ def _ago(ts: float | None, now: float) -> str | None:
     return None if ts is None else human_age(max(0, (now - ts) / 60))
 
 
-def _part(name: str, state: str, text: str) -> dict:
-    return {"name": name, "state": state, "text": text}
+def _part(name: str, state: str, text: str, logins: bool = False) -> dict:
+    """`logins`: the text's way out is Settings > Logins."""
+    return {"name": name, "state": state, "text": text, **({"logins": True} if logins else {})}
 
 
 def _local_time(raw: Any) -> float | None:
@@ -178,7 +179,7 @@ def _config_backup(settings: Any, now: float,
                                                        "engine's files"))
             return out
         out["version"] = managed.read_config_backup_version()
-        return _config_backup_nodes(out, nodes)
+        return _config_backup_nodes(out, nodes, now, config_backup.list_written())
     try:
         with _client(settings, "oxidized", settings.oxidized_url) as client:
             nodes = _json(client, "/nodes.json")
@@ -195,8 +196,11 @@ def _config_backup(settings: Any, now: float,
             out["version"] = managed.read_config_backup_version()
             if not waiting.login:
                 return _config_backup_nodes(out, [])
+            if waiting.broken:          # a fault, with the way out
+                out["parts"].append(_part("Nodes", "warn", waiting.text, logins=True))
+                return out
             out["waiting"] = True
-            out["parts"].append(_part("Nodes", "waiting", waiting.text))
+            out["parts"].append(_part("Nodes", "waiting", waiting.text, logins=True))
             return out
         out["problems"].append(_problem(e, settings, "oxidized"))
         out["parts"].append(_part("Nodes", "fail", "not known: the API didn't answer"))
@@ -205,22 +209,36 @@ def _config_backup(settings: Any, now: float,
     return _config_backup_nodes(out, nodes)
 
 
-def _config_backup_nodes(out: dict, nodes: Any) -> dict:
-    """The Nodes part and the last work, from the engine's node list."""
+# how long after the device list changed a node may still lack its first run
+FIRST_BACKUP_GRACE = 3600
+
+
+def _config_backup_nodes(out: dict, nodes: Any, now: float = 0.0,
+                         listed: float | None = None) -> dict:
+    """The Nodes part and the last work, from the engine's node list. A node
+    that never ran is no problem for FIRST_BACKUP_GRACE after `listed`, when
+    the list last changed."""
     nodes = [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
     if not nodes:
         out["parts"].append(_part("Nodes", "ok", "no devices yet, so nothing to back up"))
         return out
-    failing = [n for n in nodes
-               if ((n.get("last") or {}).get("status") or n.get("status")) != "success"]
+    young = listed is not None and 0 <= now - listed < FIRST_BACKUP_GRACE
+    status = [((n.get("last") or {}).get("status") or n.get("status")) for n in nodes]
+    pending = [n for n, st in zip(nodes, status) if young and st in (None, "never")]
+    failing = [n for n, st in zip(nodes, status) if st != "success" and n not in pending]
     done = [t for t in (config_view.ox_ts(str(config_view.ox_node_time(n)))
                         if config_view.ox_node_time(n) else None
-                        for n in nodes if n not in failing) if t is not None]
+                        for n in nodes if n not in failing and n not in pending) if t is not None]
     out["last_work"] = max(done) if done else None
     state = "warn" if failing else "ok"
-    out["parts"].append(_part(
-        "Nodes", state, f"{len(nodes) - len(failing)} of {len(nodes)} backed up"
-        + (f", {len(failing)} without a good backup" if failing else "")))
+    good = len(nodes) - len(failing) - len(pending)
+    if len(pending) == len(nodes):
+        text = f"the first backup hasn't run yet ({counted(len(nodes), 'device')})"
+    else:
+        text = (f"{good} of {len(nodes)} backed up"
+                + (f", {len(pending)} waiting for a first backup" if pending else "")
+                + (f", {len(failing)} without a good backup" if failing else ""))
+    out["parts"].append(_part("Nodes", state, text))
     if failing:
         out["problems"].append(f"{len(failing)} of {counted(len(nodes), 'device')} "
                                f"{'has' if len(failing) == 1 else 'have'} no good backup "
@@ -269,7 +287,8 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
             polled = _poll_errors(lines or [], m.source)
             if waiting and m.role == "config-backup" and not found["problems"]:
                 # what the last poll said while the engine had no listener
-                polled = [l for l in polled if "Connection refused" not in l]
+                polled = [l for l in polled
+                          if "Connection refused" not in l and waiting.text not in l]
             row.update(version=found["version"], parts=found["parts"], last_work=found["last_work"],
                        last_work_ago=_ago(found["last_work"], now),
                        errors=[*found["problems"], *polled])

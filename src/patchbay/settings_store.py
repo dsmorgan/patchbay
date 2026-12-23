@@ -59,6 +59,7 @@ SOURCE_SETTINGS = ("sources", "plugins")    # only change_sources may change the
 LOGIN_SECRET = "login_password"     # ... and for a config backup login's password (#356)
 HOST_KEY = "host_key"               # ... and for a device's SSH host key that was forgotten (#425)
 MANAGED_ONLY = "sources_only_managed"   # app_state: see record_managed_only (#672)
+ENV_SOURCES = "sources_from_env"   # app_state: see note_env_sources (#672)
 HISTORY_KEEP = 1000             # changes kept, newest first
 POLL_INTERVAL_MAX = 86400       # a longer one would overflow the poller's timers
 
@@ -1384,17 +1385,40 @@ def _polled(conn: sqlite3.Connection) -> Iterable[str]:
     return sorted(raw | set(db.source_successes(conn)))
 
 
-def _managed_only(conn: sqlite3.Connection) -> set[str]:
-    """The sources that only the stack's own engines have given (#672): an
-    env file never held them, so there is nothing in one to lose."""
+def _names_in(conn: sqlite3.Connection, key: str) -> set[str]:
+    """The source names that app_state keeps under `key`."""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "app_state" not in tables:
         return set()
     try:
-        names = json.loads(db.get_state(conn, MANAGED_ONLY) or "[]")
+        names = json.loads(db.get_state(conn, key) or "[]")
     except ValueError:
         return set()
     return {n for n in names if isinstance(n, str)} if isinstance(names, list) else set()
+
+
+def _managed_only(conn: sqlite3.Connection) -> set[str]:
+    """The sources that only the stack's own engines have given (#672): an
+    env file never held them, so there is nothing in one to lose. A source
+    that any service's environment gave is never one, whatever a later poll
+    saw."""
+    return _names_in(conn, MANAGED_ONLY) - _names_in(conn, ENV_SOURCES)
+
+
+def note_env_sources(conn: sqlite3.Connection, env: Mapping[str, str],
+                     also: Iterable[str] = ()) -> None:
+    """Add to the sources that some service's environment gave an address,
+    until the database owns the sources. Each service has its own
+    environment, and one poll shows only one of them, so this set only grows:
+    what clears it is the move itself, which a person can force by going on
+    without a source. Never commits."""
+    if conn.execute("SELECT 1 FROM app_state WHERE key = ?", (SOURCES_MOVED,)).fetchone():
+        return
+    fields = src.env_fields(env)
+    before = _names_in(conn, ENV_SOURCES)
+    after = before | {n for n, s in SOURCES.items() if fields.get(s.address)} | set(also)
+    if after != before:
+        db.set_state(conn, ENV_SOURCES, json.dumps(sorted(after)))
 
 
 def record_managed_only(conn: sqlite3.Connection, settings: Any) -> None:
@@ -1402,8 +1426,9 @@ def record_managed_only(conn: sqlite3.Connection, settings: Any) -> None:
     no env file or environment ever gave. One that was polled before without
     this note may have come from one, so it never gets the note, and neither
     does one that a typed entry points at. Never commits."""
-    managed = {m.source for m in getattr(settings, "managed", ())
-               if m.state == "polled" and not m.typed}
+    found = getattr(settings, "managed", ())
+    note_env_sources(conn, {}, (m.source for m in found if m.typed))
+    managed = {m.source for m in found if m.state == "polled" and not m.typed}
     only, polled = _managed_only(conn), set(_polled(conn))
     db.set_state(conn, MANAGED_ONLY, json.dumps(
         sorted(n for n in managed if n in only or n not in polled)))
@@ -1536,6 +1561,7 @@ def _take_over(conn: sqlite3.Connection, env: Mapping[str, str],
         if credentials.get(e["source"]):
             _save_credential(conn, vault, e, credentials[e["source"]])
     db.set_state(conn, SOURCES_MOVED, "1")
+    conn.execute("DELETE FROM app_state WHERE key = ?", (ENV_SOURCES,))
     return entries, list(problems.values())
 
 
@@ -2322,7 +2348,14 @@ def ensure(conn: sqlite3.Connection, env: Mapping[str, str]) -> None:
     malformed settings file and seeds nothing, so the file still counts once
     it is fixed. The same goes for a file with sources while the key file
     can't be used, but that raises nothing: until then, every reader works out
-    the same settings. Never call it from a read-only caller."""
+    the same settings. Never call it from a read-only caller.
+
+    First it notes which sources this service's environment gives, so that
+    the other service never moves the sources without them (#672). Where the
+    database is too busy for that, this raises and moves nothing."""
+    note_env_sources(conn, env)
+    if conn.in_transaction:
+        conn.commit()
     stored = read(conn)
     if not stored.seeded or stored.loose or history_is_loose(conn) or (
             "sources" not in stored.doc and src.editable(env)

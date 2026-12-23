@@ -1470,7 +1470,8 @@ one.
 patchbay moves your sources only if it can move every one it has polled. Otherwise they
 all stay in the env file and work as before, and **Settings** and the log say why. An
 engine that the stack file runs doesn't count as one of yours, unless patchbay also polled
-that source from your env file:
+that source from your env file. Each service also notes which sources its own environment
+gives, so one service never moves the sources without what the other one has:
 
 - **The service doesn't have a source's variables,** as when compose gives them only to the
   poller with `environment:`. Give both services the same variables, or give the poller the

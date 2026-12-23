@@ -29,11 +29,11 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel as _PydanticModel
 from pydantic import Field, field_validator
 
-from . import __version__, alert_view, alerting, attention, config_view, db, device_view, release
+from . import __version__, alert_view, alerting, attention, config_backup, config_view, db, device_view, release
 from . import find as find_mod
 from . import routed as routed_mod
 from . import readonly
-from .config import load_settings
+from .config import environment, load_settings
 from .find import iso_utc
 from .place import unmanaged_label
 
@@ -1801,9 +1801,11 @@ class ConfigChanges(BaseModel):
     nodes: list[ConfigNode] = Field(description="Every device with config history")
     total: int = Field(description="Changes in the window, before the limit")
     changes: list[ConfigChange] = Field(description="Newest first")
-    oxidized: Literal["off", "ok", "error"] = Field(
-        description="off: no Oxidized is configured; error: it gave no "
-                    "answer, so only patchbay's own history is listed")
+    oxidized: Literal["off", "ok", "waiting", "error"] = Field(
+        description="off: no Oxidized is configured; waiting: the engine that "
+                    "patchbay runs has nothing to back up yet, for the reason "
+                    "in oxidized_problem; error: it gave no answer. With "
+                    "waiting or error, only patchbay's own history is listed")
     oxidized_problem: str | None
     unread: list[str] = Field(
         description="Oxidized nodes whose history couldn't be read, or not in "
@@ -1889,7 +1891,13 @@ def config_changes(
                 entries += [{**e, "label": config_view.canonical_label(e["node"], canon),
                              "source": "oxidized"} for e in got]
         except Exception as exc:   # an unreachable Oxidized is a state
-            ox_state, ox_problem = "error", config_view.ox_problem(exc)
+            with _read_only(settings) as conn:
+                waits = config_backup.waiting_for(conn, environment(), settings, exc)
+            if waits and not waits.broken:
+                ox_state, ox_problem = "waiting", waits.text
+            else:
+                ox_state = "error"
+                ox_problem = waits.text if waits else config_view.ox_problem(exc)
 
     if device is not None:
         nodes = [n for n in nodes if _matches(device, n["device"], n["label"])]

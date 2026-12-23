@@ -35,6 +35,7 @@
   {# a configured source that has never succeeded (age none, #183) is the
      stalest of all: the header says so instead of a number, and stays
      stale until it does #}
+  {% if backups_wait is defined and backups_wait %}<a class="muted backups-wait" style="font-size: 0.8rem" href="{{ wizard_base ~ '/device#logins' if wizard_base is defined else settings_url('logins') }}" title="{{ backups_wait }}">config backups are waiting for a login</a>{% endif %}
   <span class="ages">{%- if ages %}{% set known = ages.values() | reject("none") | list %}
     {%- set never = ages.values() | select("none") | list | length %}
     {%- set oldest = known | max if known else none %}
