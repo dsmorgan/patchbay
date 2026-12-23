@@ -2984,23 +2984,82 @@ def retire_interfaces(conn: sqlite3.Connection, *, source: str, device: str, pre
     return sorted(set(gone))
 
 
+# what each source's controller said at its last retire_clients, in app_state:
+# "on" maps each connected MAC to the (device, SSID) it is on, or None; "left"
+# holds those that the source no longer lists while another one does (#657).
+# endpoints can't say it: its `source` is whichever wrote the row last
+_WIFI = "wifi_clients:"
+
+
+def _wifi_records(conn: sqlite3.Connection) -> dict[str, dict]:
+    out = {}
+    for r in conn.execute("SELECT key, value FROM app_state WHERE key LIKE ?", (_WIFI + "%",)):
+        try:
+            record = json.loads(r[1])
+            out[r[0][len(_WIFI):]] = {"at": float(record["at"]), "on": dict(record["on"]),
+                                      "left": dict(record["left"])}
+        except (ValueError, TypeError, KeyError):
+            continue
+    return out
+
+
+def _wired(conn: sqlite3.Connection, mac: str, device: str, interface: str | None) -> bool:
+    """Whether this place is a port, not a wireless network."""
+    return interface == "?" or conn.execute(
+        "SELECT 1 FROM fdb WHERE device = ? AND interface = ? AND lower(mac) = ? UNION ALL "
+        "SELECT 1 FROM interfaces i JOIN devices d ON d.id = i.device_id "
+        "WHERE d.name = ? AND i.name = ?",
+        (device, interface, mac, device, interface)).fetchone() is not None
+
+
 def retire_clients(conn: sqlite3.Connection, *, source: str,
                    keep: Iterable[str] | None) -> int:
-    """Take each client that isn't in `keep`, the MACs of the wireless clients
-    connected now, off the access points of `source`. The client keeps its
-    name and address: it can be on a wire now, or asleep. None changes nothing,
-    and an empty list says that no client is connected. Returns how many it
-    took off. Never commits."""
+    """Take each wireless client that left off its access point. `keep` is the
+    MACs of the wireless clients connected to this source now. Call it after you
+    write them. A client that isn't in `keep` leaves the access points of
+    `source`, and also the place where `source` last listed it, whatever that
+    device's name, role, or owner, unless it has moved since: a port of a switch
+    is never such a place. A client that another source listed as connected in
+    the last EVIDENCE_TTL stays. It keeps its name and address: it can be on a
+    wire now, or asleep. None changes nothing, and an empty list says that no
+    client is connected. Returns how many it took off. Never commits."""
+    from .normalize import EVIDENCE_TTL
+
     _source(source)
     macs = _names_in("keep", keep)
     if macs is None:
         return 0
     macs = {_padded_mac(m) for m in macs}
-    gone = [(r[0],) for r in conn.execute(
-        "SELECT mac FROM endpoints WHERE device IN "
-        "(SELECT name FROM devices WHERE source = ? AND role = 'ap')", (source,)).fetchall()
-        if r[0] not in macs]
-    conn.executemany("UPDATE endpoints SET device = NULL, interface = NULL WHERE mac = ?", gone)
+    at, row_of = {}, {}
+    for r in conn.execute("SELECT mac, device, interface FROM endpoints "
+                          "WHERE device IS NOT NULL"):
+        mac = _padded_mac(r[0])
+        at[mac], row_of[mac] = (r[1], r[2]), r[0]
+    records = _wifi_records(conn)
+    before = records.pop(source, {"on": {}, "left": {}})
+    elsewhere = {m for r in records.values() if now() - r["at"] <= EVIDENCE_TTL for m in r["on"]}
+    own = {r[0] for r in conn.execute(
+        "SELECT name FROM devices WHERE source = ? AND role = 'ap'", (source,))}
+    gone = {m for m, (device, _) in at.items()
+            if device in own and m not in macs and m not in elsewhere}
+    names = functools.cache(_namer(conn))
+    left = {}
+    for mac, place in {**before["left"], **before["on"]}.items():
+        if mac in macs or mac not in at or not place:
+            continue
+        device, interface = at[mac]
+        if interface != place[1] or device not in names(place[0]) \
+                or _wired(conn, mac, device, interface):
+            continue        # it has been placed somewhere else since
+        if mac in elsewhere:
+            left[mac] = place
+        else:
+            gone.add(mac)
+    with _whole(conn):
+        conn.executemany("UPDATE endpoints SET device = NULL, interface = NULL WHERE mac = ?",
+                         [(row_of[m],) for m in sorted(gone)])
+        set_state(conn, _WIFI + source, json.dumps(
+            {"at": now(), "on": {m: at.get(m) for m in sorted(macs)}, "left": left}))
     return len(gone)
 
 
@@ -3042,8 +3101,9 @@ def drop_devices(conn: sqlite3.Connection, *, source: str, known: Iterable[str],
                  roles: Iterable[str] | None) -> list[str]:
     """retire_devices for names that are looked up already. vSphere's collector
     knows which of its hosts' and VMs' aliases still hold. A client of an access
-    point that goes is on none (#656), and keeps its name and address: the source
-    places it again if it's connected."""
+    point that goes is on none (#656), and so is a wireless client of a device
+    with another role that goes, such as a router with Wi-Fi (#657). It keeps
+    its name and address: the source places it again if it's connected."""
     from .normalize import forget_links
 
     known = set(known)
@@ -3053,9 +3113,20 @@ def drop_devices(conn: sqlite3.Connection, *, source: str, known: Iterable[str],
                 "SELECT name, role FROM devices WHERE source = ?", (source,)).fetchall()
             if r[0] not in known and (roles is None or r[1] in roles)]
     gone = [name for name, _ in rows]
+    # a wired client keeps its port: only where a source's Wi-Fi had the client
+    others = {name for name, role in rows if role != "ap"}
+    wireless = []
+    if others:
+        names = functools.cache(_namer(conn))
+        for record in _wifi_records(conn).values():
+            for mac, place in {**record["left"], **record["on"]}.items():
+                if place:
+                    wireless += [(mac, d, place[1]) for d in others & names(place[0])]
     with _whole(conn):
         conn.executemany("UPDATE endpoints SET device = NULL, interface = NULL WHERE device = ?",
                          [(name,) for name, role in rows if role == "ap"])
+        conn.executemany("UPDATE endpoints SET device = NULL, interface = NULL "
+                         "WHERE mac = ? AND device = ? AND interface IS ?", wireless)
         conn.executemany("DELETE FROM devices WHERE name = ? AND source = ?",
                          [(n, source) for n in gone])
         forget_links(conn, gone)

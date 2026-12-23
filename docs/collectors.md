@@ -216,9 +216,23 @@ These remove what your source no longer lists. `keep` is what it lists now:
 
 | Helper | What it removes |
 |---|---|
-| `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. The clients of an access point that goes keep their names and addresses. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names. Raises `ValueError` when you have devices and `keep` names none of them, because `keep` then probably holds IDs or labels. Another source's device doesn't count |
+| `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. The clients of an access point that goes, and the wireless clients of another device that goes, such as a router with Wi-Fi, are on no device, and keep their names and addresses. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names. Raises `ValueError` when you have devices and `keep` names none of them, because `keep` then probably holds IDs or labels. Another source's device doesn't count |
 | `db.retire_interfaces(conn, source=…, device=…, prefix=…, keep=[port, …])` | the device's ports whose names start with `prefix`, such as `Network adapter `. A port that LibreNMS reports stays. After a `prefix` that ends in a digit, a longer number doesn't match: `Network adapter 1` leaves `Network adapter 10` alone |
-| `db.retire_clients(conn, source=…, keep=[mac, …])` | nothing: it takes a wireless client that left off your access points. The client keeps its name and address. |
+| `db.retire_clients(conn, source=…, keep=[mac, …])` | nothing: it takes a wireless client that left off its [access point](#wireless-clients). The client keeps its name and address. Returns how many |
+
+#### Wireless clients
+
+Write each connected client with `db.upsert_endpoint`, with its access point as
+`device` and the wireless network's name as `interface`. Then call
+`db.retire_clients` once, with the MACs of all of them.
+
+A client that isn't in `keep` leaves your access points, and also the place where
+you listed it at your last call, such as an access point that another source
+owns, or a router with Wi-Fi. It stays where it is in these cases:
+
+- It has moved since, for example to a switch port.
+- Another source listed it in its own `db.retire_clients` call in the last 2
+  hours. It leaves at your first call after that source drops it too.
 
 **`None` and an empty list differ.** `None` means that you couldn't read it:
 nothing changes. An empty list means that the source answered and has none:
@@ -227,7 +241,7 @@ nothing changes. An empty list means that the source answered and has none:
 |---|---|---|
 | each `db.save_…` helper in the first table | rows stay | your rows go |
 | `db.retire_interfaces` | ports stay | every port with the prefix goes |
-| `db.retire_clients` | clients stay | no client is on your access points |
+| `db.retire_clients` | clients stay | none of your clients is connected |
 | `db.retire_devices` | devices stay | **devices stay too**: a source that fails can answer with an empty list, and a device takes its ports, map place, and history with it. So your last device never goes this way |
 | `db.save_config` | nothing is stored | nothing is stored: a device always has some config |
 
