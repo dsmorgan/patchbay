@@ -10,7 +10,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import db as pdb, managed, review, sources
+from patchbay import collectors, db as pdb, managed, review, sources
 from patchbay.collectors import available
 from patchbay.config import load_settings
 from tests.test_settings import client, path, stored  # noqa: F401
@@ -584,8 +584,7 @@ def test_settings_shows_no_plugin_table_without_plugins(plugins, opened, client)
 
 def test_a_plugin_whose_check_raises_doesnt_break_settings(plugins, opened, client, caplog,
                                                              monkeypatch):
-    from patchbay import source_view
-    monkeypatch.setattr(source_view, "_CHECK_LOGGED", set())
+    monkeypatch.setattr(collectors, "_CHECK_LOGGED", set())
     class Bad(_Coll):
         def configured(self, settings):
             raise RuntimeError("bad " + _SECRET)

@@ -142,17 +142,19 @@ def virt_label(settings) -> str | None:
 
 
 def virtualization(devices: Iterable[Mapping], kinds: source_kinds.Kinds,
-                   settings) -> tuple[str | None, str | None]:
-    """The platform that the hypervisors belong to, and its name. The
-    platform is the hypervisor source that owns any of their rows, or None.
-    A generic poller like LibreNMS may co-own others after a merge, so any
-    match counts. The name is the vSphere server's (`virt_label`), so only
-    vSphere has one."""
+                   settings) -> tuple[list[str], str | None]:
+    """The platforms that the hypervisors belong to, and the name of the one
+    box that stands for them. A platform is a hypervisor source that owns any
+    of their rows. A generic poller like LibreNMS may co-own others after a
+    merge, so any match counts. vSphere's box has its server's name
+    (`virt_label`), and a plugin's has its title. Two platforms share the box,
+    so it has neither one's name."""
     owners = {d["source"] for d in devices if d["role"] == "hypervisor"}
-    found = next((s for s in kinds.of(source_kinds.HYPERVISOR) if s.name in owners), None)
-    if found is None:
-        return None, None
-    return found.name, virt_label(settings) if found.name == "vsphere" else None
+    found = [s for s in kinds.of(source_kinds.HYPERVISOR) if s.name in owners]
+    name = None
+    if len(found) == 1:
+        name = virt_label(settings) if found[0].name == "vsphere" else found[0].title
+    return [s.name for s in found], name
 
 
 def build_routed_graph(conn: sqlite3.Connection, settings, *,
@@ -551,9 +553,9 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # box for the whole virtualization domain — the routed view is logical,
     # so which physical host a VM runs on is tooltip detail there. The box
     # is named after the vSphere server (VSPHERE_HOST's short label) when
-    # vSphere is the platform.
+    # vSphere is the only platform (virtualization).
     kinds = source_kinds.read(conn)
-    virt_platform, virt_name = virtualization(devices.values(), kinds, settings)
+    platforms, virt_name = virtualization(devices.values(), kinds, settings)
     ap_names = {n for n, d in devices.items() if d["role"] == "ap"}
     hosts, single = [], {k: [] for k in rails.rails}
     hyp_groups: dict[str, dict[str, list[str]]] = {n: {} for n in hyp_names}
@@ -857,7 +859,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         "gateways": gws,
         "hosts": hosts,
         "hypervisors": hypervisors,
-        "virt_platform": virt_platform,
+        "virt_platform": platforms[0] if len(platforms) == 1 else None,
         "virt_name": virt_name,
         "aps": aps,
         "tunnels": tunnels,

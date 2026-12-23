@@ -91,11 +91,19 @@ stay the same where the plugin isn't installed. A title is one line of up to
 
 ### Names you can't use
 
-`name` must be your own. patchbay doesn't load a plugin whose name is a
-built-in source's, another plugin's, or a word that already says something
-about a row in the database, such as `lldp`, `declared`, `fdb-uplink`,
-`inference`, `subnet`, or `vsphere-hint` (`link_sources.RESERVED` has the
-list). A plugin may still *write* links with `source="lldp"`; see
+`name` is 1 to 40 characters: lowercase ASCII letters, digits, and hyphens,
+starting with a letter. patchbay doesn't load a plugin whose name is anything
+else, a built-in source's, another plugin's, or a word that patchbay uses
+itself, such as `lldp`, `declared`, `fdb-uplink`, `inference`, `config`,
+`patchbay`, or `vsphere-hint` (`link_sources.RESERVED` has the list).
+
+A word that patchbay starts to use for itself later has a character that your
+name can't have, such as an underscore, so it can't clash with your plugin. A
+later release can add a built-in source, though, and a plugin with that
+source's name then no longer loads. If the product could get one, choose a name
+such as `acme-proxmox`.
+
+A plugin may still *write* links with `source="lldp"`; see
 [Link source tiers](#link-source-tiers).
 
 ### Contract versions
@@ -104,6 +112,12 @@ list). A plugin may still *write* links with `source="lldp"`; see
 works with. Without it, patchbay assumes 1. If patchbay's own version
 (`collectors.CONTRACT_VERSION`) is lower than your plugin's, the plugin
 doesn't load, and **Settings > Sources** says why.
+
+A plugin whose `kind` isn't in the table above doesn't load either. patchbay
+doesn't treat it as `other`, because its links and records would then rank
+wrong with no sign of it. A new kind always comes with a new contract version,
+so a plugin that uses one sets that version, and an older patchbay says that it
+needs an upgrade.
 
 | Version | Adds |
 |---|---|
@@ -203,6 +217,10 @@ When two rows claim one port:
 1. Each of those beats a guess. On a port where one of them reports a cable,
    patchbay doesn't draw the unmanaged switch that it inferred from the MAC
    table.
+
+Two sources of one tier that name different cables on the same port both keep
+theirs, and the map draws both: patchbay can't tell which one is right. Declare
+the cable on **Settings** to settle it.
 
 Supersede matches on port. The rows of a controller or a cable source are also
 matched to `lldp` rows by device pair, because they report the operator's
@@ -549,8 +567,12 @@ together.
 patchbay can read: the database, the key file, and every other source's
 address and credential. Say in your README what it connects to.
 
-A plugin that fails to import is reported and skipped, so it can't stop the
-poll. patchbay also doesn't load one that takes a [name it can't
+A plugin that raises when it's imported or created is reported and skipped, so
+it can't stop the poll. One whose `configured()` raises, or calls `sys.exit()`,
+isn't polled until the check works again. The log and the page name the
+exception's class and never its message, which can hold a credential.
+patchbay also doesn't load a plugin that has no `configured` or `collect`
+method, takes a [name it can't
 have](#names-you-cant-use), sets a `kind` that isn't in the table, or
 [needs a newer contract](#contract-versions). **Settings > Sources** lists each
 plugin with its entry point, whether it loaded and is polled, and, for one that

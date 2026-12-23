@@ -24,6 +24,7 @@ resolve conflicts — that's the normalizer's job).
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from typing import Callable, Protocol
 
@@ -50,6 +51,15 @@ class Collector(Protocol):
 #   2: kind, title, and contract_version (#641)
 CONTRACT_VERSION = 2
 
+# A plugin's name. A word that patchbay stores as a source from now on, beside
+# those in link_sources.RESERVED, must not match this (use an underscore), so
+# that it can't be a plugin's name already
+_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
+
+# What a plugin's code can raise that must not stop patchbay. SystemExit is no
+# Exception, and a plugin that calls sys.exit() must not end the poller.
+PLUGIN_ERRORS = (Exception, SystemExit)
+
 _REGISTRY: dict[str, Collector] = {}
 
 
@@ -73,15 +83,21 @@ def _check_plugin(collector: Collector) -> None:
         raise Refused(f"it needs version {version} of the plugin contract, and this patchbay "
                       f"has version {CONTRACT_VERSION}. Upgrade patchbay, or install an "
                       "earlier version of the plugin")
+    if not callable(getattr(collector, "configured", None)):
+        raise Refused("it has no configured() method")
+    if not callable(getattr(collector, "collect", None)):
+        raise Refused("it has no collect() method")
     name = getattr(collector, "name", None)
-    if not isinstance(name, str) or not name.strip():
+    if not isinstance(name, str) or not name:
         raise Refused("it has no name")
-    taken = name.strip().lower()
-    if taken in SOURCES:
-        raise Refused(f"its name, {taken}, is a built-in source's. The plugin needs "
+    if not _NAME.fullmatch(name):
+        raise Refused("its name isn't 1 to 40 lowercase letters, digits, and hyphens "
+                      "that start with a letter")
+    if name in SOURCES:
+        raise Refused(f"its name, {name}, is a built-in source's. The plugin needs "
                       "a name of its own")
-    if taken in RESERVED or taken in {f"{s}-hint" for s in SOURCES}:
-        raise Refused(f"its name, {taken}, means something else in patchbay's data. The "
+    if name in RESERVED or name in {f"{s}-hint" for s in SOURCES}:
+        raise Refused(f"its name, {name}, means something else in patchbay's data. The "
                       "plugin needs a name of its own")
     if _REGISTRY.get(name, collector) is not collector:
         raise Refused("another plugin already uses its name")
@@ -106,7 +122,7 @@ _discovered = False
 _PLUGINS: list[dict[str, str]] = []
 
 
-def _short_error(e: Exception) -> str:
+def _short_error(e: BaseException) -> str:
     """What the page may say about a load error: the class, and for a missing
     module its name. The message can carry a credential, so it stays in the
     server log."""
@@ -122,7 +138,7 @@ def _safe_module(e: BaseException) -> str:
     return name if ok else ""
 
 
-def log_plugin_error(message: str, name: str, e: Exception) -> None:
+def log_plugin_error(message: str, name: str, e: BaseException) -> None:
     """Log where a plugin's exception came from, never what it said: the
     class name and stack frames of the exception and of each chained cause
     or context, plus a missing module's name. Its message can hold a
@@ -168,7 +184,7 @@ def _discover_entry_points() -> None:
             _PLUGINS.append({"name": ep.name, "target": ep.value,
                              "error": str(e), "collector": ""})
             log.warning("collector plugin %r not loaded: %s", ep.name, e)
-        except Exception as e:
+        except PLUGIN_ERRORS as e:
             _PLUGINS.append({"name": ep.name, "target": ep.value,
                              "error": _short_error(e), "collector": ""})
             log_plugin_error("collector plugin %r failed to load", ep.name, e)
@@ -209,8 +225,29 @@ class Unusable:
                            "file back, or enter the credential again on Settings.")
 
 
+# collectors whose configured() failure is in the log already, so that a page
+# render doesn't log it again
+_CHECK_LOGGED: set[str] = set()
+
+
+def check_configured(name: str, collector: Collector,
+                     settings: Settings) -> tuple[bool, BaseException | None]:
+    """Whether a collector is set up, and what its own check raised. A check
+    that raises counts as not set up: it must not stop the poll, a page, or
+    another collector. The log says so once, until the check works again."""
+    try:
+        found = bool(collector.configured(settings))
+    except PLUGIN_ERRORS as e:
+        if name not in _CHECK_LOGGED:
+            _CHECK_LOGGED.add(name)
+            log_plugin_error("collector %r: configured() failed", name, e)
+        return False, e
+    _CHECK_LOGGED.discard(name)
+    return found, None
+
+
 def available(settings: Settings) -> dict[str, Collector]:
-    found = {n: c for n, c in all_collectors().items() if c.configured(settings)}
+    found = {n: c for n, c in all_collectors().items() if check_configured(n, c, settings)[0]}
     return found | {n: Unusable(n, why) for n, why in settings.unusable.items()}
 
 

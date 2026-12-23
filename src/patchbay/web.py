@@ -1780,8 +1780,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         if kids:
             zones.append({"id": f"hyp:{hy['name']}", "kind": "hyp",
                           "label": hy["name"], "members": [hy["name"], *kids]})
-    platform, platform_name = routed.virtualization(hyps, source_kinds.read(conn), settings)
-    if len(hyps) > 1 and platform:
+    platforms, platform_name = routed.virtualization(hyps, source_kinds.read(conn), settings)
+    if len(hyps) > 1 and platforms:
         zones.append({"id": "cluster", "kind": "cluster",
                       "label": platform_name or "virtualization",
                       "members": [m for hy in hyps

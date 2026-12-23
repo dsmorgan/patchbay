@@ -1577,7 +1577,8 @@ class Routed(BaseModel):
                                         "more networks")
     virtualization: str | None = Field(
         description="The platform the hypervisors' box stands for, such as "
-                    "vsphere; null when no hypervisor source owns one")
+                    "vsphere; null when no hypervisor source owns one, "
+                    "or more than one does")
     hypervisors: list[Box]
     aps: list[Box]
     tunnels: list[RoutedTunnel]
