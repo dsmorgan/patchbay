@@ -65,7 +65,6 @@ class StarterCollector:
             conn, name=d["name"], source=self.name, role=d["role"],
             status="up" if d["up"] else "down", vendor="Example", model=d.get("model"),
             os=d.get("os"), mgmt_ip=d.get("ip")) for d in devices}
-        # clients first: retire_clients looks only at access points that are still there
         self._write_clients(conn, clients)
         # after the devices are saved, and before this poll's links
         db.retire_devices(conn, source=self.name, keep=list(ids))
