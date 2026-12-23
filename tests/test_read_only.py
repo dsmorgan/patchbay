@@ -751,8 +751,9 @@ def test_only_the_rotation_module_writes_the_requests_volume():
     def readers(path):
         return sorted(str(p.relative_to(root)) for p in (root / "images").rglob("*") if p.is_file()
                       and _mentions(p.read_text(encoding="utf-8", errors="ignore"), path))
-    # the requests volume: the monitoring engine's setup alone
-    assert readers(REQUESTS_PATH) == ["images/monitor/setup.sh"]
+    # the requests volume: the monitoring engine's setup alone, and the mount
+    # point that its image makes for the volume (#671)
+    assert readers(REQUESTS_PATH) == ["images/monitor/Dockerfile", "images/monitor/setup.sh"]
     # the config backup engine's: its host key service, and the mount point
     # that its image makes for the volume (#438)
     assert readers(CB_REQUESTS_PATH) == ["images/config-backup/Dockerfile",
@@ -813,6 +814,10 @@ def test_only_the_rotation_module_writes_the_requests_volume():
                 and "requests" in ln or re.search(r'rm -f "\$req"', ln)]
     assert removals == ['rm -f "$req" 2> /dev/null || log "couldn\'t remove the SNMP request: '
                         'patchbay removes it when it records how the change ended"']
+    # its one change to the folder: the folder's own owner and mode (#671)
+    changes = [ln.strip() for ln in code.splitlines()
+               if re.search(r"\b(chown|chmod|mv|mkdir|touch|ln|cp)\b.*requests_dir", ln)]
+    assert changes == ['elif chmod 0700 "$requests_dir" && chown -h "$requester:$requester" "$requests_dir"; then']
     assert 'req=$requests_dir/$kind.json' in code and "kind=monitor-snmp" in code
     # patchbay's own removal: that request, with the nonce it waits for
     tree = ast.parse((SRC / "rotation.py").read_text(encoding="utf-8"))

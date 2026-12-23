@@ -370,6 +370,92 @@ def test_the_image_owns_the_mount_points_that_patchbay_writes():
     assert re.search(r"chown 0:10001 /run/patchbay/link /run/patchbay/link-config-backup", text)
 
 
+DOCKERFILES = {"patchbay": "Dockerfile", "patchbay-monitor": "images/monitor/Dockerfile",
+               "patchbay-config-backup": "images/config-backup/Dockerfile"}
+# (volume, image) pairs whose image has no mount point with the volume's owner, and why
+# nothing goes wrong. Podman gives an empty volume to root, or to the container's user,
+# when such an image mounts it (#438, #671).
+NO_MOUNT_POINT = {
+    ("engine-secrets", "mariadb"): "an upstream image; init has written the password into the "
+                                   "volume before it starts, and Podman leaves a volume with files alone",
+    ("configs", "patchbay"): "the config backup engine owns it, and its start sets the owner "
+                             "and mode each time (images/config-backup/entrypoint.sh)",
+    ("configs", "patchbay-config-backup"): "upstream's own folder, which its Dockerfile doesn't make",
+}
+
+
+def _mount_points(dockerfile: str) -> dict[str, tuple[str, str]]:
+    """The folders that a Dockerfile makes: path -> (owner, mode)."""
+    modes, owners = {}, {}
+    for line in dockerfile.replace("\\\n", " ").splitlines():
+        if not line.startswith("RUN "):
+            continue
+        for cmd in line[4:].split("&&"):
+            word = cmd.split()
+            if word[:2] == ["mkdir", "-m"]:
+                modes.update(dict.fromkeys(word[3:], word[2]))
+            elif word[:1] == ["chown"]:
+                owner = word[1].replace("patchbay:patchbay", "10001:10001")
+                owners.update(dict.fromkeys(word[2:], owner))
+    return {path: (owners.get(path, "0:0"), mode) for path, mode in modes.items()}
+
+
+def _shared_volumes(template: str) -> dict[str, dict[str, str]]:
+    """The named volumes that more than one image mounts: volume -> image -> path."""
+    mounts: dict[str, dict[str, str]] = {}
+    for svc in gen.load_yaml(gen.render("full", template))["services"].values():
+        image = re.sub(r":.*", "", svc["image"].rpartition("/")[2])
+        for entry in svc.get("volumes") or []:
+            source, path = re.sub(r"\$\{\w+:-([\w-]+)\}", r"\1", entry).split(":")[:2]
+            mounts.setdefault(source, {})[image] = path
+    return {v: by for v, by in mounts.items() if len(by) > 1}
+
+
+def _mount_point_problems(template: str, dockerfiles: dict[str, str]) -> list[str]:
+    points = {image: _mount_points(text) for image, text in dockerfiles.items()}
+    out = []
+    for volume, images in _shared_volumes(template).items():
+        found = {image: points.get(image, {}).get(path) for image, path in images.items()
+                 if (volume, image) not in NO_MOUNT_POINT}
+        out += [f"{image} has no {images[image]} for the volume {volume}"
+                for image, point in found.items() if point is None]
+        if len(set(found.values()) - {None}) > 1:
+            out.append(f"the images disagree on the volume {volume}: {found}")
+    return out
+
+
+def test_every_image_that_shares_a_volume_has_its_mount_point():
+    """Any container can be the first to mount a new volume, and Podman 5 sets an empty
+    one's owner again at each start, so each image needs the folder, with one owner and
+    mode in all of them (#438, #671)."""
+    template = TEMPLATE.read_text()
+    files = {image: (ROOT / path).read_text() for image, path in DOCKERFILES.items()}
+    shared = _shared_volumes(template)
+    assert set(shared) == {"requests", "requests-config-backup", "link", "link-config-backup",
+                           "configs", "engine-secrets"}
+    assert _mount_point_problems(template, files) == []
+    # each exception is a pair that exists and still has no folder
+    for volume, image in NO_MOUNT_POINT:
+        assert _mount_points(files.get(image, "")).get(shared[volume][image]) is None, (volume, image)
+    # what patchbay writes and its engines read is patchbay's
+    assert _mount_points(files["patchbay-monitor"])["/run/patchbay/requests"] == ("10001:10001", "700")
+
+
+@pytest.mark.parametrize("old,new,want", [
+    ("mkdir -m 700 /run/patchbay/requests /run/patchbay/engine", "mkdir -m 700 /run/patchbay/engine",
+     "patchbay-monitor has no /run/patchbay/requests for the volume requests"),
+    ("chown 10001:10001 /run/patchbay/requests /run/patchbay/engine", "chown 10001:10001 /run/patchbay/engine",
+     "the images disagree on the volume requests"),
+    ("mkdir -m 700 /run/patchbay/requests", "mkdir -m 755 /run/patchbay/requests",
+     "the images disagree on the volume requests"),
+])
+def test_a_missing_or_different_mount_point_is_named(old, new, want):
+    files = {image: (ROOT / path).read_text() for image, path in DOCKERFILES.items()}
+    assert old in files["patchbay-monitor"]
+    files["patchbay-monitor"] = files["patchbay-monitor"].replace(old, new)
+    assert any(p.startswith(want) for p in _mount_point_problems(TEMPLATE.read_text(), files))
+
+
 def test_the_release_attaches_the_files_and_the_unit_bundle():
     text = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     assert ('gh release upload "$TAG" compose.yaml compose.app.yaml patchbay-quadlet.tar.gz'

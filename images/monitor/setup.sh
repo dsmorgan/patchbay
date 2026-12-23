@@ -74,6 +74,8 @@
 #     in the link folder, with the link file's owner and mode; and the
 #     removal of the request, the one file that holds a secret, once the
 #     state file says how it ended.
+#   - at a start, the owner and mode of the requests folder, when they aren't
+#     patchbay's (#671): the folder itself, never anything in it.
 #   - at a start, when the engine's database refuses the password file
 #     (#404): a state file in the link folder that says so, with the link
 #     file's owner and mode, which the next start that signs in removes. The
@@ -98,6 +100,7 @@ wait_s=5                               # between checks
 api_wait_s=1800                        # for the engine's API: a first start migrates
 discovery_wait_s=900                   # in the dispatcher, for the setting
 requests_dir=/run/patchbay/requests    # what patchbay asks (#353); only an SNMP request goes from here
+mounts=/proc/self/mountinfo            # which volumes this container has, and how
 serve_s=10                             # between looks at the requests folder
 db_wait_s=120                          # at a start, for the engine's database
 rotate_wait_s=180                      # in the dispatcher, for a password change under way
@@ -107,7 +110,7 @@ rotate_php=/usr/local/lib/patchbay/rotate-db.php
 snmp_php=/usr/local/lib/patchbay/rotate-snmp.php
 snmp_fresh_s=900                       # an SNMP request older than this never applies (#415)
 snmp_give_up_s=3600                    # a change that never finishes ends as failed after this
-requester=10001                        # patchbay's uid: the owner of an SNMP request
+requester=10001                        # patchbay's uid and gid: the owner of the requests folder, and of an SNMP request
 db_state=$link_dir/monitor-db-state.json     # the database refuses the password file (#404)
 config_cache=/opt/librenms/bootstrap/cache/config.php  # upstream's cached config, with the password
 
@@ -140,6 +143,36 @@ ensure_link_dir() {
     else
         log "couldn't set the owner and mode of $link_dir (it is: $was): run the setup as root"
         return 1
+    fi
+}
+
+# requests_mount: how the requests volume is mounted here, "rw" or "ro", or
+# nothing when it isn't. The image has the folder either way (#671), so the
+# folder alone says nothing.
+requests_mount() {
+    awk -v dir="$requests_dir" '$5 == dir { split($6, o, ","); how = o[1] } END { print how }' "$mounts" 2>/dev/null || true
+}
+
+# ensure_requests_dir: the requests folder is patchbay's, uid and gid 10001,
+# mode 0700, or patchbay can't ask for anything. Podman 5 can give an empty
+# volume to root when an image without the folder mounts it (#671), so each
+# start of the engine sets it again, and says so when it had to. patchbay
+# writes what is in the folder, so this changes the folder alone, never a name
+# in it. patchbay can't put a link in the folder's place: the folder is a
+# mount point in this container's own /run/patchbay, which is root's. The
+# check for a link is for a hand-made mount. An older stack file mounts the
+# volume read-only: then this only says what is wrong.
+ensure_requests_dir() {
+    how=$(requests_mount)
+    [ -n "$how" ] && [ ! -L "$requests_dir" ] && [ -d "$requests_dir" ] || return 0
+    was=$(stat -c '%u %g %a' "$requests_dir" 2>/dev/null || echo unknown)
+    [ "$was" != "$requester $requester 700" ] || return 0
+    if [ "$how" != rw ]; then
+        log "$requests_dir isn't patchbay's alone (it is: $was), and this container mounts it read-only: refresh the stack file"
+    elif chmod 0700 "$requests_dir" && chown -h "$requester:$requester" "$requests_dir"; then
+        log "set the owner and mode of $requests_dir to $requester:$requester, 0700 (it was: $was)"
+    else
+        log "couldn't set the owner and mode of $requests_dir (it is: $was): patchbay can't ask for a rotation"
     fi
 }
 
@@ -833,7 +866,7 @@ rotate_snmp_locked() {
 # descriptor 9 for the lock, and a work folder
 serve_prepare() {
     [ -d "$link_dir" ] || return 1
-    if [ ! -d "$requests_dir" ]; then
+    if [ -z "$(requests_mount)" ]; then
         log "no requests volume at $requests_dir: rotation from Ops is off"
         return 1
     fi
@@ -867,6 +900,7 @@ serve() {
 # Without a database that takes its password, the engine's API never answers:
 # the setup would only wait, then log a fallback that can't work either.
 start() {
+    ensure_requests_dir     # first: the setup below can wait for half an hour
     if check_db; then
         sh "$0" setup || true
     else
