@@ -263,7 +263,7 @@ def poll_mode(collector: Collector, settings: Settings) -> str | None:
         return None
     try:
         mode = fn(settings)
-    except Exception:
+    except PLUGIN_ERRORS:
         return None
     return mode[:40] if isinstance(mode, str) and mode else None
 

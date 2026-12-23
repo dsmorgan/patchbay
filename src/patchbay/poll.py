@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
 from . import alerting, db, dns_fallback, managed, settings_store, source_kinds
-from .collectors import poll_mode
+from .collectors import PLUGIN_ERRORS, log_plugin_error, poll_mode
 from .config import Settings, environment, load_settings
 from .sources import hide
 from .vault import KeyProblem, protect_webhooks
@@ -320,10 +320,16 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
             db.record_source_success(conn, name, began)
             db.record_poll_time(conn, name, time.monotonic() - started,
                                 mode=poll_mode(collector, settings))
-        except Exception as e:  # one failing source must not block the others
+        except PLUGIN_ERRORS as e:  # one failing source must not block the others
             _rollback(conn)  # ...and must not commit half a collection
-            # error text can echo a source URL with its credentials
-            report.say(f"[fail] {name}: {hide(str(e), settings, name)}", err=True)
+            if isinstance(e, SystemExit):
+                # only a plugin exits. Its message can hold a credential that
+                # `hide` doesn't know, so nothing shows it
+                log_plugin_error("collector %r: collect() called sys.exit()", name, e)
+                why = "the plugin called sys.exit() (the server log has more)"
+            else:   # error text can echo a source URL with its credentials
+                why = hide(str(e), settings, name)
+            report.say(f"[fail] {name}: {why}", err=True)
             ok = False
             record_failure(name, collector, started)
             continue

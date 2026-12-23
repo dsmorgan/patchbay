@@ -569,7 +569,8 @@ address and credential. Say in your README what it connects to.
 
 A plugin that raises when it's imported or created is reported and skipped, so
 it can't stop the poll. One whose `configured()` raises, or calls `sys.exit()`,
-isn't polled until the check works again. The log and the page name the
+isn't polled until the check works again. A `collect()` that calls `sys.exit()`
+counts as a failed poll of your source, like any other exception. The log and the page name the
 exception's class and never its message, which can hold a credential.
 patchbay also doesn't load a plugin that has no `configured` or `collect`
 method, takes a [name it can't

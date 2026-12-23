@@ -1356,7 +1356,11 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     # switch ports that lead through a pass-through (#642). A port declared to
     # feed an unmanaged switch leads to that switch
     quiet = Quiet(conn)
-    through = passthroughs.far_ends(conn, lambda row: _outlived(row, quiet))
+    # A pass-through lasts EVIDENCE_TTL, also a hypervisor's: it is set up, and
+    # doesn't come and go as a hint does
+    through = passthroughs.far_ends(
+        conn, lambda row: _past(row, EVIDENCE_TTL) and not quiet.keeps(row),
+        lambda row: _outlived(row, quiet))
     for _, ddev, diface in declared or []:
         through.pop((ddev, diface), None)
     passthroughs.withdraw(conn, through)
@@ -2184,11 +2188,14 @@ class Quiet:
         return bool(self.quiet.intersection(ends)) and self.names.issuperset(ends)
 
 
+def _past(row: sqlite3.Row, ttl: float) -> bool:
+    return (row["last_seen"] or 0) < db.now() - ttl
+
+
 def _past_ttl(row: sqlite3.Row, links: LinkSources) -> bool:
     """Whether a discovered link row has gone unreported for longer than
     its source's TTL."""
-    ttl = HINT_TTL if row["source"] in links.hint else EVIDENCE_TTL
-    return (row["last_seen"] or 0) < db.now() - ttl
+    return _past(row, HINT_TTL if row["source"] in links.hint else EVIDENCE_TTL)
 
 
 def _outlived(row: sqlite3.Row, quiet: Quiet) -> bool:

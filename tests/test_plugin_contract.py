@@ -369,6 +369,17 @@ def test_a_cable_sources_pass_through_places_the_hosts(install, conn):
     assert conn.execute("SELECT COUNT(*) FROM endpoints WHERE device = 'plc-b'").fetchone()[0] == 5
 
 
+@pytest.mark.parametrize("kind", ["cable", "hypervisor"])
+def test_a_pass_through_lasts_two_hours_whatever_the_kind(install, conn, kind):
+    """A hypervisor's hint lasts a day, and its pass-through doesn't."""
+    network(conn)
+    cycle(conn, plugin(kind=kind))
+    for hours, left in ((1.9, 1), (2.1, 0)):
+        conn.execute("UPDATE passthroughs SET last_seen = ?", (pdb.now() - hours * 3600,))
+        nm.normalize(conn)
+        assert conn.execute("SELECT COUNT(*) FROM passthroughs").fetchone()[0] == left
+
+
 def test_the_legend_leaves_out_a_cable_source_without_links(install, conn):
     network(conn)
     install(ex.ExampleCable())
@@ -585,6 +596,52 @@ def test_a_plugin_that_raises_stops_nothing(install, clean_env, tmp_path, monkey
     seen = caplog.text + "".join(capsys.readouterr()) + "".join(r.text for r in texts)
     assert "hunter2" not in seen
     assert caplog.text.count(type(error).__name__ + "\n") == 1     # once, not per page
+
+
+def test_a_plugin_that_exits_while_it_collects_fails_alone(
+        install, clean_env, tmp_path, monkeypatch, caplog, capsys):
+    from patchbay import alerting, cli, web
+
+    def collect(self, settings, conn):
+        pdb.upsert_device(conn, name="half-done", source=self.name)
+        raise SystemExit(message)
+
+    message = "token hunter2"      # not in the traceback's source line
+    ran = []
+    run = alerting.run
+    monkeypatch.setattr(alerting, "run", lambda *a, **k: ran.append(1) or run(*a, **k))
+    conn = fresh(tmp_path / "test.db")
+    # it's polled before example-wifi
+    install(plugin(collect=collect, poll_mode=collect), ex.ExampleController())
+    monkeypatch.setattr("sys.argv", ["patchbay", "poll"])
+    assert cli.main() == 1
+    assert ran == [1]
+    names = {r[0] for r in conn.execute("SELECT name FROM devices")}
+    assert "ap1" in names and "half-done" not in names
+    fresh_ = attention.source_freshness(conn, load_settings())
+    assert (fresh_["example-plc"].stale, fresh_["example-wifi"].stale) == (True, False)
+    out = capsys.readouterr()
+    assert "[fail] example-plc: the plugin called sys.exit()" in out.out + out.err
+    # the lease is free again, and the web process survives its own poll
+    client = TestClient(web.app)
+    page = client.post("/ops/poll", headers={"Origin": "http://testserver"})
+    assert page.status_code == 200 and "called sys.exit()" in page.text
+    assert client.get("/ops").status_code == 200
+    seen = out.out + out.err + caplog.text + page.text + "".join(capsys.readouterr())
+    assert "hunter2" not in seen
+
+
+def test_ctrl_c_while_a_plugin_collects_still_stops_the_poll(install, conn):
+    def stop(*args):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        cycle(conn, plugin(collect=stop))
+
+
+def test_a_poll_mode_that_exits_is_no_mode():
+    def leave(*args):
+        raise SystemExit(1)
+    assert collectors.poll_mode(plugin(poll_mode=leave), None) is None
 
 
 def test_a_check_that_works_again_is_logged_again_when_it_fails(monkeypatch, caplog):
