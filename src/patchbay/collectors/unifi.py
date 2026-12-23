@@ -334,26 +334,16 @@ class UnifiCollector:
         # removed there stayed on every page with frozen status forever.
         # Scoped to rows this collector owns (a merged record whose
         # primary source is librenms is that collector's to retire), and
-        # guarded on a non-empty listing like every other prune. Stored
-        # names are post-normalize canonical, so match both forms.
+        # guarded on a non-empty listing like every other prune.
         if devices:
-            from ..normalize import canonical_name
             seen: set[str] = set()
             for d in devices:
                 n = d.get("name") or d.get("mac")
                 if n and d.get("type") in ("usw", "uap"):
-                    seen |= {n, canonical_name(n)}
-            if seen:
-                where = (f"source = ? AND role IN ('ap', 'switch') "
-                         f"AND name NOT IN ({','.join('?' * len(seen))})")
-                args = (NAME, *sorted(seen))
-                gone = [r[0] for r in conn.execute(
-                    f"SELECT name FROM devices WHERE {where}", args)]
-                conn.execute(f"DELETE FROM devices WHERE {where}", args)
-                # ...and their link rows (#549), before the uplinks below
-                # bring back any that a device still reports
-                from ..normalize import forget_links
-                forget_links(conn, gone)
+                    seen.add(n)
+            # before the uplinks below, which bring back any link that a device
+            # still reports
+            db.retire_devices(conn, source=NAME, keep=seen, roles=("ap", "switch"))
 
         # uplink_remote_port is a port index; resolve it through the
         # upstream switch's port_table so a renamed port still matches
@@ -366,7 +356,7 @@ class UnifiCollector:
                            source=NAME)
 
         db.save_raw(conn, source=NAME, endpoint="stat/sta", payload=clients)
-        fdb_rows: list[tuple[str, str, str]] = []
+        fdb_rows: list[dict] = []
         sightings: list[tuple[str, str | None, str | None]] = []
         # a client's IPv6 addresses, from a controller that reports them
         # (#579): shown on the pages, never judged
@@ -405,18 +395,15 @@ class UnifiCollector:
                     sw_name = sw_mac_to_name.get(sw_mac)
                     port_name = sw_port_names.get(sw_name or "", {}).get(sw_port_idx)
                     if sw_name and port_name:
-                        fdb_rows.append((sw_name, port_name, mac))
+                        fdb_rows.append({"device": sw_name, "interface": port_name,
+                                         "mac": mac})
         # the controller's address for a client is snooped: drift ranks it
         # below the firewall's lease and ARP rows for the address (#198)
         db.save_sightings(conn, source=NAME, kind="client", rows=sightings)
         db.save_addresses(conn, source=NAME, how="client", rows=v6_rows,
                           macs=v6_macs)
         if clients:  # same empty-response guard as librenms fdb
-            conn.execute("DELETE FROM fdb WHERE source = 'unifi'")
-            conn.executemany(
-                "INSERT OR IGNORE INTO fdb (device, interface, mac, source) VALUES (?, ?, ?, 'unifi')",
-                fdb_rows,
-            )
+            db.save_mac_table(conn, source=NAME, rows=fdb_rows)
             # a client absent from the controller's current wireless stations
             # is no longer on any of these APs: clear the stale AP
             # attribution but keep the endpoint — its identity (and any
@@ -424,21 +411,8 @@ class UnifiCollector:
             # laptop that went wired kept counting as a wireless client
             # until the endpoint TTL fired.
             # one listed as wired is on none of them either
-            seen_macs = {(c.get("mac") or "").lower() for c in clients
-                         if not c.get("is_wired")}
-            ap_names = [d["name"] for d in conn.execute(
-                "SELECT name FROM devices WHERE source = ? AND role = 'ap'",
-                (NAME,))]
-            if ap_names:
-                q = ",".join("?" * len(ap_names))
-                stale = [r["mac"] for r in conn.execute(
-                    f"SELECT mac FROM endpoints WHERE device IN ({q})",
-                    ap_names) if r["mac"] not in seen_macs]
-                if stale:
-                    qm = ",".join("?" * len(stale))
-                    conn.execute(
-                        f"UPDATE endpoints SET device = NULL, interface = NULL "
-                        f"WHERE mac IN ({qm})", stale)
+            db.retire_clients(conn, source=NAME, keep=[
+                c["mac"] for c in clients if c.get("mac") and not c.get("is_wired")])
         parts = []
         if n_switches:
             parts.append(counted(n_switches, "switch", "switches"))
