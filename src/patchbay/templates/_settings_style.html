@@ -122,6 +122,11 @@
   .ed.source:not(:has([data-f=verify] option[value=file]:checked)) .ca { display: none; }
   .ed.source .check, .devform .check { display: block; font-size: 0.82rem; margin-top: 0.4rem; }
   .devform td .check { margin-top: 0; }
+  /* a plugin's fields (#644): help below some of them would push the inputs of a line apart */
+  .ed.source .own > :is(input, select) { margin-top: 0; }
+  .ed.source .own input[type=checkbox] { width: auto; }
+  .ed.source .own.switch { flex-basis: 100%; }
+  .ed.source .own .check { margin-top: 0; color: var(--ink); }
   /* An add or edit form that posts a page: the same frame as the editor that the script opens
      (.ed), so every add reads one way (#542). A pill (.adder summary) opens it, and without a
      script it still opens, because it is a details. */

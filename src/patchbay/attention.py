@@ -143,8 +143,9 @@ def configured_sources(settings) -> list[str]:
 
     out = [name for name, collector in all_collectors().items()
            if check_configured(name, collector, settings)[0]]
-    # one whose credential can't be read is failing, not removed
-    return sorted({*out, *getattr(settings, "unusable", ())})
+    # one whose credential can't be read, or whose settings aren't complete, is
+    # failing, not removed
+    return sorted({*out, *getattr(settings, "unusable", ()), *getattr(settings, "incomplete", ())})
 
 
 def source_freshness(conn: sqlite3.Connection, settings=None, *,

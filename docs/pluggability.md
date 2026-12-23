@@ -100,7 +100,7 @@ itself ([collectors/\_\_init\_\_.py](../src/patchbay/collectors/__init__.py)):
 ```python
 class Collector(Protocol):
     name: str
-    # optional: kind, title, contract_version
+    # optional: kind, title, contract_version, settings_fields
     def configured(self, settings: Settings) -> bool: ...
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
         """Run one poll cycle; returns a short human-readable summary."""
@@ -127,7 +127,8 @@ authoring guide):
   discovered at startup, and listed, with any load error, on Settings > Sources.
   To add one to the container, see [Install a plugin](deployment.md#install-a-plugin). It is
   trusted code: it can read everything that patchbay can.
-  Your env vars are your own, read via `os.environ`.
+  It declares its settings, and patchbay shows the form and encrypts the secrets
+  ([Declare your settings](collectors.md#declare-your-settings)).
 - **In-tree**: new module in `src/patchbay/collectors/` with `name`, `kind`, `title`,
   `configured()`, `collect()`; add its address,
   credential, and env vars to `SOURCES` in `sources.py`, its inputs to `source_view.py`,

@@ -460,7 +460,7 @@ OWN_SECTIONS = {
 
 def title(name: str) -> str:
     """A setting's name on the page; anything else as it is."""
-    if name in ("sources", store.CREDENTIAL):       # source_view.py has their inputs
+    if name in (*store.SOURCE_SETTINGS, store.CREDENTIAL):       # source_view.py has their inputs
         return "Data sources"
     if name == "mcp_token":
         return "MCP token"

@@ -1,0 +1,805 @@
+"""A plugin's declared settings (#644, ADR-0008): the form, the encrypted
+credential, version changes, the settings file, and that the rules of ADR-0005
+hold for a plugin as they do for a built-in source. tests/test_sources.py has
+the built-in sources'. Every credential here is fake, and every server is this
+test's own."""
+from __future__ import annotations
+
+import html
+import json
+import re
+import sqlite3
+import sys
+import time
+import uuid
+from importlib import metadata
+from pathlib import Path
+
+import pytest
+
+from patchbay import (cli, collectors, db as pdb, limits, plugin_settings as ps,
+                      settings_store as store, source_check, source_view, sources, vault)
+from patchbay.config import environment, load_settings
+from patchbay.plugin_settings import Address, Choice, Secret, Switch, Text
+from tests.example_settings_plugin import ExampleIpam
+from tests.test_plugin_contract import Ep
+from tests.test_settings import (client, history, path, raises, settings_text,  # noqa: F401
+                                 settings_toml, start, stored)
+from tests.test_sources import DRIPS, Stub, opened, post, serve_raw, shown, stub  # noqa: F401
+from tests.test_sources import test_connection as check_connection
+
+check_connection.__test__ = False
+NAME = "example-ipam"
+TOKEN, OTHER = "FAKE-plug1n-canary", "FAKE-0ther-plugin-canary"
+URL = "https://ipam.example.net"
+SUBNETS = [{"cidr": "192.0.2.0/24", "description": "servers"}]
+
+
+@pytest.fixture()
+def use(monkeypatch, clean_env):
+    """use(plugin, ...) makes these the installed plugins; use() removes them."""
+    built_in = collectors.built_in_collectors()
+
+    def do(*plugins):
+        monkeypatch.setattr(collectors, "_REGISTRY", dict(built_in))
+        monkeypatch.setattr(collectors, "_DECLARED", {})
+        monkeypatch.setattr(collectors, "_PLUGINS", [])
+        monkeypatch.setattr(collectors, "_discovered", False)
+        monkeypatch.setattr(metadata, "entry_points", lambda group: [Ep(p) for p in plugins])
+        return collectors.plugins()
+    return do
+
+
+@pytest.fixture()
+def really(monkeypatch, clean_env, tmp_path):
+    """really(source) installs a package with this code, or the example's, so
+    that another process finds it too."""
+    built_in, n = collectors.built_in_collectors(), []
+
+    def do(code=None):
+        code = code or Path(sys.modules[ExampleIpam.__module__].__file__).read_text()
+        n.append(1)
+        module = f"example_ipam_{uuid.uuid4().hex}"     # no test may import another's
+        site = tmp_path / f"site{len(n)}"
+        info = site / f"{module}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (site / f"{module}.py").write_text(code)
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {module}\nVersion: 1.0\n")
+        (info / "entry_points.txt").write_text(
+            f"[patchbay.collectors]\nipam = {module}:ExampleIpam\n")
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setattr(collectors, "_REGISTRY", dict(built_in))
+        monkeypatch.setattr(collectors, "_DECLARED", {})
+        monkeypatch.setattr(collectors, "_PLUGINS", [])
+        monkeypatch.setattr(collectors, "_discovered", False)
+        assert [p["error"] for p in collectors.plugins() if p["name"] == "ipam"] == [""]
+    return do
+
+
+def version(*fields, **attrs):
+    """Another version of the example, with these fields."""
+    return type("Later", (ExampleIpam,), {"settings_fields": fields, **attrs})()
+
+
+def save(client, url="/settings/source", name=NAME, /, **own):
+    """Save with these of the plugin's own inputs, and patchbay's as `_note`."""
+    r = post(client, name, url, **{k[1:] if k[0] == "_" else f"own.{k}": v for k, v in own.items()})
+    return r
+
+
+def saved(client, **more):
+    r = save(client, **{"address": URL, "token": TOKEN, "family": "all", **more})
+    assert r.status_code == 200, r.text
+
+
+def errors(r):
+    assert r.status_code == 400, r.text
+    return r.json()["detail"]["errors"]
+
+
+def entry(path):
+    return next(iter(stored(path).doc.get("plugins", ())), None)
+
+
+def credential(path, name=NAME):
+    return vault.Vault(environment()).open(sources.target(entry(path)),
+                                           stored(path).credentials[name][0])
+
+
+def values():
+    return dict(load_settings().values_for(NAME))
+
+
+def poll(path):
+    """One poll of what is set up, as the poller does it."""
+    from patchbay import poll as p
+    s, report = load_settings(), p.Report()
+    with pdb.connect(path) as c:
+        p.run_cycle(c, s, collectors.available(s), report,
+                    configured=list(collectors.available(s)), full=True)
+        c.commit()
+    return "\n".join(report.lines)
+
+
+def everything(path, client, tmp_path, capsys):
+    """Every text that patchbay makes: pages, files, output, and the database."""
+    import patchbay.web as web
+
+    capsys.readouterr()
+    urls = ("/", "/ops", "/ops?tab=collect", "/configs", "/alerts", "/drift", "/topology",
+            "/routed", "/patchpanel", "/vlans", "/ports", "/clients", "/guests", "/snapshots",
+            "/backups", "/api/freshness", f"/settings/search?q={NAME}", "/ops/support-bundle",
+            "/settings/export/settings.toml", "/settings/file")
+    # these two are for a signed-in session only, whatever the override says
+    client.app.dependency_overrides[web._backup_download_gate] = lambda: None
+    try:
+        answers = {u: client.get(u) for u in urls}
+    finally:
+        client.app.dependency_overrides.clear()
+    assert {u for u, r in answers.items() if r.status_code != 200} == set()
+    texts = {u: r.content.decode("latin-1") for u, r in answers.items()}
+    texts["settings"] = settings_text(client)
+    cli.main(["settings", "export"])
+    cli.main(["snapshot", "--out", str(tmp_path / "s.html")])
+    texts |= {"output": "".join(capsys.readouterr()), "snapshot": (tmp_path / "s.html").read_text(),
+              "history": repr(history(path)), "stored": repr(stored(path)),
+              "settings object": repr(load_settings().plugins)}
+    with sqlite3.connect(path) as c:
+        texts["dump"] = "\n".join(c.iterdump())
+    for f in Path(path).parent.iterdir():
+        if f.is_file():
+            texts[f.name] = f.read_bytes().decode("latin-1")
+    return texts
+
+
+# --- add, test, edit, and remove one, with no variable and no restart -----------------
+
+def test_a_plugin_is_added_tested_edited_and_removed_on_the_page(
+        opened, client, really, stub, tmp_path, capsys, caplog):
+    really()
+    start(opened)
+    body = client.get("/settings/sources").text
+    assert '<template data-kind="example-ipam"' in body and "select Add a source" in body
+    assert collectors.available(load_settings()) == {}
+    stub.body = SUBNETS
+    typed = {"address": stub.url, "token": TOKEN, "tenant": "red", "family": "v4", "archived": "on"}
+    r = save(client, "/settings/source/test", **typed)
+    assert r.json() == {"ok": True, "connected": True,
+                        "message": "Connected. Example IPAM answered."}
+    assert entry(opened) is None and len(stub.seen) == 1
+    assert save(client, **typed, _note="mine").status_code == 200
+    assert entry(opened) == {"source": NAME, "note": "mine", "settings": {
+        "address": stub.url, "tenant": "red", "family": "v4", "archived": True}}
+    assert credential(opened) == {"token": TOKEN}
+    assert f"{NAME}: 1 subnets" in poll(opened)
+    method, url, headers, _ = stub.seen[-1]
+    assert (method, url) == ("GET", "/subnets?tenant=red&family=v4&archived=yes")
+    assert headers["X-Token"] == TOKEN
+    row = shown(client)[NAME]
+    assert row["inputs"] == {"own.address": stub.url, "own.tenant": "red", "own.family": "v4",
+                             "own.archived": "on", "verify": "", "ca_file": "", "note": "mine"}
+    assert "Tenant: red" in row["row"] and "Addresses to read: IPv4 only" in row["row"]
+    # the note alone keeps the credential
+    assert save(client, _note="new").status_code == 200 and credential(opened) == {"token": TOKEN}
+    assert save(client, tenant="", token=OTHER).status_code == 200
+    poll(opened)
+    assert stub.seen[-1][2]["X-Token"] == OTHER and "tenant=&" in stub.seen[-1][1]
+    for where, text in everything(opened, client, tmp_path, capsys).items():
+        assert TOKEN not in text and OTHER not in text, where
+    assert TOKEN not in caplog.text
+    says = [h for h in history(opened) if h["setting"] == store.CREDENTIAL]
+    assert "Example IPAM: credential saved" in html.unescape(settings_text(client))
+    assert says and TOKEN not in repr(says)
+    r = client.post("/settings/source/delete", json={"source": NAME, "id": shown(client)[NAME]["id"]})
+    assert r.status_code == 200 and entry(opened) is None and not stored(opened).credentials
+    assert collectors.available(load_settings()) == {}
+    assert NAME not in shown(client)
+
+
+def test_each_kind_still_has_one_entry(opened, client, use):
+    use(ExampleIpam)
+    saved(client)
+    r = client.post("/settings/source", json={"source": NAME, "id": None, "inputs": {
+        "own.address": "https://two.example.net", "own.token": OTHER, "own.family": "all"}})
+    assert r.status_code == 409 and len(stored(opened).doc["plugins"]) == 1
+    with pytest.raises(store.BadSettings):
+        store.from_toml(f'[[plugins]]\nsource = "{NAME}"\n' * 2)
+    template = client.get("/settings/sources").text
+    assert f'<option value="{NAME}">' not in template
+
+
+def test_the_values_are_read_only_and_none_until_set(opened, client, use):
+    use(ExampleIpam)
+    assert values() == {}
+    saved(client)
+    assert values() == {"address": URL, "token": TOKEN, "tenant": None, "family": "all",
+                        "archived": False}
+    with pytest.raises(TypeError):
+        load_settings().values_for(NAME)["address"] = "x"
+    assert dict(load_settings().values_for("librenms")) == {}
+    assert TOKEN not in repr(load_settings().plugins)
+
+
+def test_a_plugins_own_check_runs_only_with_complete_settings(opened, client, use):
+    seen = []
+
+    def configured(self, settings):
+        seen.append(settings.values_for(NAME)["address"])
+        return False
+    use(version(*ExampleIpam.settings_fields, configured=configured))
+    client.get("/settings/sources")
+    assert seen == []
+    saved(client)
+    assert NAME not in collectors.available(load_settings()) and set(seen) == {URL}
+
+
+# --- rule 5: where the credential may go ------------------------------------------------
+
+CHANGES = [{"address": "https://evil.example.net"}, {"tenant": "x"}, {"family": "v4"},
+           {"archived": "on"}, {"_verify": "off"}]
+
+
+@pytest.mark.parametrize("url", ["/settings/source", "/settings/source/test"])
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_changed_setting_or_check_needs_the_credential_again(
+        opened, client, use, monkeypatch, change, url):
+    use(ExampleIpam)
+    saved(client)
+    monkeypatch.setattr(source_check, "run", raises(AssertionError("connected")))
+    r = save(client, url, **change)
+    assert errors(r) == {"own.token": source_view.AGAIN_PLUGIN}
+    assert entry(opened)["settings"]["address"] == URL and credential(opened) == {"token": TOKEN}
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_entering_it_again_is_enough(opened, client, use, change):
+    use(ExampleIpam)
+    saved(client)
+    assert save(client, **change, token=OTHER).status_code == 200
+    assert credential(opened) == {"token": OTHER} and values()["token"] == OTHER
+
+
+def test_the_credential_is_encrypted_for_every_setting(opened, client, use):
+    """Someone who can write to the database can't point it elsewhere."""
+    use(ExampleIpam)
+    saved(client)
+    with sqlite3.connect(opened) as c:
+        c.execute("UPDATE settings SET entry = replace(entry, 'ipam.example', 'evil.example') "
+                  "WHERE setting = 'plugins'")
+    s = load_settings()
+    assert NAME in s.unusable and not s.values_for(NAME)
+    assert "can't read its saved credential" in poll(opened)
+    assert "enter it again" in shown(client)[NAME]["row"]
+
+
+def test_a_stricter_check_keeps_the_credential(opened, client, use):
+    use(ExampleIpam)
+    saved(client, _verify="off")
+    assert load_settings().verify_for(NAME) is False
+    assert save(client, _verify="on").status_code == 200
+    assert load_settings().verify_for(NAME) is True and credential(opened) == {"token": TOKEN}
+
+
+def test_poll_client_uses_the_sources_own_check(opened, client, use, monkeypatch):
+    use(ExampleIpam)
+    saved(client, _verify="off")
+    seen = []
+    monkeypatch.setattr(limits.httpx, "Client", lambda **k: seen.append(k["verify"]))
+    limits.poll_client(load_settings(), NAME, timeout=1)
+    assert seen == [False]
+
+
+def test_the_settings_file_on_the_page_cant_move_a_credential(opened, client, use):
+    use(ExampleIpam)
+    saved(client)
+    settings_toml(opened, f'[[plugins]]\nsource = "{NAME}"\n'
+                          '[plugins.settings]\naddress = "https://evil.example.net"\nfamily = "all"\n')
+    pick = re.search(r'class="import" value="([^"]*)"', client.get("/settings/file").text)[1]
+    r = client.post("/settings/import", json={"picks": [html.unescape(pick)]})
+    assert r.status_code == 409, r.text
+    assert entry(opened)["settings"]["address"] == URL
+
+
+def test_an_optional_secret_can_be_removed(opened, client, use):
+    use(version(Address("address", "Address"), Secret("user", "User"),
+                Secret("pin", "PIN", required=False)))
+    assert save(client, address=URL, user="u", pin=TOKEN).status_code == 200
+    assert credential(opened) == {"user": "u", "pin": TOKEN}
+    assert 'data-f="drop.pin"' in client.get("/settings/sources").text
+    assert "own.pin" in errors(save(client, pin=OTHER, **{"_drop.pin": "on"}))
+    assert save(client, **{"_drop.pin": "on"}).status_code == 200
+    assert credential(opened) == {"user": "u"} and values()["pin"] is None
+    # a change that needs everything again deletes what was left empty
+    assert save(client, pin=TOKEN).status_code == 200
+    assert save(client, address="https://b.example.net", user="u2").status_code == 200
+    assert credential(opened) == {"user": "u2"}
+
+
+# --- who may edit ------------------------------------------------------------------------
+
+def test_without_sign_in_nobody_edits_a_plugin_on_the_page(path, client, use):
+    use(ExampleIpam)
+    start(path)
+    body = client.get("/settings/sources").text
+    assert '<template data-kind' not in body and "not set up" in body
+    for url in ("/settings/source", "/settings/source/delete", "/settings/source/test"):
+        r = client.post(url, json={"source": NAME, "id": None, "inputs": {
+            "own.address": URL, "own.token": TOKEN}})
+        assert r.status_code == 403 and TOKEN not in r.text
+    assert entry(path) is None
+
+
+def test_without_sign_in_an_import_sets_a_plugin_up(path, client, use, clean_env):
+    """The env file still owns the built-in sources, and they stay there."""
+    use(ExampleIpam)
+    clean_env.setenv("LIBRENMS_URL", "https://librenms.example.net")
+    clean_env.setenv("LIBRENMS_TOKEN", "t")
+    clean_env.setenv("MY_IPAM_PASSWORD", TOKEN)
+    start(path)
+    f = settings_toml(path, FILE)
+    assert cli.main(["settings", "import", str(f)]) in (0, None)
+    assert "sources" not in stored(path).doc
+    assert set(collectors.available(load_settings())) == {"librenms", NAME}
+    assert "data-inputs" not in client.get("/settings/sources").text.split('id="sources"')[1]
+
+
+# --- a plugin that declares nothing --------------------------------------------------------
+
+def test_a_plugin_that_declares_nothing_reads_its_own_variables(opened, client, use, clean_env):
+    import os
+
+    class Plain:
+        name, title = "example-plain", "Example Plain"
+
+        def configured(self, settings):
+            return bool(os.environ.get("EXAMPLE_PLAIN_URL"))
+
+        def collect(self, settings, conn):
+            return os.environ["EXAMPLE_PLAIN_URL"]
+    use(Plain())
+    clean_env.setenv("EXAMPLE_PLAIN_URL", URL)
+    assert "example-plain" in collectors.available(load_settings())
+    body = client.get("/settings/sources").text
+    assert "its own environment variables" in re.sub(r"\s+", " ", body).replace("reads its", "its")
+    assert '<template data-kind="example-plain"' not in body
+    r = client.post("/settings/source", json={"source": "example-plain", "id": None, "inputs": {}})
+    assert r.status_code == 400 and "declares no" in r.text
+
+
+# --- what a form refuses ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("own, wrong", [
+    ({"address": ""}, "address"), ({"address": "ipam.example.net"}, "address"),
+    ({"address": "https://u:p@ipam.example.net"}, "address"), ({"address": "https://a b"}, "address"),
+    ({"token": ""}, "token"), ({"token": "a\x01b"}, "token"), ({"tenant": "a\nb"}, "tenant"),
+    ({"family": "v9"}, "family"), ({"_verify": "file", "_ca_file": "x"}, None)])
+@pytest.mark.parametrize("url", ["/settings/source", "/settings/source/test"])
+def test_a_refused_form_names_the_input_and_repeats_no_secret(opened, client, use, url, own, wrong):
+    use(ExampleIpam)
+    r = save(client, url, **{"address": URL, "token": TOKEN, "family": "all", **own})
+    assert set(errors(r)) == {f"own.{wrong}" if wrong else "ca_file"}
+    assert TOKEN not in r.text and entry(opened) is None
+    assert TOKEN not in client.get("/settings/sources").text
+
+
+def test_the_page_escapes_a_plugins_text(opened, client, use):
+    bad = """<script>x</script>"'{{7*7}}"""
+    use(version(Address("address", bad, help=bad, example=bad), Text("t", bad, default=bad),
+                Choice("c", bad, options={bad: bad}), Secret("s", bad, help=bad, required=False)))
+    for _ in range(2):
+        body = client.get("/settings/sources").text
+        assert "<script>x" not in body and "{{7*7}}" in body
+        for m in re.findall(r"data-(?:blank|inputs)='([^']*)'", body):
+            json.loads(html.unescape(m))
+        assert save(client, address=URL, t=bad, c=bad, s="s").status_code == 200
+    assert "<script>x" not in settings_text(client)
+
+
+def test_a_plugins_field_cant_pass_for_one_of_patchbays(opened, client, use):
+    use(version(Text("verify", "Verify"), Text("note", "Note"), Secret("ca_file", "CA")))
+    assert save(client, verify="off", note="n", ca_file=TOKEN).status_code == 200
+    assert "verify_certificate" not in entry(opened) and "note" not in entry(opened)
+
+
+# --- the declaration -----------------------------------------------------------------------------
+
+A = Address("address", "Address")
+
+
+@pytest.mark.parametrize("fields, why", [
+    ("address", "isn't a list"), (({"name": "x"},), "setting 1 that it declares isn't an Address"),
+    ((A, A), "setting 2 that it declares has the name of an earlier one"),
+    ((Text("Bad-Name", "x"),), "has a name"), ((Text("x", ""),), "needs a label"),
+    ((Text("x", "a\nb"),), "needs a label"), ((Text("x", 7),), "needs a label"),
+    ((Text("x", "x", help="h" * 301),), "help text"), ((Text("x", "x", required=1),), "required"),
+    ((Text("x", "x", default=7),), "isn't text"),
+    ((Address("x", "x", default="nope"),), "doesn't take itself"),
+    ((Choice("x", "x", options={}),), "needs options"),
+    ((Choice("x", "x", options={"a": "A"}, default="b"),), "doesn't take itself"),
+    ((Switch("x", "x", default="on"),), "True or False"),
+    (tuple(Text(f"x{n}", "x") for n in range(31)), "more than 30"),
+])
+def test_a_bad_declaration_refuses_the_plugin_with_a_reason(client, use, opened, fields, why):
+    use(version(*fields) if isinstance(fields, tuple) else version(settings_fields=fields))
+    if not isinstance(fields, tuple):
+        use(type("P", (ExampleIpam,), {"settings_fields": fields})())
+    (found,) = collectors.plugins()
+    assert why in found["error"] and found["collector"] == ""
+    assert why in html.unescape(client.get("/settings/sources").text)
+
+
+def test_a_declaration_needs_the_contract_version_that_has_it(use):
+    (found,) = use(version(A, contract_version=2))
+    assert "contract_version must be 3" in found["error"]
+    assert use(version(A, contract_version=4))[0]["error"].startswith("it needs version 4")
+
+
+def test_the_check_of_a_declaration_never_quotes_it():
+    with pytest.raises(ps.BadDeclaration) as e:
+        ps.check_declaration((Text("x", "x\n" + TOKEN),))
+    assert TOKEN not in str(e.value)
+
+
+# --- another version of the plugin -----------------------------------------------------------------
+
+F = {f.name: f for f in ExampleIpam.settings_fields}
+
+
+def test_a_new_optional_field_changes_nothing(opened, client, use):
+    use(ExampleIpam)
+    saved(client)
+    use(version(*F.values(), Text("site", "Site", required=False, default="main")))
+    assert values() == {"address": URL, "token": TOKEN, "tenant": None, "family": "all",
+                        "archived": False, "site": "main"}
+    # and a save that leaves it alone doesn't ask for the credential
+    assert save(client, _note="n").status_code == 200 and credential(opened) == {"token": TOKEN}
+
+
+def test_a_new_required_field_or_secret_fails_the_poll_until_its_filled_in(opened, client, use, stub):
+    use(ExampleIpam)
+    saved(client, address=stub.url)
+    use(version(*F.values(), Text("site", "Site name"), Secret("pin", "PIN")))
+    assert values() == {}
+    text = poll(opened)
+    assert "Fill in these on Settings, under Data sources: Site name, PIN." in text and not stub.seen
+    row = shown(client)[NAME]["row"]
+    assert "incomplete" in row and "Site name, PIN" in html.unescape(row)
+    assert set(errors(save(client, _note="n"))) == {"own.site", "own.pin"}
+    assert save(client, site="s", pin=OTHER, token=TOKEN).status_code == 200
+    assert credential(opened) == {"token": TOKEN, "pin": OTHER} and values()["site"] == "s"
+
+
+def test_a_removed_field_is_kept_for_the_version_that_has_it(opened, client, use):
+    use(ExampleIpam)
+    saved(client, tenant="red")
+    use(version(F["address"], F["token"], F["family"], F["archived"]))
+    assert "tenant" not in values() and values()["token"] == TOKEN
+    assert "Not in use by this version of the plugin: tenant" in shown(client)[NAME]["row"]
+    assert save(client, _note="n").status_code == 200
+    use(ExampleIpam)            # back a version
+    assert values()["tenant"] == "red" and values()["token"] == TOKEN
+
+
+def test_a_removed_secret_goes_nowhere_new(opened, client, use):
+    use(ExampleIpam)
+    saved(client)
+    use(version(F["address"]))
+    assert values() == {"address": URL}
+    use(ExampleIpam)
+    assert values()["token"] == TOKEN           # nothing changed in between
+    use(version(F["address"]))
+    assert save(client, address="https://b.example.net").status_code == 200
+    assert not stored(opened).credentials
+    use(ExampleIpam)
+    assert values() == {} and "API token" in load_settings().incomplete[NAME]
+
+
+@pytest.mark.parametrize("now, was", [
+    (Switch("tenant", "Tenant"), "red"), (Choice("tenant", "Tenant", options={"a": "A"}), "red"),
+    (Address("tenant", "Tenant"), "red"), (Text("archived", "Archived"), None)])
+def test_a_changed_type_is_never_guessed(opened, client, use, now, was):
+    use(ExampleIpam)
+    saved(client, tenant="red", archived="on")
+    use(version(*({**F, now.name: now}).values()))
+    assert values() == {} and now.label in load_settings().incomplete[NAME]
+    assert client.get("/settings/sources").status_code == 200
+    assert shown(client)[NAME]["inputs"][f"own.{now.name}"] == ""
+    use(ExampleIpam)
+    assert values()["tenant"] == "red" and values()["archived"] is True
+
+
+def test_a_text_that_becomes_a_secret_is_encrypted_and_gone_as_text(
+        opened, client, use, tmp_path, capsys):
+    use(ExampleIpam)
+    saved(client, tenant="FAKE-tenant-canary")
+    saved(client, tenant="FAKE-tenant-canary", archived="on", token=OTHER)
+    assert "FAKE-tenant-canary" in Path(opened).read_bytes().decode("latin-1")
+    use(version(F["address"], F["token"], Secret("tenant", "Tenant"), F["family"], F["archived"]))
+    # until it's encrypted, no page shows it, and nothing sends it
+    assert "FAKE-tenant-canary" not in settings_text(client) + repr(history(opened))
+    assert values() == {}
+    cli._start_settings()
+    assert credential(opened) == {"token": OTHER, "tenant": "FAKE-tenant-canary"}
+    assert values()["tenant"] == "FAKE-tenant-canary"
+    for where, text in everything(opened, client, tmp_path, capsys).items():
+        assert "FAKE-tenant-canary" not in text, where
+    use(ExampleIpam)        # and back: the old text isn't there to show
+    assert values()["tenant"] is None and values()["token"] == OTHER
+    assert "FAKE-tenant-canary" not in settings_text(client)
+
+
+def test_a_text_that_becomes_a_secret_waits_for_a_lost_key(opened, client, use):
+    use(ExampleIpam)
+    saved(client, tenant="FAKE-tenant-canary")
+    (Path(opened).parent / "patchbay.key").unlink()
+    use(version(*{**F, "tenant": Secret("tenant", "Tenant")}.values()))
+    cli._start_settings()
+    assert "FAKE-tenant-canary" not in settings_text(client) + repr(history(opened))
+    assert NAME in load_settings().unusable
+
+
+def test_a_secret_that_becomes_text_never_shows_the_old_one(opened, client, use, tmp_path, capsys):
+    use(ExampleIpam)
+    saved(client)
+    use(version(*{**F, "token": Text("token", "API token"), "pin": Secret(
+        "pin", "PIN", required=False)}.values()))
+    cli._start_settings()
+    assert values() == {} and shown(client)[NAME]["inputs"]["own.token"] == ""
+    for where, text in everything(opened, client, tmp_path, capsys).items():
+        assert TOKEN not in text, where
+    use(ExampleIpam)
+    assert values()["token"] == TOKEN
+
+
+# --- a plugin that is gone -----------------------------------------------------------------------------
+
+def test_a_removed_plugin_keeps_its_settings_until_someone_deletes_them(
+        opened, client, use, tmp_path, capsys):
+    use(ExampleIpam)
+    saved(client, tenant="red")
+    use()
+    assert collectors.available(load_settings()) == {} and "[fail]" not in poll(opened)
+    body = client.get("/settings/sources").text
+    row = re.search(rf'<tr class="row" id="row-{NAME}".*?</tr>', body, re.S)[0]
+    assert "tenant: red" in row and URL in row
+    assert "not in use" in row and 'data-do="delete"' in row and 'data-do="edit"' not in row
+    for where, text in everything(opened, client, tmp_path, capsys).items():
+        assert TOKEN not in text, where
+    r = save(client, address="https://evil.example.net")
+    assert r.status_code in (400, 409) and TOKEN not in r.text
+    use(ExampleIpam)
+    assert values()["token"] == TOKEN and values()["tenant"] == "red"
+    use()
+    rid = re.search(r'data-id="([^"]*)"', row)[1]
+    assert client.post("/settings/source/delete", json={"source": NAME, "id": rid}).status_code == 200
+    assert entry(opened) is None and not stored(opened).credentials
+    assert history(opened)[0]["setting"] == "plugins" and history(opened)[0]["new"] == ""
+    assert f"{NAME}, address: {URL}" in settings_text(client)      # the history still reads
+
+
+# --- files ------------------------------------------------------------------------------------------------
+
+FILE = f'''[[plugins]]
+source = "{NAME}"
+verify_certificate = false
+note = "from a file"
+[plugins.settings]
+address = "{URL}"
+family = "v4"
+archived = true
+[plugins.secret_env]
+token = "MY_IPAM_PASSWORD"
+'''
+
+
+def test_an_export_has_everything_but_the_secret_and_imports_again(opened, client, use, capsys, clean_env):
+    use(ExampleIpam)
+    clean_env.setenv("MY_IPAM_PASSWORD", TOKEN)
+    start(opened)
+    f = settings_toml(opened, FILE)
+    assert cli.main(["settings", "import", str(f), "--dry-run"]) in (0, None)
+    assert entry(opened) is None
+    assert cli.main(["settings", "import", str(f)]) in (0, None)
+    assert values() == {"address": URL, "token": TOKEN, "tenant": None, "family": "v4",
+                        "archived": True}
+    assert load_settings().verify_for(NAME) is False
+    out = client.get("/settings/export/settings.toml").text
+    assert TOKEN not in out and TOKEN not in "".join(capsys.readouterr())
+    assert store.from_toml(out)["plugins"] == store.from_toml(FILE)["plugins"] == [entry(opened)]
+    # again, and without the variable: nothing changes
+    lines = len(history(opened))
+    clean_env.delenv("MY_IPAM_PASSWORD")
+    f.write_text(out)
+    assert cli.main(["settings", "import", str(f)]) in (0, None)
+    assert credential(opened) == {"token": TOKEN} and len(history(opened)) == lines
+    # an edit on the page keeps the variable's name
+    assert save(client, _note="n").status_code == 200
+    assert entry(opened)["secret_env"] == {"token": "MY_IPAM_PASSWORD"}
+
+
+def test_an_import_obeys_rule_5(opened, client, use, capsys, clean_env):
+    use(ExampleIpam)
+    saved(client)
+    f = settings_toml(opened, FILE.replace(URL, "https://b.example.net"))
+    for dry in (["--dry-run"], []):
+        assert cli.main(["settings", "import", str(f), *dry]) == 1
+        err = capsys.readouterr().err
+        assert "secret_env" in err and "Traceback" not in err
+    assert entry(opened)["settings"]["address"] == URL
+    clean_env.setenv("MY_IPAM_PASSWORD", OTHER)
+    assert cli.main(["settings", "import", str(f)]) in (0, None)
+    assert values()["token"] == OTHER and values()["address"] == "https://b.example.net"
+    assert OTHER not in "".join(capsys.readouterr())
+
+
+def test_a_file_that_says_nothing_about_plugins_leaves_them(opened, client, use):
+    use(ExampleIpam)
+    saved(client)
+    f = settings_toml(opened, "config_keep = 5\n")
+    assert cli.main(["settings", "import", str(f)]) in (0, None)
+    assert values()["token"] == TOKEN
+    f.write_text("plugins = []\n")
+    assert cli.main(["settings", "import", str(f)]) in (0, None)
+    assert entry(opened) is None and not stored(opened).credentials
+
+
+def test_the_first_start_takes_a_plugin_from_the_file(path, use, clean_env):
+    """An install that is managed from files, with sign-in off."""
+    use(ExampleIpam)
+    clean_env.setenv("MY_IPAM_PASSWORD", TOKEN)
+    settings_toml(path, FILE)
+    before = values()
+    cli._start_settings()
+    assert values() == before and before["token"] == TOKEN
+    assert credential(path) == {"token": TOKEN}
+    assert TOKEN not in repr(history(path))
+
+
+@pytest.mark.parametrize("text, says", [
+    (FILE + f'[plugins.settings2]\ntoken = "{TOKEN}"\n', "settings2"),
+    (FILE.replace('family = "v4"', f'token = "{TOKEN}"'), "is a secret"),
+    (FILE.replace('"v4"', f'"{TOKEN}"'), "isn't one of the choices"),
+    (FILE.replace("MY_IPAM_PASSWORD", "MY_IPAM"), "_PASSWORD"),
+    (FILE.replace("true", "7"), "true, and false"), (FILE.replace(NAME, "librenms"), "[[sources]]"),
+    (FILE.replace(URL, f"https://u:{TOKEN}@h.example.net"), "address"),
+])
+def test_a_bad_file_is_refused_without_repeating_a_secret(use, text, says):
+    use(ExampleIpam)
+    with pytest.raises(store.BadSettings) as e:
+        store.from_toml(text)
+    assert says in str(e.value) and TOKEN not in str(e.value)
+
+
+def test_an_import_says_what_it_doesnt_use(opened, use, capsys):
+    use(ExampleIpam)
+    start(opened)
+    f = settings_toml(opened, FILE.replace("family", "famly") + 'pin = "MY_PIN_PASSWORD"\n'
+                      + '[[plugins]]\nsource = "example-gone"\n')
+    assert cli.main(["settings", "import", str(f)]) in (0, None)
+    said = "".join(capsys.readouterr())
+    for part in ("no setting called famly", "no secret called pin", "example-gone isn't installed"):
+        assert part in said
+
+
+# --- Test connection: its own process ------------------------------------------------------------------------
+
+HEAD = '''
+import os, sys
+from patchbay.limits import poll_client
+from patchbay.plugin_settings import Address, Secret
+class ExampleIpam:
+    name, title, contract_version = "example-ipam", "Example IPAM", 3
+    settings_fields = (Address("address", "Address"), Secret("token", "API token"))
+    def collect(self, settings, conn): return ""
+    def test_connection(self, settings):
+        mine = settings.values_for(self.name)
+'''
+
+
+def run_test(client, url=URL):
+    return save(client, "/settings/source/test", address=url, token=TOKEN, family="all")
+
+
+@pytest.mark.parametrize("code, says", [
+    ("raise ValueError('bad ' + mine['token'])", "not the way Example IPAM does"),
+    ("raise RuntimeError('bad ' + mine['token'])", "The test failed (RuntimeError)."),
+    ("print(mine['token']); sys.stderr.write(mine['token']); sys.exit(mine['token'])",
+     "The test failed (SystemExit)."),
+    ("from patchbay.source_check import _Wrong; raise _Wrong(mine['token'])", "The test failed"),
+    ("os._exit(3)", "couldn't run the test"),
+    ("print('[true, \"' + mine['token'] + '\"]'); return mine['token']", "Connected."),
+])
+def test_what_a_plugins_test_says_is_never_repeated(opened, client, really, caplog, code, says):
+    really(HEAD + f"        {code}\n")
+    r = run_test(client)
+    assert r.status_code == 200 and says in r.json()["message"], r.text
+    assert TOKEN not in r.text and TOKEN not in caplog.text
+
+
+@pytest.mark.parametrize("status, says", [(401, "refused the credential (HTTP 401)"),
+                                          (302, "doesn't follow"), (500, "HTTP 500"), (200, "not the way")])
+def test_a_plugins_failed_test_explains_itself(opened, client, really, stub, status, says):
+    really()
+    stub.status, stub.body = status, {"echo": TOKEN}
+    stub.headers = {"Location": f"{stub.url}/{TOKEN}"} if status == 302 else {}
+    r = run_test(client, stub.url)
+    assert says in r.json()["message"] and TOKEN not in r.text and len(stub.seen) == 1
+
+
+def test_a_plugins_test_gets_only_its_own_values(opened, client, really, clean_env, tmp_path):
+    out = tmp_path / "seen"
+    really(HEAD + f"        open({str(out)!r}, 'w').write(repr((dict(os.environ), vars(settings), "
+                  "dict(mine), sys.argv)))\n")
+    clean_env.setenv("LIBRENMS_URL", "https://librenms.example.net")
+    clean_env.setenv("LIBRENMS_TOKEN", OTHER)
+    clean_env.setenv("SOME_OTHER_PASSWORD", OTHER)
+    start(opened)
+    clean_env.setenv("SMTP_PASSWORD", OTHER)
+    assert run_test(client).json()["connected"]
+    seen = out.read_text()
+    assert OTHER not in seen and TOKEN in seen
+
+
+def test_a_plugins_test_ends_in_time_and_size(opened, client, really, stub, monkeypatch):
+    monkeypatch.setattr(source_check, "LIMIT_S", 2.0)
+    really()
+    port = serve_raw(DRIPS["body"])
+    began = time.monotonic()
+    r = run_test(client, f"http://127.0.0.1:{port}")
+    assert "within 2 seconds" in r.json()["message"] and time.monotonic() - began < 6
+    monkeypatch.setattr(source_check, "LIMIT_S", 10.0)
+    stub.raw = b" " * (source_check.BODY_MAX + 1) + b"[]"
+    assert run_test(client, stub.url).json()["message"] == source_check.TOO_MUCH
+
+
+def test_a_plugin_without_a_test_has_no_button(opened, client, use):
+    use(type("P", (ExampleIpam,), {"test_connection": None})())
+    form = client.get("/settings/sources").text.split(f'<template data-kind="{NAME}"')[1]
+    assert 'data-do="test"' not in form.split("</template>")[0]
+    assert run_test(client).status_code == 400
+
+
+# --- a secret in what a plugin writes ----------------------------------------------------------------------------
+
+def test_a_server_that_echoes_the_secret_leaves_it_nowhere(opened, client, use, stub, tmp_path, capsys):
+    use(ExampleIpam)
+    secret = 'FAKE-ec"ho\\ canary'
+    saved(client, address=stub.url, token=secret)
+    stub.body = [{"cidr": "192.0.2.0/24", "sent": {"X": secret}, "why": f"got {secret}"}]
+    assert "1 subnets" in poll(opened)
+    with sqlite3.connect(opened) as c:
+        (raw,) = c.execute("SELECT payload FROM raw_payloads WHERE source = ?", (NAME,)).fetchone()
+    assert "•••" in raw and json.loads(raw)
+    for where, text in everything(opened, client, tmp_path, capsys).items():
+        assert "FAKE-ec" not in text, where
+
+
+def test_a_failed_poll_doesnt_quote_the_secret(opened, client, use, caplog):
+    def collect(self, settings, conn):
+        raise RuntimeError(f"bad header {settings.values_for(NAME)['token']!r}")
+    use(version(*F.values(), collect=collect, poll_mode=lambda self, s: s.values_for(NAME)["token"]))
+    saved(client)
+    text = poll(opened)
+    assert "[fail] example-ipam: " in text and "bad header" in text
+    assert TOKEN not in text + caplog.text + client.get("/ops?tab=collect").text
+
+
+def test_mcp_never_has_the_secret(opened, client, use, stub):
+    from patchbay import mcp_server
+    use(ExampleIpam)
+    stub.body = SUBNETS
+    saved(client, address=stub.url)
+    poll(opened)
+    said = repr(mcp_server.freshness())
+    assert NAME in said and TOKEN not in said
+
+
+def test_the_example_uses_only_the_documented_contract():
+    docs = (Path(__file__).parent.parent / "docs" / "collectors.md").read_text()
+    code = Path(sys.modules[ExampleIpam.__module__].__file__).read_text()
+    imports = re.findall(r"^from (patchbay\S*) import (.*)$", code, re.M)
+    assert dict(imports) == {"patchbay": "db", "patchbay.limits": "poll_client",
+                             "patchbay.plugin_settings": "Address, Choice, Secret, Switch, Text"}
+    for word in ("values_for(", "poll_client(", "settings_fields", "test_connection", "db.save_raw(",
+                 "`Address`", "`Choice`", "`Secret`", "`Switch`", "`Text`", "secret_env"):
+        assert word in docs, word

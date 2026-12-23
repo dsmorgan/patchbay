@@ -167,10 +167,11 @@ can, including every source's credential
 
    With Podman 4.9, edit the `Image=` line in a full copy of both units.
 
-1. Put the plugin's own variables in `/data/.env`, in the `patchbay-data` volume
+1. If the plugin's README lists environment variables, put them in `/data/.env`, in the `patchbay-data` volume
    ([Move files into and out of a volume](deployment.md#move-files-into-and-out-of-a-volume)).
 
-1. Restart, and open **Settings > Sources** to see whether the plugin loaded:
+1. Restart, and open **Settings > Sources** to see whether the plugin loaded, and
+   to set it up:
 
    ```sh
    systemctl --user daemon-reload

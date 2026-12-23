@@ -118,3 +118,28 @@
 {%- elif p.state == "ok" %}<span class="tag ok">ok</span> <span class="muted">{{ p.ago }} ago</span>
 {%- else %}<span class="muted">never polled</span>{% endif %}
 {% endmacro %}
+
+{# One setting that a plugin declares (#644). Everything in `f` but `name` is the plugin's own
+   text. The input's name starts with "own.", so that it can't pass for one of patchbay's. #}
+{% macro own_field(scope, f) %}
+{% set id = "i-" ~ scope ~ "-own-" ~ f.name %}
+{% set name = "own." ~ f.name %}
+{% set about = id ~ "-e" ~ (" " ~ id ~ "-t" if f.help else "") %}
+<div class="in own{{ " switch" if f.kind == "Switch" }}">
+  {% if f.kind == "Switch" %}
+  <label class="check"><input id="{{ id }}" type="checkbox" data-f="{{ name }}" aria-describedby="{{ about }}"> {{ f.label }}</label>
+  {% else %}
+  <label for="{{ id }}">{{ f.label }}{% if not f.required %} (optional){% endif %}</label>
+  {% if f.kind == "Choice" %}
+  <select id="{{ id }}" data-f="{{ name }}" aria-describedby="{{ about }}"><option value="">{{ "Choose one" if f.required else "none" }}</option>
+    {% for value, words in f.options %}<option value="{{ value }}">{{ words }}</option>{% endfor %}</select>
+  {% else %}
+  <input id="{{ id }}" data-f="{{ name }}" spellcheck="false" aria-describedby="{{ about }}"
+    {%- if f.kind == "Secret" %} data-secret type="password" autocomplete="new-password"
+    {%- else %} autocomplete="off"{% if f.example %} placeholder="{{ f.example }}"{% endif %}{% endif %}>
+  {% endif %}
+  {% endif %}
+  <span class="err" id="{{ id }}-e" data-err="{{ name }}"></span>
+  {% if f.help %}<span class="hint" id="{{ id }}-t">{{ f.help }}</span>{% endif %}
+</div>
+{% endmacro %}

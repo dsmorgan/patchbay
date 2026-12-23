@@ -372,8 +372,9 @@ patchbay's.
    Keep `pull_policy: never`. Without it, `docker compose pull` looks for an
    image of that name on Docker Hub, where anyone could publish one.
 
-1. Put the plugin's own variables, which its README lists, in
-   [`data/.env`](#patchbays-env-file-dataenv).
+1. If the plugin's README lists environment variables, put them in
+   [`data/.env`](#patchbays-env-file-dataenv). Most plugins need none: you set them
+   up on **Settings**.
 
 1. Build the image and start it:
 
@@ -381,8 +382,10 @@ patchbay's.
    docker compose build --pull && docker compose up -d
    ```
 
-1. Open **Settings > Sources**. The plugin's row says **loaded and polled**, or
-   why it didn't load.
+1. Open **Settings > Sources**. The plugin's row says whether it loaded, and if
+   not, why. If it says that you haven't set it up, select **Add a source**.
+   With sign-in off, [import its
+   settings](configuration.md#plugins-in-the-settings-file) instead.
 
 At every upgrade, build the image again. `docker compose pull` updates only the
 other images, and patchbay stays on the old release until you build:
@@ -393,7 +396,7 @@ docker compose pull && docker compose build --pull && docker compose up -d
 
 To remove the plugin, delete those lines from `compose.override.yaml` and run
 `docker compose up -d`. What it reported ages out, as with any source that you
-remove.
+remove. Its settings stay on **Settings > Sources** until you delete them there.
 
 ### Refresh the stack file
 

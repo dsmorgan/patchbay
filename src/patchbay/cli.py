@@ -329,7 +329,7 @@ def _start_settings() -> None:
               file=sys.stderr, flush=True)
     if locked or webhooks:
         why = next(iter({**locked, **webhooks}.values()))
-        names = [*(sources.SOURCES[n].title for n in locked),
+        names = [*(sources.title(n) for n in locked),
                  *(f"the webhook {n}" for n in webhooks)]
         print(f"[warn] patchbay can't read what it saved for {', '.join(names)}. {why} Put the "
               "right key file back, or enter each of them again: credentials on Settings, "
@@ -783,7 +783,8 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     of those in it: anyone who may edit sources can change the address of one
     that the file doesn't settle. So does the password of each login in it,
     from the variable that its `password_env` names (#356), and its enable
-    password, from `enable_env` (#426)."""
+    password, from `enable_env` (#426), and so does each secret of a plugin,
+    from the variable that `secret_env` names for it (#644)."""
     if args.dry_run:    # reads only: no backup, no migration
         refused = premigrate.refusal(
             environment().get("PATCHBAY_DB", "patchbay.db"), "settings import")
@@ -797,26 +798,31 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     # the logins' passwords (#356), each from the variable its entry names,
     # with their enable passwords (#426)
     passwords: dict[str, str | settings_store.Typed] = {}
-    login_notes: list[str] = []
+    login_notes: list[str] = []     # and the plugins'
 
     def apply(old: dict, saved: dict, vault: Vault, conn: sqlite3.Connection) -> tuple[dict, dict]:
         nonlocal owned, ignored
         new = settings_store.with_file(old, doc)
         owned = "sources" in old
         ignored = "sources" in doc and not owned
+        login_notes.clear()
         if "logins" in doc:
             found, problems = settings_store.login_secrets_from_env(env, doc["logins"])
-            login_notes[:] = problems
+            login_notes.extend(problems)
             passwords.clear()
             # compared with the key file itself, also in a dry run, whose
             # scratch vault can't open what is saved (reading changes nothing)
             passwords.update(settings_store.new_login_secrets(
                 Vault(env), settings_store.read(conn).login_secrets, new, found, login_notes))
-        if not owned or "sources" not in doc:
-            return new, {}
+        found = (sources.credentials_for(env, new["sources"])
+                 if owned and "sources" in doc else {})
+        if "plugins" in doc:        # each secret from the variable that its entry names (#644)
+            plugin_secrets, problems = settings_store.plugin_secrets_from_env(env, new["plugins"])
+            found |= plugin_secrets
+            login_notes.extend(problems + settings_store.plugin_notes(new["plugins"]))
         return new, settings_store.new_credentials(
-            vault, saved, old["sources"], new["sources"],
-            sources.credentials_for(env, new["sources"]))
+            vault, saved, settings_store.source_entries(old),
+            settings_store.source_entries(new), found)
 
     def snmp_secrets(old: dict, new: dict, stored) -> dict:
         """The SNMP credentials' secrets from the environment, through the
@@ -844,8 +850,9 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                 changes += [line for name, typed in passwords.items()
                             for line in settings_store.typed_lines(name, typed)]
                 changes += settings_store.credential_changes(settings_store.merge_credentials(
-                    vault, saved, old.get("sources", []), new.get("sources", []),
-                    entered)[0], new.get("sources", []))
+                    vault, saved, settings_store.source_entries(old),
+                    settings_store.source_entries(new), entered)[0],
+                    settings_store.source_entries(new))
                 changes += [settings_store.Change(
                     settings_store.SNMP_SECRET, "credential", (n,), None,
                     {"name": n, "what": "saved"}) for n in snmp_secrets(
@@ -871,6 +878,12 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
         print(f"could not read or write the settings: {e}\nnothing imported", file=sys.stderr)
         return 1
     except settings_store.NeedsCredential as e:
+        if e.source not in sources.SOURCES:
+            print(f"{path}: a setting or the certificate check of the plugin {e.source} changes, or "
+                  "its saved credential can't be read, so patchbay needs its secrets again. Name an "
+                  "environment variable for each one under secret_env, and set it"
+                  "\nnothing imported", file=sys.stderr)
+            return 1
         s = sources.SOURCES[e.source]
         names = [v for f in (s.parts.values() or [s.address]) for v in s.vars[f][:1]]
         print(f"{path}: the address or the certificate check of {s.title} changes, or its saved "

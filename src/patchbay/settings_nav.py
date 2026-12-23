@@ -57,8 +57,8 @@ GROUPS = ("Data", "Your network", "Behavior", "Access")
 SECTIONS: tuple[Section, ...] = (
     Section(
         "sources", "Data", "Data sources",
-        "The tools patchbay reads from, and the engines that the stack file runs. Collectors that "
-        "you installed yourself are listed, but you set them up outside Settings.",
+        "The tools patchbay reads from, the engines that the stack file runs, and the plugins "
+        "that you installed.",
         ("sources", "live-sources", "opensources", "locked", "sourceslocked", "sourcesheld",
          "sourcesunlisted"),
         items=tuple(("sources", f"{s.title} source", f"Data source. {hint} Address, credential, "
@@ -252,7 +252,7 @@ def url(anchor: str) -> str:
 
 def setting_section(name: str) -> Section | None:
     """The section that shows a setting, by its name in settings_store."""
-    own = {"sources": "sources", "mcp_token": "access", "password": "access",
+    own = {"sources": "sources", "plugins": "sources", "mcp_token": "access", "password": "access",
            "session_lifetime": "access", "sessions": "access"}
     return BY_SLUG[own[name]] if name in own else section_of(view.anchor(name))
 

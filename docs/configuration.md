@@ -63,6 +63,7 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | On **Settings** | In the settings file | Fields of an entry | Variable before 0.30.0 |
 |---|---|---|---|
 | Data sources | `[[sources]]` | `source`, `address`, `app_id` (phpIPAM only), optional `verify_certificate` (`true`, `false`, or the path of a CA file) | See [Data sources](#data-sources) |
+| Data sources, for a plugin | `[[plugins]]` | `source`, optional `verify_certificate` (as above), and the tables `[plugins.settings]` and `[plugins.secret_env]` | None. See [Plugins in the settings file](#plugins-in-the-settings-file) |
 | Devices | `[[devices]]` | `name`, `address` (an IP address), `snmp` (an SNMP credential's name), optional `polling = "paused"` | None. See [Devices](#devices) |
 | SNMP credentials | `[[snmp_credentials]]` | `name`, `version` (`"v2c"` or `"v3"`), and for v3 `user`, `level`, `auth_protocol`, `privacy_protocol`; optional `community_env`, `auth_password_env`, `privacy_password_env` | None. See [Devices](#devices) |
 | Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) and `enable_env` (the variable an import reads the enable password from, under the same rule) | None. See [Config backup logins](#config-backup-logins) |
@@ -218,6 +219,33 @@ passwords as they are, and the same goes for `devices` and `device_logins`:
 removing a device, or its login, means that you enter the password again to
 give it back. To remove them all, write `device_logins = []`. The **Import** on **Settings** never reads a password,
 and it imports changes to the logins only for a signed-in session.
+
+#### Plugins in the settings file
+
+A [plugin that declares its settings](collectors.md#declare-your-settings) has an entry
+too. Its documentation, or an export, has the names of its settings:
+
+```toml
+[[plugins]]
+source = "acme"
+verify_certificate = "/data/ca.pem"
+[plugins.settings]
+address = "https://acme.example.net"
+archived = false
+[plugins.secret_env]
+token = "ACME_TOKEN_SECRET"
+```
+
+`secret_env` names an environment variable for each secret, which you choose. The name must
+end in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`, under the same rule as `password_env`.
+`patchbay settings import` reads the secrets from those variables, and so does the first
+start with a settings file. If a variable isn't set, the saved secret stays. If the file changes
+any setting or the certificate check, set the variables too, or the command imports nothing.
+A secret in the file itself is an error.
+
+A file without `plugins` leaves them as they are, and `plugins = []` removes them all.
+The import works for a plugin while sign-in is off, even if the env file still owns the other
+sources. It says which settings the installed version doesn't use.
 
 The command works while sign-in is off too, after the database has taken over the
 sources. Until then, it imports the rest and says that it ignores the sources in the file.
@@ -875,6 +903,8 @@ you edit the source. Enter the credential again when you:
 
 - Change the source's address in any way, or phpIPAM's app ID.
 - Change the certificate check, unless you turn it on or it was off.
+- Change any setting of a plugin except its note, because patchbay can't tell which of
+  them decide where the plugin sends the credential.
 
 Otherwise, someone who can edit the sources could have patchbay send the credential to
 a server of their own. patchbay doesn't follow redirects for the same reason, so enter
@@ -1414,8 +1444,21 @@ all stay in the env file and work as before, and **Settings** and the log say wh
 If you don't need the sources that **Settings** names anymore, select the **Go on without**
 button there.
 
-Collectors that you installed yourself keep their own environment variables, as their
-documentation says. **Settings > Sources** lists them, but you can't edit them there.
+**A plugin that declares its settings** is set up on **Settings** too, under the same rules.
+Its settings are always in the database. So while sign-in and the override are off, **Settings**
+shows them read-only, and you set the plugin up with
+[`patchbay settings import`](#plugins-in-the-settings-file). The other sources stay in the
+env file. Other plugins read their own environment variables, as their documentation says:
+**Settings > Sources** lists them, but you can't edit them there.
+
+If you remove a plugin, or it no longer loads, its settings stay, marked as not in use. Its
+credential stays encrypted, and nothing connects with it. Select **Delete** to remove both. If a
+later version of a plugin needs a setting that you haven't filled in, its polls fail, and
+**Settings** names the setting.
+
+When a new version turns a text setting into a secret, patchbay encrypts it at the next start.
+Backups and exports from before then still have it as text, so consider changing it at the
+source.
 
 ### The key file
 

@@ -2329,11 +2329,12 @@ def _settings_file_view(conn: sqlite3.Connection, doc: dict, env) -> dict:
     # devices and SNMP credentials reach the engine: only `patchbay settings
     # import` takes them from a file (#354)
     return {**view, "found": True,
-            "changes": [c for c in changes if not (locked and c.setting == "sources")
+            "changes": [c for c in changes if not (locked and c.setting in settings_store.SOURCE_SETTINGS)
                         and c.setting not in settings_store.DEVICE_SETTINGS],
             "devices_ignored": any(c.setting in settings_store.DEVICE_SETTINGS for c in changes),
             "sources_ignored": "sources" in file and "sources" not in doc,
-            "sources_locked": locked and any(c.setting == "sources" for c in changes)}
+            "sources_locked": locked and any(c.setting in settings_store.SOURCE_SETTINGS
+                                             for c in changes)}
 
 
 SETTINGS_HISTORY_SHOWN = 20
@@ -3542,7 +3543,7 @@ def _source_editor() -> None:
 def _source_body(_: None = Depends(_source_editor),
                  body: dict = Depends(_settings_body)) -> tuple:
     name = body.get("source")
-    if not isinstance(name, str) or name not in sources.SOURCES:
+    if not isinstance(name, str) or not source_view.known(name):
         raise HTTPException(400, "Nothing was saved: that isn't a data source.")
     return name, str(body.get("id") or ""), body.get("inputs")
 
@@ -3563,7 +3564,8 @@ def settings_source(request: Request, sent: tuple = Depends(_source_body)):
     name, rid, typed = sent
     held = [m.source for m in load_settings().managed if m.state == "polled"]
     with _rule_5(name):
-        _edit_settings(request, lambda doc, saved: source_view.save(doc, saved, name, rid, typed, held),
+        _edit_settings(request, lambda doc, saved: source_view.save(
+            doc, saved, name, rid, typed, Vault(environment()), held),
                        change=settings_store.change_sources)
     return {"ok": True}
 
@@ -3595,6 +3597,8 @@ def settings_source_start(request: Request, _: None = Depends(_source_editor),
 def settings_source_test(sent: tuple = Depends(_source_body)):
     """**Test connection**: one read with what is typed. Saves nothing."""
     name, rid, typed = sent
+    if not source_view.testable(name):
+        raise HTTPException(400, "Nothing was tested: this plugin doesn't offer a connection test.")
     settings, env = load_settings(), environment()
     if not settings.declarations_readable:
         raise HTTPException(409, "patchbay can't read its settings. Try again.")
@@ -4603,7 +4607,7 @@ def settings_import(request: Request, body: dict = Depends(_settings_body)):
                    if sources.editable(env) else _change_settings(request, edit))
     except settings_store.NeedsCredential as e:
         raise HTTPException(409, f"Nothing was imported. The file changes where patchbay sends "
-                                 f"the saved credential for {sources.SOURCES[e.source].title}, or "
+                                 f"the saved credential for {sources.title(e.source)}, or "
                                  "how it checks the server. Make that change under Data sources, "
                                  "and enter the credential there.")
     return {"ok": True, "imported": len(changes)}

@@ -22,6 +22,11 @@ source's credential isn't in its entry: it is encrypted in a table of its own
 And the env file owns the sources until the database takes them over, the
 first time a service runs with sign-in or the override on (`_take_over`). A
 doc has a `sources` list, perhaps an empty one, only from then on.
+
+A plugin that declares settings (#644) has its entry in `plugins`, and its
+credential in the same table, under the same rules and by the same code
+(`source_entries`). The env file never had one, so the database owns them from
+the start.
 """
 
 from __future__ import annotations
@@ -41,15 +46,16 @@ from collections import ChainMap, Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from . import db, pins, sources as src
+from . import db, pins, plugin_settings, sources as src
 from .retention import parse_keep_spec
 from .sources import FALSE, SOURCES, TRUE
 from .timefmt import local_time
-from .vault import KeyProblem, Scratch, Vault, holds_sealed
+from .vault import CLEANUP, KeyProblem, Scratch, Vault, holds_sealed
 
 SEEDED = "settings_seeded"      # the app_state row that says seeding happened
 SOURCES_MOVED = "sources_moved"     # ... that the database owns the sources
 CREDENTIAL = "source_credential"    # history's name for a credential that changed
+SOURCE_SETTINGS = ("sources", "plugins")    # only change_sources may change these
 LOGIN_SECRET = "login_password"     # ... and for a config backup login's password (#356)
 HOST_KEY = "host_key"               # ... and for a device's SSH host key that was forgotten (#425)
 HISTORY_KEEP = 1000             # changes kept, newest first
@@ -61,6 +67,7 @@ BLOCKED = "patchbay doesn't import its settings or poll until you fix the file"
 # history's `who` when no person is signed in
 OPERATOR, COMMAND_LINE, FIRST_START = "operator", "command line", "first start"
 ENV_FILE = "env file"           # ... and when the sources moved out of it
+PLUGIN_CHANGED = "plugin update"    # ... and when a plugin made one of its settings a secret
 
 
 class DeclarationReadError(Exception):
@@ -97,7 +104,7 @@ class NeedsCredential(Exception):
     that needs the parts of one that can't be read (ADR-0005 rule 5)."""
 
     def __init__(self, source: str) -> None:
-        super().__init__(f"enter the credential for {SOURCES[source].title} again")
+        super().__init__(f"enter the credential for {src.title(source)} again")
         self.source = source
 
 
@@ -441,6 +448,41 @@ def _show_login(e: Mapping[str, Any]) -> str:
             + (f", enable password from {e['enable_env']} on import" if "enable_env" in e else ""))
 
 
+# --- a plugin's entry (#644) -----------------------------------------------------
+# These check only the shape: what a plugin takes is up to the version of it
+# that is installed, and an entry can outlive the plugin.
+
+def _plugin(v: Any) -> str:
+    if not isinstance(v, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", v):
+        raise ValueError("must be a plugin's name")
+    if v in SOURCES:
+        raise ValueError("is a built-in source, which goes under [[sources]]")
+    return v
+
+
+def _by_field(v: Any, what: str) -> dict[str, Any]:
+    if not isinstance(v, dict):
+        raise ValueError(f"must be a table: {what}")
+    if any(not plugin_settings.FIELD_NAME.fullmatch(k) for k in v):
+        raise ValueError("has a name in it that no plugin's setting can have")
+    if len(v) > 100:
+        raise ValueError("has too many entries")
+    return v
+
+
+def _plugin_settings(v: Any) -> dict[str, str | bool]:
+    for value in _by_field(v, "each setting's name and its value").values():
+        if not isinstance(value, bool) and not (isinstance(value, str) and (
+                value.isprintable() and len(value) <= plugin_settings.VALUE_MAX)):
+            raise ValueError("must have only text in quotes, true, and false as values")
+    return dict(v)
+
+
+def _secret_env(v: Any) -> dict[str, str]:
+    return {k: check_env_name(var) for k, var in _by_field(
+        v, "each secret's name and the environment variable that has it").items()}
+
+
 # --- the settings ------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -504,14 +546,36 @@ def _by(*names: str) -> Callable[[dict], tuple]:
     return lambda e: tuple(e[n] for n in names)
 
 
-def _show_source(e: Mapping[str, Any]) -> str:
+def _show_verify(e: Mapping[str, Any]) -> str:
     verify = e.get("verify_certificate")
+    return ("" if verify is None else
+            ", certificate checked" if verify is True else
+            ", certificate not checked" if verify is False else
+            f", certificate checked with {verify}")
+
+
+def _show_source(e: Mapping[str, Any]) -> str:
     return (f"{SOURCES[e['source']].title} at {e['address']}"
-            + (f", app ID {e['app_id']}" if "app_id" in e else "")
-            + ("" if verify is None else
-               ", certificate checked" if verify is True else
-               ", certificate not checked" if verify is False else
-               f", certificate checked with {verify}"))
+            + (f", app ID {e['app_id']}" if "app_id" in e else "") + _show_verify(e))
+
+
+def _show_plugin(e: Mapping[str, Any]) -> str:
+    fields = {f.name: f for f in src.plugin_fields(e["source"]) or ()}
+    called = {n: f.label for n, f in fields.items()}
+    said = [f"{called.get(k, k)}: " + (plugin_settings.show(fields[k], v) if k in fields
+                                      else "on" if v is True else "off" if v is False else v)
+            for k, v in without_secrets(e)["settings"].items() if v != ""]
+    said += [f"{called.get(k, k)} from {var} on import" for k, var in e.get("secret_env", {}).items()]
+    title = src.title(e["source"])
+    return title + (f", {', '.join(said)}" if said else "") + _show_verify(e)
+
+
+def without_secrets(e: Mapping[str, Any]) -> dict[str, Any]:
+    """A plugin's entry without a text that the plugin now calls a secret. It
+    was saved when the plugin still called it text, so the entry has it as it
+    was typed, until `_settle` encrypts it."""
+    secrets = src.plugin_secrets(e["source"])
+    return {**e, "settings": {k: v for k, v in e["settings"].items() if k not in secrets}}
 
 
 def _show_snmp(e: Mapping[str, Any]) -> str:
@@ -556,6 +620,13 @@ SETTINGS: dict[str, Value | Rows] = {
              "app_id": src.check_app_id, "verify_certificate": src.check_verify},
         _by("source"), lambda e: _show_source(e),
         optional=("app_id", "verify_certificate"), unique=True),
+    # what someone set for a plugin that declares settings (#644). `secret_env`
+    # names the environment variable that an import reads each secret from
+    "plugins": Rows(
+        (), {"source": _plugin, "verify_certificate": src.check_verify,
+             "settings": _plugin_settings, "secret_env": _secret_env},
+        _by("source"), lambda e: _show_plugin(e),
+        optional=("verify_certificate", "settings", "secret_env"), unique=True),
     # SNMP credentials, named and reusable (#354): the secret parts are
     # encrypted in a table of their own, never in an entry; an entry may name
     # the environment variables that an import reads them from
@@ -669,6 +740,10 @@ def _check_entry(spec: Rows, raw: Any) -> dict:
         raise ValueError("has an app_id, which only phpipam uses")
     if spec is SETTINGS["snmp_credentials"]:
         _check_snmp(out)
+    if spec is SETTINGS["plugins"]:
+        out.setdefault("settings", {})
+        if not out.get("secret_env"):
+            out.pop("secret_env", None)
     if out.get("paused") is False:      # the same as no flag: one way to say it
         del out["paused"]
     if not out.get("note"):
@@ -764,7 +839,11 @@ def to_toml(doc: Mapping[str, Any]) -> str:
             lines.append(f"{name} = []")
         for e in doc[name]:
             lines += ["", f"[[{name}]]"]
-            lines += [f"{f} = {_toml(e[f])}" for f in (*spec.fields, "note") if f in e]
+            fields = [f for f in (*spec.fields, "note") if f in e]
+            lines += [f"{f} = {_toml(e[f])}" for f in fields if not isinstance(e[f], dict)]
+            for f in fields:        # a table in an entry ends it, so these go last
+                if isinstance(e[f], dict) and e[f]:
+                    lines += [f"[{name}.{f}]", *(f"{k} = {_toml(v)}" for k, v in e[f].items())]
     return "\n".join(lines) + "\n"
 
 
@@ -802,10 +881,77 @@ def from_toml(text: str) -> dict[str, Any]:
                     doc[name].append(entry)
                 except ValueError as e:
                     errors.append(f"{name}, entry {n}: {e}")
-    errors += [] if errors else device_problems(doc)
+    errors += [] if errors else device_problems(doc) + plugin_problems(doc)
     if errors:
         raise BadSettings(errors)
     return doc
+
+
+def plugin_problems(doc: Mapping[str, Any]) -> list[str]:
+    """What an installed plugin doesn't take in its entry of a settings file.
+    No line repeats a value: it can be a secret in the wrong place. A setting
+    that the plugin doesn't have is no problem (`plugin_notes`): a file from
+    another version of it can have one."""
+    out = []
+    for n, e in enumerate(doc.get("plugins", ()), 1):
+        for f in src.plugin_fields(e["source"]) or ():
+            if f.name not in e["settings"]:
+                continue
+            at = f"plugins, entry {n}: {f.name}"
+            if isinstance(f, plugin_settings.Secret):
+                out.append(f"{at} is a secret, so it can't be in the file. Under secret_env, name "
+                           "the environment variable that has it")
+                continue
+            try:
+                plugin_settings.check_value(f, e["settings"][f.name])
+            except ValueError as why:
+                out.append(f"{at}: {why}")
+    return out
+
+
+def plugin_notes(entries: Iterable[Mapping[str, Any]]) -> list[str]:
+    """What of these plugins' entries does nothing with what is installed, a
+    line each, without a value."""
+    out = []
+    for e in entries:
+        name, fields = e["source"], src.plugin_fields(e["source"])
+        if not fields:
+            out.append(f"plugins: {name} isn't installed, didn't load, or declares no settings, so "
+                       "its entry isn't in use")
+            continue
+        secrets = src.plugin_secrets(name)
+        out += [f"plugins: {name} has no setting called {k}, so it isn't in use"
+                for k in unused_values(e)]
+        out += [f"plugins: {name} has no secret called {k}, so its variable isn't read"
+                for k in e.get("secret_env", {}) if k not in secrets]
+    return out
+
+
+def unused_values(e: Mapping[str, Any]) -> list[str]:
+    """The settings in a plugin's entry that the installed version doesn't
+    declare: from another version of it, or misspelled in a file."""
+    known = {f.name for f in src.plugin_fields(e["source"]) or ()}
+    return [k for k in e["settings"] if k not in known]
+
+
+def plugin_secrets_from_env(env: Mapping[str, str], entries: Iterable[Mapping[str, Any]],
+                            ) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """The secrets that the environment has for these plugins, each in the
+    variable that its entry names, and a line, without the value, for each
+    one that can't be used."""
+    found: dict[str, dict[str, str]] = {}
+    problems = []
+    for e in entries:
+        installed = src.plugin_fields(e["source"]) is not None
+        for part, var in e.get("secret_env", {}).items():
+            if not env.get(var) or installed and part not in src.plugin_secrets(e["source"]):
+                continue
+            try:
+                found.setdefault(e["source"], {})[part] = plugin_settings.check_secret(env[var])
+            except ValueError:
+                problems.append(f"{var}: not imported for {e['source']}, because it's too long or "
+                                "has a control character in it")
+    return found, problems
 
 
 def device_problems(doc: Mapping[str, Any]) -> list[str]:
@@ -855,9 +1001,12 @@ def with_file(doc: Mapping[str, Any], file: Mapping[str, Any]) -> dict[str, Any]
     sources. While the env file owns them, the file can't change them. And a
     file that says nothing about sources leaves them alone, because removing
     one also deletes its credential: `sources = []` removes them all. The
-    same goes for `logins`, `device_logins`, `devices`, and
+    same goes for `plugins`, `logins`, `device_logins`, `devices`, and
     `snmp_credentials`."""
     rest = {k: v for k, v in file.items() if k != "sources"}
+    # and the plugins' settings (#644), whose secrets would go with them
+    if "plugins" in doc and "plugins" not in file:
+        rest["plugins"] = doc["plugins"]
     # likewise the config backup logins (#356): removing a login deletes its
     # password, and removing a device or its login narrows where the password
     # goes, so it must be entered again to go back. And an SNMP credential
@@ -931,7 +1080,7 @@ def describe(name: str, value: Any) -> str:
                 "session_lifetime", "sessions"):
         return str(value)
     if name == CREDENTIAL:
-        return f"{SOURCES[value['source']].title}: credential {value['what']}"
+        return f"{src.title(value['source'])}: credential {value['what']}"
     if name == LOGIN_SECRET:
         return f"login {value['login']}: {value.get('secret', 'password')} {value['what']}"
     if name == SNMP_SECRET:
@@ -1018,6 +1167,14 @@ class Stored:
     login_secrets: dict[str, tuple[str, str]] = field(default_factory=dict)
     # each SNMP credential's secret parts, encrypted, the same way (#354)
     snmp_secrets: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # a plugin's entry still has a text that is a secret now; `doc` hasn't (`_settle`)
+    loose: bool = False
+
+
+def source_entries(doc: Mapping[str, Any]) -> list[dict]:
+    """The entries that can have a credential in source_credentials: the
+    built-in sources, and the plugins that declare settings."""
+    return [e for name in SOURCE_SETTINGS for e in doc.get(name, ())]
 
 
 def read(conn: sqlite3.Connection) -> Stored:
@@ -1045,12 +1202,16 @@ def _read(conn: sqlite3.Connection) -> Stored:
         return Stored(cfg={k[4:]: v for k, v in conn.execute(
             "SELECT key, value FROM app_state WHERE key LIKE 'cfg:%'")})
     doc: dict[str, Any] = {}
+    loose = False
     try:
         for name, entry, note in rows:
             spec, value = SETTINGS.get(name), json.loads(entry)
             if isinstance(spec, Value):
                 doc[name] = spec.check(value)
             elif spec:      # a newer release's setting is left where it is
+                if name == "plugins":       # never as text what is a secret now
+                    loose = loose or without_secrets(value) != value
+                    value = without_secrets(value)
                 # a field that a newer release added is left there too
                 _check_entry(spec, {f: value[f] for f in value if f in spec.fields})
                 doc.setdefault(name, []).append({**value, **({"note": note} if note else {})})
@@ -1062,10 +1223,10 @@ def _read(conn: sqlite3.Connection) -> Stored:
         if "source_credentials" in tables else {}
     snmp = {r[0]: (r[1], r[2]) for r in conn.execute(
         "SELECT name, sealed, revision FROM snmp_secrets")} if "snmp_secrets" in tables else {}
-    if "sources" in doc or credentials or conn.execute(
+    if "sources" in doc or any(n in SOURCES for n in credentials) or conn.execute(
             "SELECT 1 FROM app_state WHERE key = ?", (SOURCES_MOVED,)).fetchone():
         doc.setdefault("sources", [])
-    return Stored(True, doc, {}, skipped, credentials, _login_secrets(conn, tables), snmp)
+    return Stored(True, doc, {}, skipped, credentials, _login_secrets(conn, tables), snmp, loose)
 
 
 def _initial(cfg: Mapping[str, str], env: Mapping[str, str],
@@ -1285,13 +1446,21 @@ def preview(conn: sqlite3.Connection, env: Mapping[str, str],
         Vault(env).check(creatable=not holds_sealed(conn))
         credentials = src.credentials_for(env, doc["sources"])
     elif why_not_moved(conn, env):
-        return doc, {}, Vault(env)
+        return doc, stored.credentials, Vault(env)
     else:
         entries, credentials, _ = src.from_env(env)
         doc = {**doc, "sources": entries}
-    vault = Scratch()
-    return doc, {e["source"]: (vault.seal(src.target(e), credentials[e["source"]]), "")
-                 for e in doc["sources"] if credentials.get(e["source"])}, vault
+    vault, real = Scratch(), Vault(env)
+    sealed = {e["source"]: (vault.seal(src.target(e), credentials[e["source"]]), "")
+              for e in doc["sources"] if credentials.get(e["source"])}
+    # the plugins' are in the database already
+    for e in doc.get("plugins", ()):
+        if e["source"] in stored.credentials:
+            sealed[e["source"]] = stored.credentials[e["source"]]
+            with contextlib.suppress(KeyProblem):
+                sealed[e["source"]] = (vault.seal(src.target(e), real.open(
+                    src.target(e), sealed[e["source"]][0])), "")
+    return doc, sealed, vault
 
 
 def _save_credential(conn: sqlite3.Connection, vault: Vault, entry: Mapping[str, Any],
@@ -1308,7 +1477,8 @@ def merge_credentials(vault: Vault, saved: Mapping[str, tuple[str, str]],
     """The credentials that going from `old` to `new` sources changes, None
     for one to delete, and those that only need encrypting again, because the
     certificate check became stricter. `entered` has the parts someone entered
-    with the change, and None to delete a saved one. Parts left out keep their saved
+    with the change, None in place of a part to delete it, and None to delete
+    all of a saved one. Parts left out keep their saved
     value, but only where the saved credential already goes: ADR-0005 rule 5
     is enforced here, for every way to change a source, or NeedsCredential.
     What someone enters always counts as a change, even if it was the same:
@@ -1321,14 +1491,14 @@ def merge_credentials(vault: Vault, saved: Mapping[str, tuple[str, str]],
         if given is None:
             out |= {name: None} if name in saved else {}
             continue
-        if src.LOGIN in given:
+        if src.LOGIN in given and name in SOURCES:
             try:
                 given = {**given, src.LOGIN: src.clean_login(name, given[src.LOGIN])}
             except ValueError:
                 raise NeedsCredential(name) from None
         if name not in saved:
-            if given:
-                out[name] = dict(given)
+            if any(given.values()):
+                out[name] = {k: v for k, v in given.items() if v is not None}
             continue
         # a credential whose source is gone can't be checked against it
         whole = name not in was or src.exposes(was[name], entry)
@@ -1340,10 +1510,15 @@ def merge_credentials(vault: Vault, saved: Mapping[str, tuple[str, str]],
                 have = vault.open(src.target(was[name]), saved[name][0])
             except KeyProblem:
                 whole = True
+        if whole and not given and src.plugin_fields(name) and not src.plugin_secrets(name):
+            # this version of the plugin takes no secret: nobody could enter
+            # one, and what an earlier version saved must not follow
+            out[name] = None
+            continue
         if whole and (not given or src.missing_parts(name, given)):
             raise NeedsCredential(name)
-        if given:
-            out[name] = {**have, **given}
+        if given:       # None: someone removed that part, which only a plugin's form offers
+            out[name] = {k: v for k, v in {**have, **given}.items() if v is not None} or None
         else:
             again[name] = have
     return out, again
@@ -1583,6 +1758,8 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
     conn.execute("BEGIN IMMEDIATE")
     try:
         stored = read(conn)
+        if stored.loose and _settle(conn, env):
+            stored = read(conn)
         doc, skipped, file, from_env = stored.doc, stored.skipped, None, {}
         if not stored.seeded:
             doc, skipped = _initial(stored.cfg, env, site_file(env))
@@ -1619,6 +1796,18 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
                 used = stored.cfg or conn.execute(
                     "SELECT 1 FROM app_state WHERE key = 'last_poll'").fetchone()
                 _record(conn, "upgrade" if used else FIRST_START, [("*", None, doc)])
+            # ... and so do its plugins (#644)
+            found, left = plugin_secrets_from_env(env, doc.get("plugins", ()))
+            for e in doc.get("plugins", ()):
+                if e["source"] in found:
+                    Vault(env).create()
+                    _save_credential(conn, Vault(env), e, found[e["source"]])
+            if found:
+                _record(conn, FIRST_START, [(c.setting, None, c.new) for c in
+                                            credential_changes(found, doc["plugins"])])
+            if left:
+                skipped = skipped + left
+                _mark(conn, skipped)
             # the settings file's SNMP credentials take their secrets from the
             # environment, as its sources do
             found = snmp_from_env(env, doc.get("snmp_credentials", ()))
@@ -1646,16 +1835,18 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
                 raise SourcesLocked("Devices and SNMP credentials change only from a signed-in "
                                     "session, on Settings, or with patchbay settings import.")
             _device_edits(doc, new)
-        merged, again = merge_credentials(vault, saved, doc.get("sources", ()),
-                                          new.get("sources", ()), entered)
-        if (entered or merged or ("sources" in new) != ("sources" in doc)
-                or any(c.setting == "sources" for c in changes)):
+        merged, again = merge_credentials(vault, saved, source_entries(doc),
+                                          source_entries(new), entered)
+        built_in = (("sources" in new) != ("sources" in doc)
+                    or any(n in SOURCES for n in (*entered, *merged))
+                    or any(c.setting == "sources" for c in changes))
+        if entered or merged or built_in or any(c.setting in SOURCE_SETTINGS for c in changes):
             if not may_change_sources:
                 raise SourcesLocked("Data sources can't be changed here.")
-            if "sources" not in doc or "sources" not in new:
+            if built_in and ("sources" not in doc or "sources" not in new):
                 raise SourcesLocked("Data sources are in your env file.")
         _store(conn, doc, new)
-        for entry in new.get("sources", ()):
+        for entry in source_entries(new):
             if merged.get(entry["source"]):
                 vault.create()      # someone is entering a credential: they need one
                 _save_credential(conn, vault, entry, merged[entry["source"]])
@@ -1663,7 +1854,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
                 _save_credential(conn, vault, entry, again[entry["source"]])
         conn.executemany("DELETE FROM source_credentials WHERE source = ?",
                          [(n,) for n, c in merged.items() if c is None])
-        secret = credential_changes(merged, new.get("sources", ()))
+        secret = credential_changes(merged, source_entries(new))
         secret += apply_logins(conn, vault, doc, new, {**from_env, **(logins or {})})
         secret += _sync_snmp(conn, vault, fresh.snmp_secrets, doc, new,
                              snmp(doc, new, fresh) if snmp else {})
@@ -1680,6 +1871,64 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
     except BaseException:
         conn.rollback()
         raise
+
+
+def _settle(conn: sqlite3.Connection, env: Mapping[str, str]) -> bool:
+    """Encrypt each text that an installed plugin now calls a secret (#644),
+    and take it out of the entry and the history, in the caller's transaction.
+    The plugin keeps working, and what was saved goes nowhere new. Returns
+    whether every one could be: with a key or a credential that can't be read,
+    the text stays where it is, and nothing shows or uses it (`_read`)."""
+    done, changed, vault = True, False, Vault(env)
+    conn.execute("PRAGMA secure_delete = ON")
+    credentials = read(conn).credentials
+    for position, text in conn.execute(
+            "SELECT position, entry FROM settings WHERE setting = 'plugins'").fetchall():
+        was = json.loads(text)
+        now = without_secrets(was)
+        if now == was:
+            continue
+        name = was["source"]
+        text = {k: v for k, v in was["settings"].items()
+                if k not in now["settings"] and isinstance(v, str) and v}
+        try:
+            have = {}
+            if name in credentials:
+                have = vault.open(src.target(was), credentials[name][0])
+            if text or have:
+                if not holds_sealed(conn):
+                    vault.create()
+                _save_credential(conn, vault, now, {**have, **text})
+        except KeyProblem:
+            done = False
+            continue
+        conn.execute("UPDATE settings SET entry = ? WHERE setting = 'plugins' AND position = ?",
+                     (json.dumps(now), position))
+        _record(conn, PLUGIN_CHANGED, [(CREDENTIAL, None, {"source": name, "what": "saved"})])
+        changed = True
+    for row, name, *sides in conn.execute(
+            "SELECT id, setting, old, new FROM settings_history "
+            "WHERE setting IN ('plugins', '*')").fetchall():
+        with contextlib.suppress(ValueError, TypeError, KeyError, AttributeError):
+            old, new = (_history_without_secrets(name, v) for v in sides)
+            if [old, new] != sides:
+                conn.execute("UPDATE settings_history SET old = ?, new = ? WHERE id = ?",
+                             (old, new, row))
+                changed = True
+    if changed:     # vault.clean_up rewrites the database: an old page can still have it
+        db.set_state(conn, CLEANUP, "1")
+    return done
+
+
+def _history_without_secrets(name: str, text: str | None) -> str | None:
+    """One side of a history line, without a text that is a secret now."""
+    if text is None:
+        return None
+    value = json.loads(text)
+    now = without_secrets(value) if name == "plugins" else {
+        **value, **({"plugins": [without_secrets(e) for e in value["plugins"]]}
+                    if value.get("plugins") else {})}
+    return text if now == value else json.dumps(now)
 
 
 def paused_since(conn: sqlite3.Connection) -> dict[tuple[str, str], float]:
@@ -1944,7 +2193,7 @@ def ensure(conn: sqlite3.Connection, env: Mapping[str, str]) -> None:
     can't be used, but that raises nothing: until then, every reader works out
     the same settings. Never call it from a read-only caller."""
     stored = read(conn)
-    if not stored.seeded or ("sources" not in stored.doc and src.editable(env)
+    if not stored.seeded or stored.loose or ("sources" not in stored.doc and src.editable(env)
                              and src.from_env(env)[0] and not why_not_moved(conn, env)):
         with contextlib.suppress(KeyProblem):
             change(conn, env, FIRST_START, lambda doc: doc)
@@ -1960,6 +2209,8 @@ def history(conn: sqlite3.Connection, limit: int,
         when = ""
         try:
             when = local_time(ts)
+            if name == "plugins":
+                old, new = (_history_without_secrets(name, v) for v in (old, new))
             old, new = (None if v is None else json.loads(v) for v in (old, new))
             if name == "*":
                 n = sum(len(v) if isinstance(v, list) else 1 for v in new.values())
