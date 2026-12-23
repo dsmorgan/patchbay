@@ -307,9 +307,10 @@ db.save_config(conn, source=NAME, device="fw1", document=config,
 - **It hides more than the secrets.** In an object with a key such as `value`,
   `data`, `content`, `default`, or `settings`, one name of a secret at any depth
   hides the whole object. The same goes for a `name`, `type`, or `option` that
-  names one, and for a `path`, `tag`, `prompt`, or `columns` whose text does. So don't pass a config whose sections are called that at the top:
-  rename them, or call `db.save_config` with the sections in a list. A hidden
-  value still shows as a change.
+  names one, and for a `path`, `tag`, `prompt`, or `columns` whose text does. So
+  don't pass a config whose sections are called that at the top: rename them, or
+  call `db.save_config` with the sections in a list. A hidden value still shows as
+  a change.
 - `secrets=["pin", …]` adds field names that are secrets in your source. It never
   turns a rule off.
 - **What nothing names stays readable.** Remove it before the call, or name its
@@ -324,9 +325,9 @@ db.save_config(conn, source=NAME, device="fw1", document=config,
   - a value beside a command or a description that names it, such as
     `{"cmd": "set password", "arg": "…"}`. If the value's key is `value`, `data`,
     or the like, patchbay hides it
-  - what is beside a list of fields that holds a secret of its own, such as
-    `{"fields": {"password": "text"}, "current": "…"}`. patchbay hides only what is
-    below `password`
+  - what is beside `custom_fields`, NetBox's name for a device's own fields, when
+    a field in it holds a secret as text. patchbay hides only that field, as in
+    `{"custom_fields": {"snmp_community": "…"}, "serial": "readable"}`
   - what is beside `"type": "pass"`, which is a firewall's rule, and the word
     `authoritative`
   - a name in another language or alphabet, such as `Kennwort`

@@ -72,13 +72,15 @@ SECRET = [
     # a label that holds the name one level down
     {"attribute": {"password": "text"}, "current": S}, {"field": {"psk": {"min": 8}}, "current": S},
     {"fields": {"password": True}, "current": S}, {"fields": {"psk": None}, "current": S},
-    {"fields": {"password": "text"}, "value": S}, {"fields": [{"name": "psk"}], "current": S}, {"fields": {"a": {"text": "psk"}}, "current": S},
+    {"fields": {"password": "text"}, "current": S}, {"settings": {"psk": {"min": 8}}, "current": S},
+    {"custom_fields": {"psk": {"min": 8}}, "current": S}, {"custom_fields": {"psk": "password"}, "a": S},
+    {"custom_fields": {"psk": "text"}, "value": S}, {"custom_fields": {"psk": True}, "current": S}, {"fields": [{"name": "psk"}], "current": S}, {"fields": {"a": {"text": "psk"}}, "current": S},
     # more names, and tokens that nothing names
     {"cred": S}, {"wifiCreds": {"u": "bob", "v": S}}, {"phrase": S}, {"pmk": S}, {"wpa_pmk2": S},
     {"sae": W}, {"wpa3SaeGroup": W}, {"session_id": S}, {"sessionId": S}, {"csrf": S}, {"XCsrfValue": S},
     {"activation_code": S}, {"activationCode": S}, {"creds": W}, {"x": f"cred {W}"},
     {"wpa": S}, {"wpa2_personal": S}, {"sid": W}, {"ticket": f"PVE:{S}"},
-    {"x": f"eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.{S}"}, {"x": f"ghp_{L}"}, {"x": f"a AKIA{'EXAMPLE9' * 2} {S}"},
+    {"x": f"eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.{S}"}, {"x": f"ghp_{L}"}, {"x": f"github_pat_{L}_{L}"}, {"x": f"a AKIA{'EXAMPLE9' * 2} {S}"},
     {"x": f"Basic {L}"}, {"x": f"basic {L}=="}, {f"Basic {L}": 1},
     # a name in a list
     ["password", S], ["--password", S, "--user", "bob"], ["wpa2_psk", S],
@@ -175,7 +177,7 @@ def test_the_names_around_a_secret_stay_readable(document, readable):
 
 @pytest.mark.parametrize("document", [
     {"note": S}, {"pin": S}, [["psk"], S], {"cmd": "set password", "arg": S},
-    {"command": "password", "args": [S]}, {"description": "the psk", "current": S}, {"fields": {"password": "text"}, "current": S},
+    {"command": "password", "args": [S]}, {"description": "the psk", "current": S}, {"custom_fields": {"psk": "text"}, "current": S},
     {"custom_fields": {"psk": "x"}, "note": S}, {"nodes": {"a": {"psk": "x"}}, "note": S},
     [["user", "password"], ["bob", S]], [{"name": "password"}, {"value": S}],
     [S, "password", "x"],
@@ -231,7 +233,13 @@ SHAPES = [lambda s: s, lambda s: [s], lambda s: {"a": s}, lambda s: {s: 1}, lamb
           lambda s: {"a": [{"b": {"c": s}}]}, lambda s: [1, {s: None}], lambda s: f"a\n{s}",
           lambda s: json.dumps({"a": [s]})]
 SAID = [lambda n: n, lambda n: ["wifi", n], lambda n: {"en": n}, lambda n: [{"what": n}],
-        lambda n: {"a": [{"b": [n]}]}, lambda n: {n: 1}, lambda n: f"the {n} here"]
+        lambda n: {"a": [{"b": [n]}]}, lambda n: {n: 1}, lambda n: f"the {n} here",
+        # a schema: the name's own value is a type, or says more about it
+        lambda n: {n: "text"}, lambda n: {n: "string"}, lambda n: {n: "password"}, lambda n: {n: ["text"]},
+        lambda n: {n: {"type": "string"}}, lambda n: [{"a": {n: "text"}}]]
+# tokens that nothing names, each with a place for the secret
+TOKENS = ["eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.{s}", "ghp_1234{s}", "gho_1234{s}", "github_pat_1234{s}_{s}",
+          "AKIAEXAMPLE9EXAMPLE9 {s}", "Basic 1234{s}", "basic {s}aB=="]
 
 
 # a label decides alone, whatever the key beside it is called
@@ -241,6 +249,11 @@ BESIDE = ["current", "text", "answer", "rows", "old"]
 def generated():
     """(document, its secret). The secret has letters only, so no rule sees that it's one."""
     rnd = random.Random(643)
+    for token in TOKENS:
+        for shape in SHAPES:
+            for line in ("{t}", "a {t}", "x: {t} b", "'{t}'"):
+                secret = "".join(rnd.choices("gjqxz", k=12))
+                yield {"x": shape(line.format(t=token.format(s=secret))), "mtu": 1}, secret
     for name in NAMES:
         for shape in SHAPES:
             for make in (lambda n, v: {n: v}, lambda n, v: [n, v], lambda n, v: ["set", n, "5", v],
@@ -261,10 +274,13 @@ def generated():
                         yield {label: said(rnd.choice(NAMES)), value: shape(secret), "note": secret, "mtu": 1}, secret
     for beside in BESIDE:
         for shape in SHAPES:
-            for label in (*LABELS, *(f"{label}s" for label in config_document._LABELS)):
+            for label in (*LABELS, *(f"{label}s" for label in config_document._LABELS), "custom_fields",
+                          "customFields", "extra_settings"):
                 texts = label in ("purpose", *config_document._TEXT_LABELS)
                 for said in (*SAID[:2], SAID[6]) if texts else SAID:
-                    if label != "purpose":
+                    # an inventory's field with a text of its own: see the docs
+                    own = label == "custom_fields" and said in (SAID[7], SAID[8], SAID[12])
+                    if label != "purpose" and not own:
                         secret = "".join(rnd.choices("gjqxz", k=12))
                         yield {label: said(rnd.choice(NAMES)), beside: shape(secret), "mtu": 1}, secret
     for value in VALUES:
@@ -397,6 +413,9 @@ def test_random_documents():
 def test_the_work_grows_with_the_document(assert_linear):
     for make in (lambda n: {"x": "a:" * n}, lambda n: {"x": "name=psk," * n}, lambda n: {"x": "'" * n},
                  lambda n: {"x": "<a " * n}, lambda n: {"x": "a-" * n + ":"}, lambda n: {"a_" * n: 1},
+                 lambda n: {"x": "eyJ-" * n}, lambda n: {"x": "eyJa.eyJ-" * n}, lambda n: {"x": "Basic a" * n},
+                 lambda n: {"x": "basic " + "a" * n}, lambda n: {"x": "session-" * n},
+                 lambda n: [{"fields": {"a": 1}}] * (n // 10),
                  lambda n: [{"name": "psk", "value": "x"}] * (n // 10)):
         assert_linear(prepared, make, 20_000)
 
