@@ -205,52 +205,30 @@ class PfsenseCollector:
             # igc0.20 → vid=20 untagged (the firewall strips the tag outbound).
             if "." in iface_id:
                 try:
-                    vlan_rows.append((dev_name, iface_id, int(iface_id.rsplit(".", 1)[-1]), NAME))
+                    if (vid := int(iface_id.rsplit(".", 1)[-1])) > 0:
+                        vlan_rows.append((dev_name, iface_id, vid))
                 except ValueError:
                     pass
             n_ifaces += 1
 
-        # This collector owns its port_vlans rows: delete-then-insert, so a
-        # VLAN sub-interface removed from pfSense leaves the model too
-        # (upsert-only stores rot — see CONTRIBUTING). Guarded on a
-        # non-empty interfaces listing: a 403 or empty body must keep
-        # last good data, never wipe it.
-        if iface_cfg:
-            conn.execute("DELETE FROM port_vlans WHERE source = ? AND device = ?",
-                         (NAME, dev_name))
-            conn.executemany(
-                "INSERT INTO port_vlans (device, interface, vid, tagged, source) "
-                "VALUES (?, ?, ?, 0, ?) ON CONFLICT(device, interface, vid) DO NOTHING",
-                vlan_rows)
-
-        # Purge tunnel interfaces and their port_vlans rows written before the
-        # filter was in place. interfaces has no source column, so target by prefix.
-        conn.execute(
-            "DELETE FROM interfaces WHERE device_id = ? AND ("
-            "name LIKE 'tun%' OR name LIKE 'ovpn%' "
-            "OR name LIKE 'gif%' OR name LIKE 'gre%')",
-            (dev_id,),
-        )
-        conn.execute(
-            "DELETE FROM port_vlans WHERE source = ? AND device = ? AND ("
-            "interface LIKE 'tun%' OR interface LIKE 'ovpn%' "
-            "OR interface LIKE 'gif%' OR interface LIKE 'gre%')",
-            (NAME, dev_name),
-        )
+        # A VLAN sub-interface removed from pfSense leaves the model too.
+        # Guarded on a non-empty interfaces listing: a 403 or empty body must
+        # keep last good data, never wipe it.
+        db.save_port_vlans(conn, source=NAME, rows=vlan_rows if iface_cfg else None)
+        db.drop_tunnel_ports(conn, source=NAME, device=dev_name, prefixes=_TUNNEL_PREFIXES)
 
         # Gateway health — fetched first, pruned only on a real listing:
         # deleting before the GET meant a 403 or empty body emptied the
         # gateways table for a full poll cycle.
         if gw_raw:
             db.save_raw(conn, source=NAME, endpoint="status/gateways", payload=gw_raw)
-        if gw_status:
-            conn.execute("DELETE FROM gateways WHERE source = ?", (NAME,))
         # VPN gateways don't belong in the WAN gateway table, but their
         # monitor status is tunnel health (#42). WireGuard has no status
         # endpoint in pfrest v2, so its gateway is the only liveness
         # signal; OpenVPN/IPsec have real status endpoints below, so
         # their gateways are just skipped (no duplicate tunnel rows).
         wg_rows: list[dict] = []
+        gateways: list[dict] = []
         for gw in gw_status:
             gw_name = gw.get("name")
             if not gw_name:
@@ -298,20 +276,12 @@ class PfsenseCollector:
             address = gw.get("monitorip") or gw.get("srcip")
             if address == "none":
                 address = None
-            conn.execute(
-                "INSERT INTO gateways (name, address, status, loss, delay, source, last_seen) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(name) DO UPDATE SET address=excluded.address, "
-                "status=excluded.status, loss=excluded.loss, delay=excluded.delay, "
-                "last_seen=excluded.last_seen",
-                (gw_name,
-                 address,
-                 status,
-                 gw.get("loss"),
-                 # delay is latency; stddev is jitter, only a fallback
-                 gw.get("delay") if gw.get("delay") is not None else gw.get("stddev"),
-                 NAME, db.now()),
-            )
+            gateways.append({
+                "name": gw_name, "address": address, "status": status,
+                "loss": gw.get("loss"),
+                # delay is latency; stddev is jitter, only a fallback
+                "delay": gw.get("delay") if gw.get("delay") is not None else gw.get("stddev")})
+        db.save_gateways(conn, source=NAME, rows=gateways if gw_status else None)
 
         # VPN tunnels (#42): each type's rows land only when its own
         # signal actually answered — a 403/404 (get() returns None), or
