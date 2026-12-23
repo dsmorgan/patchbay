@@ -832,6 +832,20 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
         return settings_store.new_snmp_secrets(Vault(env), stored, settings_store.snmp_from_env(
             env, doc.get("snmp_credentials", [])))
 
+    def new_key() -> None:
+        """--new-key, also for an import that saves no secret: the lost key
+        can be all that keeps the sources in the env file."""
+        vault = Vault(env)
+        if vault.exists():
+            print(f"the key file {vault.path} exists, so --new-key does nothing", file=sys.stderr)
+        elif args.dry_run:
+            vault.check(creatable=True)
+            print(f"would make a new key file, {vault.path}", file=sys.stderr)
+        else:
+            vault.create()
+            print(f"made a new key file, {vault.path}. Enter again what the old one encrypted",
+                  file=sys.stderr)
+
     path = args.path or settings_store.settings_file(env)
     db_path = env.get("PATCHBAY_DB", "patchbay.db")
     if not os.path.exists(db_path):     # the first start reads the file by itself
@@ -840,6 +854,8 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     try:
         doc = settings_store.read_file(path)
         path = settings_store.settings_file(env)    # what the first start reads
+        if args.new_key:
+            new_key()
         if args.dry_run:        # reads only, even before the first start
             with contextlib.closing(sqlite3.connect(db_path, timeout=30)) as conn:
                 conn.row_factory = sqlite3.Row
@@ -1115,8 +1131,9 @@ def main(argv: list[str] | None = None) -> int:
     p_import.add_argument("--dry-run", action="store_true",
                           help="print the differences and change nothing")
     p_import.add_argument("--new-key", action="store_true",
-                          help="if the key file is missing, make a new one. What the missing "
-                          "one encrypted then stays unreadable")
+                          help="if the key file is missing, make a new one, also when the "
+                          "import changes nothing. What the missing one encrypted then stays "
+                          "unreadable")
     p_import.set_defaults(func=cmd_settings_import)
     p_export = which.add_parser("export", help="write the settings as a settings file")
     p_export.add_argument("path", nargs="?", help="the file to write (default: print it)")

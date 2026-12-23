@@ -1500,9 +1500,21 @@ these:
 
 While the file is missing and something in the database needs it, patchbay doesn't create a
 new key for anything else: not for a new source, and not for an import, unless you add
-`--new-key` to `patchbay settings import`. If your data sources are also still
-[in the env file](#data-sources), delete what the lost key encrypted instead of entering it
-again, or import with `--new-key`. They then move to the database at the next poll.
+`--new-key` to `patchbay settings import`.
+
+If your data sources are also still [in the env file](#data-sources), entering a credential
+again isn't enough, because the sources would move with the new key. If the old key is gone
+for good, export your settings and import them again with a new key:
+
+```sh
+patchbay settings export /tmp/now.toml
+patchbay settings import --new-key /tmp/now.toml
+```
+
+This makes a new key file and changes no setting. The import also moves the
+sources to the database, unless something else keeps them in the env file. Enter again what patchbay can't
+read, such as an SNMP credential with **Change secret**. `--new-key` never replaces a key file
+that exists, not even a damaged one.
 
 ### Least privilege per source
 

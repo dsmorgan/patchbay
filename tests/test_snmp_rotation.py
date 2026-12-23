@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from patchbay import db, poll, rotation, snmp_rotation, settings_store as store, vault
+from patchbay import cli, db, poll, rotation, snmp_rotation, settings_store as store, vault
 from patchbay.config import environment, load_settings
 from tests.test_devices import (COMMUNITY, DEVICE, SAME, V2C, V3, Engine, FakeLibreNMS,  # noqa: F401
                                 assert_no_secret, engine, everything_written, form_credential,
@@ -515,3 +515,47 @@ def test_a_secret_that_was_never_saved_doesnt_replace_a_missing_key(
     r = rotate(signed_in, community=NEW)
     assert r.status_code == 409 and "Put it back" in html.unescape(r.text) and not key.exists()
     assert not answers.seen
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_lost_key_with_a_credential_in_use_and_a_source_in_the_env_file(
+        engine, signed_in, answers, clean_env, tmp_path, capsys, gone):
+    """The credential can't be deleted while a device uses it, and deleting
+    the device loses its history, so the way out is a new key."""
+    with_device(signed_in)
+    for var, v in (("URL", "https://unifi.example.net"), ("USER", "u"), ("PASS", "FAKE-uni")):
+        clean_env.setenv(f"UNIFI_{var}", v)
+    with db.connect(environment()["PATCHBAY_DB"]) as c:
+        db.save_configured_sources(c, ["unifi", "pfsense"] if gone else ["unifi"])
+        c.commit()
+    key = Path(vault.key_file(environment()))
+    key.unlink()
+    before, devices = stored().doc, json.dumps(engine.devices, default=str)
+    says = [html.unescape(r.text) for r in (
+        rotate(signed_in, community=NEW), signed_in.get("/settings/sources"))]
+    r = signed_in.post("/settings/source/start", json={"without": ["pfsense"]}, headers=SAME)
+    if gone:
+        assert r.status_code == 409
+        says.append(r.json()["detail"])
+    for text in says:
+        assert "settings import --new-key" in text
+        assert text.index("settings import --new-key") < text.index("delete what it encrypted")
+    f = str(tmp_path / "now.toml")
+    assert cli.main(["settings", "export", f]) == 0
+    capsys.readouterr()
+    assert cli.main(["settings", "import", "--dry-run", "--new-key", f]) == 0
+    assert "would make a new key file" in capsys.readouterr().err and not key.exists()
+    assert cli.main(["settings", "import", "--new-key", f]) == 0
+    assert f"made a new key file, {key}" in capsys.readouterr().err and key.exists()
+    if gone:
+        assert "sources" not in stored().doc
+        r = signed_in.post("/settings/source/start", json={"without": ["pfsense"]}, headers=SAME)
+        assert r.status_code == 200, r.text
+    with db.connect(environment()["PATCHBAY_DB"]) as c:
+        store.ensure(c, environment())
+    assert [e["source"] for e in stored().doc["sources"]] == ["unifi"]
+    assert load_settings().unifi_pass == "FAKE-uni"
+    assert rotate(signed_in, community=NEW).status_code == 200
+    assert saved() == {"community": NEW}
+    assert {k: v for k, v in stored().doc.items() if k != "sources"} == before
+    assert json.dumps(engine.devices, default=str) == devices

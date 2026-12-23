@@ -1493,3 +1493,61 @@ def test_a_plugin_alone_can_be_entered_again_after_the_key_is_lost(opened, clien
     refused_for_the_key(opened, add_webhook(client))
     saved(client)
     assert has_key(opened) and values()["token"] == TOKEN
+
+
+@pytest.mark.parametrize("how", ["damaged", "another", "good"])
+def test_new_key_never_touches_a_key_file_that_exists(opened, client, use, capsys, tmp_path, how):
+    use(ExampleIpam)
+    saved(client)
+    key = Path(opened).parent / "patchbay.key"
+    if how != "good":
+        key.write_bytes(b"" if how == "damaged" else vault.Fernet.generate_key())
+    was, f = key.read_bytes(), str(tmp_path / "now.toml")
+    assert cli.main(["settings", "export", f]) == 0
+    for more in ([], ["--dry-run"]):
+        capsys.readouterr()
+        assert cli.main(["settings", "import", "--new-key", *more, f]) == 0
+        err = capsys.readouterr().err
+        assert "exists, so --new-key does nothing" in err and "made a new key" not in err
+        assert key.read_bytes() == was
+
+
+def test_new_key_works_when_the_import_saves_no_secret(held, client, use, tmp_path, capsys):
+    """Only a webhook needs the lost key."""
+    use()
+    assert add_webhook(client).status_code == 303
+    lose_key(held)
+    f = tmp_path / "now.toml"
+    f.write_text("config_keep = 4\n")
+    assert cli.main(["settings", "import", "--new-key", str(f)]) == 0
+    assert has_key(held) and stored(held).doc["config_keep"] == 4
+    assert "made a new key file" in capsys.readouterr().err
+
+
+def test_a_file_with_a_mistake_makes_no_new_key(opened, client, use, tmp_path):
+    use(ExampleIpam)
+    saved(client)
+    lose_key(opened)
+    f = tmp_path / "now.toml"
+    f.write_text("config_keep = 'many'\n")
+    assert cli.main(["settings", "import", "--new-key", str(f)]) == 1 and not has_key(opened)
+
+
+def test_the_first_start_doesnt_replace_a_missing_key(path, client, use, clean_env):
+    """A webhook from before the settings file came still needs it."""
+    use(ExampleIpam)
+    with pdb.connect(path) as c:
+        pdb.init(c)
+    assert add_webhook(client).status_code == 303
+    with sqlite3.connect(path) as c:        # as in a database that has no settings yet
+        c.execute("DELETE FROM app_state WHERE key LIKE 'settings%'")
+    settings_toml(path, FILE)
+    clean_env.setenv("MY_IPAM_PASSWORD", TOKEN)
+    assert not stored(path).seeded
+    back = lose_key(path)
+    start(path)
+    assert not has_key(path) and not stored(path).seeded and not stored(path).credentials
+    assert values()["token"] == TOKEN       # polled meanwhile, straight from the environment
+    back()
+    start(path)
+    assert stored(path).seeded and credential(path)["token"] == TOKEN
