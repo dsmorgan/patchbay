@@ -64,6 +64,8 @@ SECRET = [
     {"snmp": {"communities": [S]}}, {"communities": {S: "ro"}}, {"bearer": S}, {"wep_key_1": S},
     # a label that is one only with a text, or a list of them (_TEXT_LABELS)
     {"tag": "password", "text": S}, {"tagName": "psk", "text": S}, {"tag": "psk", "children": [S]},
+    # ElementTree's own names for an element's parts
+    {"tag": "entry", "attrib": {"name": "password"}, "text": S},
     {"element": "psk", "body": S}, {"node": "password", "string": S}, {"node": ["wifi", 5, "psk"], "to": S},
     {"op": "replace", "path": "/wifi/psk", "old": S, "new": S}, {"path": ["wifi", "psk"], "new": W},
     {"xpath": "//wifi/psk", "to": S}, {"prompt": "Password:", "answer": S}, {"question": "psk?", "reply": S},

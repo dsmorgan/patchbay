@@ -55,7 +55,7 @@ _WANTED = ("a config document must be a dict or a list, or text that holds a JSO
 # a key whose value names what the rest of its object holds, the ones that a
 # reader needs most first. `hostname` and `username` don't match
 _LABELS = ("name", "key", "field", "option", "param", "parameter", "property", "attribute",
-           "attr", "variable", "var", "setting", "id", "label", "title", "type", "kind")
+           "attr", "attrib", "variable", "var", "setting", "id", "label", "title", "type", "kind")
 # Labels that hold values, each with its own name, and not a name: NetBox's. Exact
 # strings, because any other label can be a schema: `{"fields": {"password": "text"}}`
 _HOLDERS = {"custom_fields"}
