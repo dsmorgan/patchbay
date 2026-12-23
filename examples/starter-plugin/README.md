@@ -36,7 +36,7 @@ cd patchbay-acme
 
 Run the rest of the commands in this folder, unless a step says otherwise.
 
-**Keep the license notice.** The code is under patchbay's MIT license, which asks
+**Keep the license notice.** The code is under patchbay's MIT license, which requires
 that its copyright and permission notice stay with every copy, or large part, of
 it. Keep the `LICENSE` file, also in what you publish. You can add your own
 copyright line above the existing one for your changes.
@@ -101,7 +101,8 @@ To test against one release, add `@v` and its version to the address, such as
 
 You need patchbay [installed with
 Compose](https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md), with
-sign-in on, at 0.50.0 or later.
+sign-in on, at 0.50.0 or later. Run the `docker compose` commands below in the
+folder with `compose.yaml`.
 
 1. Copy your plugin's folder to `plugins`, beside `compose.yaml`.
 1. Add the `compose.override.yaml` lines from [Install a
