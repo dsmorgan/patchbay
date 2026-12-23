@@ -8,6 +8,32 @@ put.
 
 ## [Unreleased]
 
+## [0.50.0] — 2026-12-23
+
+### Added
+- A starter plugin in `examples/starter-plugin` is a complete collector plugin to copy, with a made-up server, tests, and a Dockerfile. CI runs its install steps with Docker and Podman, and the docs say how to install a plugin next to the container image with either one. (#641, #653)
+- A plugin can declare its settings. You then set it up under **Settings > Data sources** like any other source, with an encrypted credential, a certificate check, and **Test connection**. The settings file has `[[plugins]]` for them, and `secret_env` names the environment variable that an import reads each secret from. A plugin that declares nothing keeps reading its own environment variables. (#644)
+- A plugin can say what kind of source it is, such as a controller, a hypervisor, or a firewall. It then ranks, wins ports, and looks on the maps as a built-in source of that kind does. It can also set a title and the version of the plugin contract that it needs, which is 3 in this release. (#641)
+- A plugin of the new kind `cable` reports cables that LLDP and MAC tables can't show, such as a powerline pair. They replace a guessed unmanaged switch on the same port, and a declared cable wins over them. (#641)
+- A plugin can report a pass-through, such as a powerline pair or a wireless bridge, and patchbay places the hosts behind it at its far end. (#642)
+- A plugin can store everything that a built-in source can through documented helpers, without SQL. patchbay's tables aren't part of the plugin contract, and a release can change them. (#643)
+- A plugin can store a device's config as structured data. Its history shows on **Configs** with the plugin's name, and patchbay replaces the secrets that it recognizes before it stores anything. (#643)
+
+### Changed
+- The collapsed side rail shows devices and VMs the same way: an icon, the total, and the count of the worst status, which is red for down, amber for stale, paused, or changing, grey for off, and green when everything is up. (#651)
+- If the key file is missing, patchbay no longer makes a new one when you save a credential or a webhook, or import a settings file, because patchbay couldn't read the credentials it already holds with a new key. Put the file back, enter again what **Settings** says it can't read, or add `--new-key` to `patchbay settings import`. (#644)
+- **What changed** on **Configs** names the source of each change when a device has more than one history, and the setting **Firewall config versions to keep** is now called **Config versions to keep**. (#643)
+- A plugin that takes a built-in source's name, or that needs a newer version of the plugin contract, no longer loads, and **Settings > Sources** says why. Before, a plugin with a built-in source's name replaced that source. (#641)
+- `db.upsert_device` takes a fixed list of fields and no longer accepts `last_seen`, which patchbay sets itself. A plugin that passes it gets a `TypeError`. (#643)
+- After you save a plugin's credential, going back to 0.49.0 can stop the sources that are still in the env file, because 0.49.0 takes any saved credential to mean that the database owns the sources. Before you go back, delete the plugin's entry on **Settings**. (#644)
+
+### Fixed
+- **Find** no longer keeps showing a Wi-Fi client on an access point that was removed from its controller, or that the client left for a wired connection. (#642, #656)
+- pfSense now ranks as a firewall when patchbay merges records of one device, as OPNsense does. Before, it ranked last, so for a firewall that vSphere or phpIPAM also reports, the name of the source, the vendor, or the management address can change to pfSense's. If you set `PFSENSE_HOST` to a host name, that name can replace an IP address. (#641)
+- A plugin no longer stops the poll, the web process, or a page when it fails to load, when its check for its settings fails, or when it exits during a poll. It counts as a failed source. A plugin whose entry point names its class now loads. (#641)
+- A plugin's error can't show its credential in the log, in polls, or in the support bundle. (#641, #644)
+- The messages of `patchbay mcp` and `patchbay snapshot` about the missing web extra now install patchbay from its repository, because the package of that name on PyPI is another project's. (#653)
+
 ## [0.49.0] — 2026-12-22
 
 ### Upgrade notes
