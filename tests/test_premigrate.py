@@ -44,23 +44,16 @@ def backups(tmp_path):
 
 def test_an_upgrade_takes_a_private_named_backup_then_migrates(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     assert premigrate.prepare(path, "web") is None
     (b,) = backups(tmp)
     name = os.path.basename(b)
-    assert name.startswith("pre-upgrade-0.1.0-to-") and name.endswith("Z.db")
+    assert name.startswith("pre-upgrade-0.49.0-to-") and name.endswith("Z.db")
     assert os.stat(b).st_mode & 0o777 == 0o600
     assert fingerprint(b) == before                      # the state before the migration
     assert release.assess(path).kind == "same"           # and it migrated
     assert "backed up the database" in capsys.readouterr().err
-
-
-def test_a_database_with_no_record_is_backed_up_as_unrecorded(home):
-    tmp, path = home
-    make(path, None)
-    assert premigrate.prepare(path, "web") is None
-    assert os.path.basename(backups(tmp)[0]).startswith("pre-upgrade-unrecorded-to-")
 
 
 @pytest.mark.parametrize("recorded", [None, "same", "later"])
@@ -93,10 +86,10 @@ def test_only_three_upgrade_backups_are_kept_and_others_never_removed(home):
         f.write_bytes(b"x")
     for n in range(5):
         (d / f"pre-upgrade-0.{n}.0-to-0.{n + 1}.0-2026010{n + 1}T000000Z.db").write_bytes(b"x")
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     assert premigrate.prepare(path, "web") is None
     kept = [os.path.basename(b) for b in backups(tmp)]
-    assert len(kept) == 3 and kept[0].startswith("pre-upgrade-0.1.0-to-")
+    assert len(kept) == 3 and kept[0].startswith("pre-upgrade-0.49.0-to-")
     assert kept[1:] == ["pre-upgrade-0.4.0-to-0.5.0-20260105T000000Z.db",
                         "pre-upgrade-0.3.0-to-0.4.0-20260104T000000Z.db"]
     assert all(f.exists() for f in mine)
@@ -114,7 +107,7 @@ def test_newest_finds_the_latest(home):
 
 def test_a_backup_that_cannot_be_written_stops_before_migrating(home, capsys, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     (tmp / "backups").write_text("a file where the folder goes")
     monkeypatch.setattr(db, "init", lambda conn: pytest.fail("migrated without a backup"))
@@ -127,7 +120,7 @@ def test_a_backup_that_cannot_be_written_stops_before_migrating(home, capsys, mo
 @pytest.mark.parametrize("journal", ["wal", "delete"])
 def test_a_migration_that_fails_partway_restores_the_database(home, capsys, monkeypatch, journal):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     with db.connect(path) as conn:
         conn.execute(f"PRAGMA journal_mode = {journal}")
     before = fingerprint(path)
@@ -153,7 +146,7 @@ def test_a_migration_that_fails_partway_restores_the_database(home, capsys, monk
 
 def test_restore_replaces_the_file_and_removes_leftovers(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "b.db")
     db.backup(path, b)
     with db.connect(path) as conn:
@@ -169,7 +162,7 @@ def test_restore_replaces_the_file_and_removes_leftovers(home):
 
 def test_every_migrating_command_goes_through_the_backup(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     assert cli.cmd_show(argparse.Namespace(table="vlans")) == 0
     assert len(backups(tmp)) == 1
 
@@ -185,7 +178,7 @@ def _contender(path, out):
 
 def test_two_processes_starting_together_take_one_backup(home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     ctx = multiprocessing.get_context("fork")
     out = ctx.Queue()
     lock = os.open(str(tmp / premigrate.LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
@@ -207,7 +200,7 @@ def test_two_processes_starting_together_take_one_backup(home, monkeypatch):
 
 def test_a_lock_that_outlasts_the_wait_stops_with_an_explanation(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     import fcntl
     fd = os.open(str(tmp / premigrate.LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
@@ -221,10 +214,10 @@ def test_a_lock_that_outlasts_the_wait_stops_with_an_explanation(home, capsys):
 
 def test_repeated_failed_migrations_reuse_one_backup_and_keep_older_ones(home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     d = tmp / "backups"
     d.mkdir()
-    old = [d / f"pre-upgrade-0.0.{n}-to-0.1.0-2026010{n + 1}T000000Z.db" for n in range(2)]
+    old = [d / f"pre-upgrade-0.48.{n}-to-0.49.0-2026010{n + 1}T000000Z.db" for n in range(2)]
     for f in old:
         f.write_bytes(b"x")
     monkeypatch.setattr(db, "_drop_replaced_indexes",
@@ -232,15 +225,15 @@ def test_repeated_failed_migrations_reuse_one_backup_and_keep_older_ones(home, m
     for _ in range(6):
         assert premigrate.prepare(path, "web") == 1
     assert len(backups(tmp)) == 3 and all(f.exists() for f in old)
-    assert sum(os.path.basename(b).startswith("pre-upgrade-0.1.0-to-") for b in backups(tmp)) == 1
+    assert sum(os.path.basename(b).startswith("pre-upgrade-0.49.0-to-") for b in backups(tmp)) == 1
 
 
 def test_a_backup_that_cannot_be_written_leaves_the_older_ones(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     d = tmp / "backups"
     d.mkdir()
-    old = [d / f"pre-upgrade-0.0.{n}-to-0.1.0-2026010{n + 1}T000000Z.db" for n in range(3)]
+    old = [d / f"pre-upgrade-0.48.{n}-to-0.49.0-2026010{n + 1}T000000Z.db" for n in range(3)]
     for f in old:
         f.write_bytes(b"x")
     os.chmod(d, 0o500)
@@ -253,19 +246,19 @@ def test_a_backup_that_cannot_be_written_leaves_the_older_ones(home):
 
 def test_a_failed_restore_says_where_the_backup_is(home, capsys, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     monkeypatch.setattr(db, "_drop_replaced_indexes",
                         lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
     monkeypatch.setattr(premigrate, "restore",
                         lambda b, p: (_ for _ in ()).throw(OSError("read-only")))
     assert premigrate.prepare(path, "web") == 1
     err = capsys.readouterr().err
-    assert "restoring the backup failed too (read-only)" in err and "pre-upgrade-0.1.0" in err
+    assert "restoring the backup failed too (read-only)" in err and "pre-upgrade-0.49.0" in err
 
 
 def test_an_unreadable_database_is_looked_at_again_under_the_lock(home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     real = release.assess
     calls = []
 
@@ -281,7 +274,7 @@ def test_an_unreadable_database_is_looked_at_again_under_the_lock(home, monkeypa
 
 def test_a_restored_then_modified_database_gets_a_fresh_backup(home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     real = db._drop_replaced_indexes
     monkeypatch.setattr(db, "_drop_replaced_indexes",
                         lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
@@ -360,7 +353,7 @@ def kill_partway(path, where="mid-migration"):
 
 def test_a_migration_killed_partway_is_restored_at_the_next_start(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     kill_partway(path)
     marker = premigrate.marker_path(path)
@@ -381,7 +374,7 @@ def test_a_migration_killed_partway_is_restored_at_the_next_start(home, capsys):
 
 def test_a_kill_after_the_migration_committed_still_ends_migrated(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     kill_partway(path, "after-commit")
     assert release.assess(path).kind == "same"            # it looks done, with the marker left
@@ -395,10 +388,10 @@ def test_a_kill_after_the_migration_committed_still_ends_migrated(home, capsys):
 def test_a_release_with_the_marker_going_back_after_a_kill_gets_the_old_database(
         home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     kill_partway(path)
-    monkeypatch.setattr(release, "__version__", "0.1.0")
+    monkeypatch.setattr(release, "__version__", "0.49.0")
     assert release.assess(path).kind == "same"            # half migrated, but "same"
     assert premigrate.prepare(path, "poller") is None
     assert fingerprint(path) == before
@@ -407,7 +400,7 @@ def test_a_release_with_the_marker_going_back_after_a_kill_gets_the_old_database
 
 def test_a_marker_whose_backup_is_gone_stops_and_changes_nothing(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     kill_partway(path)
     half = fingerprint(path)
     for b in backups(tmp):
@@ -421,7 +414,7 @@ def test_a_marker_whose_backup_is_gone_stops_and_changes_nothing(home, capsys):
 @pytest.mark.parametrize("content", ["not json", '{"backup": "../../patchbay.key"}'])
 def test_a_marker_that_names_no_backup_stops(home, capsys, content):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     open(premigrate.marker_path(path), "w").write(content)
     before = fingerprint(path)
     assert premigrate.prepare(path, "web") == 1
@@ -431,7 +424,7 @@ def test_a_marker_that_names_no_backup_stops(home, capsys, content):
 
 def test_a_marker_for_a_removed_database_is_dropped(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     kill_partway(path)
     os.remove(path)
     assert premigrate.prepare(path, "web") is None
@@ -441,7 +434,7 @@ def test_a_marker_for_a_removed_database_is_dropped(home):
 
 def test_restore_removes_the_marker(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     open(premigrate.marker_path(path), "w").write("{}")
@@ -451,7 +444,7 @@ def test_restore_removes_the_marker(home):
 
 def test_a_marker_that_cannot_be_removed_stops_the_start(home, capsys, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     real = premigrate._clear_marker
 
     def stuck(p):
@@ -466,10 +459,10 @@ def test_a_marker_that_cannot_be_removed_stops_the_start(home, capsys, monkeypat
 
 def test_a_backup_cut_off_midway_is_cleaned_up(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     d = tmp / "backups"
     d.mkdir()
-    left = d / "pre-upgrade-0.1.0-to-0.2.0-20260101T000000Z.db.partial"
+    left = d / "pre-upgrade-0.49.0-to-0.50.0-20260101T000000Z.db.partial"
     left.write_bytes(b"x")
     mine = d / "nightly.db.partial"
     mine.write_bytes(b"x")
@@ -477,27 +470,26 @@ def test_a_backup_cut_off_midway_is_cleaned_up(home):
     assert not left.exists() and mine.exists()
 
 
-@pytest.mark.parametrize("recorded, label", [("0.1.0/../../x", "0.1.0"),
-                                             ("../../x", "unrecorded")])
-def test_a_record_cannot_put_a_path_into_the_backup_name(home, recorded, label):
+def test_a_record_cannot_put_a_path_into_the_backup_name(home):
     tmp, path = home
-    make(path, recorded)
+    make(path, "0.49.0/../../x")
     assert premigrate.prepare(path, "web") is None
     (b,) = backups(tmp)
-    assert os.path.basename(b).startswith(f"pre-upgrade-{label}-to-")
+    assert os.path.basename(b).startswith("pre-upgrade-0.49.0-to-")
+    assert premigrate.backup_name("../../x", "0.50.0").startswith("pre-upgrade-unrecorded-to-")
 
 
 def test_a_backup_taken_with_a_clock_behind_still_sorts_newest(home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     d = tmp / "backups"
     d.mkdir()
     for n in range(3):
-        (d / f"pre-upgrade-0.0.{n}-to-0.1.0-2026010{n + 1}T000000Z.db").write_bytes(b"x")
+        (d / f"pre-upgrade-0.48.{n}-to-0.49.0-2026010{n + 1}T000000Z.db").write_bytes(b"x")
     monkeypatch.setattr(premigrate.time, "time", lambda: 86400.0)   # 1970
     assert premigrate.prepare(path, "web") is None
     kept = [os.path.basename(b) for b in backups(tmp)]
-    assert len(kept) == 3 and kept[0] == "pre-upgrade-0.1.0-to-%s-20260103T000001Z.db" % (
+    assert len(kept) == 3 and kept[0] == "pre-upgrade-0.49.0-to-%s-20260103T000001Z.db" % (
         release.__version__)
 
 
@@ -505,7 +497,7 @@ def test_a_file_system_without_locks_fails_at_once(home, capsys, monkeypatch):
     import errno
     import fcntl
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
 
     def nolock(fd, op):
         raise OSError(errno.ENOLCK, "No locks available")
@@ -521,7 +513,7 @@ def test_a_retried_migration_after_a_kill_adds_the_upgrade_notes_once(home, monk
     import json
     from patchbay import upgrade_notes
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     note = {"id": "n1", "release": release.__version__, "kind": "confirm",
             "title": "Check it", "body": "Once."}
     monkeypatch.setattr(upgrade_notes, "load", lambda: (note,))
@@ -535,12 +527,12 @@ def test_a_retried_migration_after_a_kill_adds_the_upgrade_notes_once(home, monk
     finally:
         conn.close()
     assert items == [("upgrade-note:n1",)]
-    assert last["from"] == "0.1.0" and last["to"] == release.__version__
+    assert last["from"] == "0.49.0" and last["to"] == release.__version__
 
 
 def test_a_kill_before_the_marker_leaves_the_database_as_it_was(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     kill_partway(path, "before-marker")
     assert fingerprint(path) == before
@@ -552,7 +544,7 @@ def test_a_kill_before_the_marker_leaves_the_database_as_it_was(home):
 
 def test_a_kill_while_recovering_recovers_at_the_next_start(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     kill_partway(path)
     kill_partway(path, "recovering")
@@ -565,7 +557,7 @@ def test_a_kill_while_recovering_recovers_at_the_next_start(home):
 def test_a_database_polled_by_an_older_release_after_a_kill_is_not_restored(home, capsys):
     import json
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     kill_partway(path)
     began = json.load(open(premigrate.marker_path(path)))["at"]
     with db.connect(path) as conn:      # weeks on a release that ignores the marker
@@ -581,7 +573,7 @@ def test_a_database_polled_by_an_older_release_after_a_kill_is_not_restored(home
 
 def test_a_failed_migration_restores_under_an_open_connection(home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     inode = os.stat(path).st_ino
     other = sqlite3.connect(path)       # an older release's service, still running
@@ -602,7 +594,7 @@ def test_a_failed_migration_restores_under_an_open_connection(home, monkeypatch)
 
 def test_a_database_sqlite_cannot_open_is_replaced_as_a_file(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "b.db")
     db.backup(path, b)
     open(path, "wb").write(b"not a database" * 100)
@@ -614,10 +606,10 @@ def test_a_database_sqlite_cannot_open_is_replaced_as_a_file(home):
 
 def test_a_failure_loop_while_something_writes_keeps_few_backups(home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     d = tmp / "backups"
     d.mkdir()
-    other = [d / f"pre-upgrade-0.0.{n}-to-0.1.0-2026010{n + 1}T000000Z.db" for n in range(3)]
+    other = [d / f"pre-upgrade-0.48.{n}-to-0.49.0-2026010{n + 1}T000000Z.db" for n in range(3)]
     for f in other:
         f.write_bytes(b"x")
     monkeypatch.setattr(db, "_drop_replaced_indexes",
@@ -626,7 +618,7 @@ def test_a_failure_loop_while_something_writes_keeps_few_backups(home, monkeypat
         with db.connect(path) as conn:
             conn.execute("UPDATE app_state SET value = ? WHERE key = 'marker'", (f"w{n}",))
         assert premigrate.prepare(path, "web") == 1
-    mine = [b for b in backups(tmp) if os.path.basename(b).startswith("pre-upgrade-0.1.0-to-")]
+    mine = [b for b in backups(tmp) if os.path.basename(b).startswith("pre-upgrade-0.49.0-to-")]
     assert len(mine) == premigrate.KEEP and all(f.exists() for f in other)
     assert "w5" in fingerprint(mine[0])
 
@@ -634,17 +626,17 @@ def test_a_failure_loop_while_something_writes_keeps_few_backups(home, monkeypat
 def test_newest_prefers_the_backup_of_the_recorded_release():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
-        for name in ("pre-upgrade-0.1.0-to-0.2.0-20261201T000000Z.db",
-                     "pre-upgrade-0.2.0-to-0.3.0-19700102T000000Z.db"):    # a wrong clock
+        for name in ("pre-upgrade-0.49.0-to-0.50.0-20261201T000000Z.db",
+                     "pre-upgrade-0.50.0-to-0.51.0-19700102T000000Z.db"):    # a wrong clock
             open(os.path.join(d, name), "wb").close()
         assert premigrate.newest(d).endswith("20261201T000000Z.db")
-        assert premigrate.newest(d, "0.3.0").endswith("19700102T000000Z.db")
-        assert premigrate.newest(d, "0.9.0").endswith("20261201T000000Z.db")
+        assert premigrate.newest(d, "0.51.0").endswith("19700102T000000Z.db")
+        assert premigrate.newest(d, "0.59.0").endswith("20261201T000000Z.db")
 
 
 def test_a_dry_run_settings_import_neither_backs_up_nor_migrates(home, tmp_path):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     f = tmp / "settings.toml"
     f.write_text("")
     cli.cmd_settings_import(argparse.Namespace(path=str(f), dry_run=True))
@@ -674,7 +666,7 @@ def _hold_in_subprocess(path):
 
 def test_restore_pre_upgrade_puts_the_backup_back(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     assert premigrate.prepare(path, "web") is None      # takes the backup, migrates
     for s in ("-wal", "-shm", "-journal"):
@@ -688,13 +680,13 @@ def test_restore_pre_upgrade_puts_the_backup_back(home, capsys):
     assert not any(os.path.exists(path + s) for s in ("-wal", "-shm", "-journal"))
     assert not os.path.exists(premigrate.marker_path(path))
     out = capsys.readouterr().out
-    assert "0.1.0" in out and "restored" in out
+    assert "0.49.0" in out and "restored" in out
     assert len(backups(tmp)) == 1                       # the backup stays
 
 
 def test_restore_a_file(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     with db.connect(path) as conn:
@@ -705,7 +697,7 @@ def test_restore_a_file(home):
 
 def test_restore_without_a_pre_upgrade_backup_fails_clearly(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     assert premigrate.run_restore(path, None, True) == 1
     assert "no pre-upgrade backup" in capsys.readouterr().err
@@ -715,13 +707,13 @@ def test_restore_without_a_pre_upgrade_backup_fails_clearly(home, capsys):
 @pytest.mark.parametrize("file, pre", [(None, False), ("x.db", True)])
 def test_restore_needs_exactly_one_of_file_and_pre_upgrade(home, file, pre):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     assert premigrate.run_restore(path, file, pre) == 1
 
 
 def test_restore_refuses_what_is_not_a_patchbay_database(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     other = str(tmp / "other.db")
     conn = sqlite3.connect(other)
@@ -749,7 +741,7 @@ def test_restore_refuses_while_a_service_holds_the_database(home, capsys, clean_
     if stack_file:
         clean_env.setenv("PATCHBAY_STACK", stack_file)
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     with db.connect(path) as conn:
@@ -769,7 +761,7 @@ def test_restore_refuses_while_a_service_holds_the_database(home, capsys, clean_
 
 def test_a_service_start_waits_out_a_running_restore(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     fd = os.open(os.path.join(tmp, premigrate.IN_USE_NAME), os.O_RDWR | os.O_CREAT)
     assert premigrate._try_lock(fd)
     try:
@@ -782,19 +774,19 @@ def test_a_service_start_waits_out_a_running_restore(home, capsys):
 
 def test_restore_runs_on_a_database_the_release_refuses(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     with db.connect(path) as conn:
         db.set_state(conn, release.STATE_KEY, "99.0.0")
     assert premigrate.prepare(path, "web") == 1         # refused
     assert premigrate.run_restore(path, b, False) == 0
-    assert release.assess(path).recorded == "0.1.0"
+    assert release.assess(path).recorded == "0.49.0"
 
 
 def test_restore_replaces_a_database_sqlite_cannot_open(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     open(path, "wb").write(b"garbage" * 1000)
@@ -806,7 +798,7 @@ def test_restore_replaces_a_database_sqlite_cannot_open(home):
 
 def test_the_restore_command_leaves_the_key_file_alone(home, monkeypatch, clean_env):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     key = tmp / "patchbay.key"
@@ -818,7 +810,7 @@ def test_the_restore_command_leaves_the_key_file_alone(home, monkeypatch, clean_
 
 def test_restore_into_a_wal_database_keeps_the_restored_pages(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     want = fingerprint(b)
@@ -841,7 +833,7 @@ def test_restore_into_a_wal_database_keeps_the_restored_pages(home):
 
 def test_restore_keeps_the_wal_when_a_process_still_has_the_database_open(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     live = sqlite3.connect(path)    # no in-use lock: like an older release
@@ -866,7 +858,7 @@ def test_restore_never_removes_the_wal_of_a_process_the_lock_does_not_see(home, 
     # an older release's service, idle with the WAL database open: a
     # checkpoint succeeds under it, but its -wal and -shm must stay
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     idle = sqlite3.connect(path)
@@ -893,7 +885,7 @@ def test_restore_never_removes_the_wal_of_a_process_the_lock_does_not_see(home, 
 
 def test_a_backup_that_fails_to_copy_never_swaps_the_database(home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     open(path + "-journal", "wb").close()
@@ -910,7 +902,7 @@ def test_a_backup_that_fails_to_copy_never_swaps_the_database(home, monkeypatch)
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes any file")
 def test_restore_replaces_a_database_this_process_cannot_write(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(path, b)
     with db.connect(path) as conn:
@@ -924,7 +916,7 @@ def test_restore_replaces_a_database_this_process_cannot_write(home):
 def test_restore_swaps_the_target_of_a_symlinked_database(home):
     tmp, path = home
     real = str(tmp / "real.db")
-    make(real, "0.1.0")
+    make(real, "0.49.0")
     b = str(tmp / "mine.db")
     db.backup(real, b)
     os.symlink(real, path)
@@ -944,13 +936,13 @@ def _old_backup(tmp, frm, to, stamp):
 
 def test_restore_pre_upgrade_twice_does_not_go_back_a_second_upgrade(home, capsys):
     tmp, path = home
-    older = _old_backup(tmp, "0.0.9", "0.1.0", "20200101T000000Z")
-    make(path, "0.1.0")
-    assert premigrate.prepare(path, "web") is None      # 0.1.0 -> running
+    older = _old_backup(tmp, "0.49.0", "0.49.1", "20200101T000000Z")
+    make(path, "0.49.1")
+    assert premigrate.prepare(path, "web") is None      # 0.49.1 -> running
     newer = premigrate.newest(str(tmp / "backups"))
     assert newer != older
     assert premigrate.run_restore(path, None, True) == 0
-    assert release.assess(path).recorded == "0.1.0"
+    assert release.assess(path).recorded == "0.49.1"
     once = fingerprint(path)
     capsys.readouterr()
     assert premigrate.run_restore(path, None, True) == 0     # again: nothing
@@ -961,12 +953,12 @@ def test_restore_pre_upgrade_twice_does_not_go_back_a_second_upgrade(home, capsy
     with db.connect(path) as conn:
         conn.execute("UPDATE app_state SET value = 'used' WHERE key = 'marker'")
     assert premigrate.run_restore(path, None, True) == 0
-    assert release.assess(path).recorded == "0.0.9"
+    assert release.assess(path).recorded == "0.49.0"
 
 
 def test_restoring_a_file_drops_an_earlier_restores_note(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     assert premigrate.prepare(path, "web") is None
     assert premigrate.run_restore(path, None, True) == 0
     assert os.path.exists(path + premigrate.RESTORED_SUFFIX)
@@ -1005,7 +997,7 @@ def _let_time_pass(path, seconds=60):
 
 def test_web_only_edits_by_an_older_release_survive_a_kill_and_a_later_start(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     kill_partway(path)
     _let_time_pass(path)
     # the older release's web service ran, and never polled: a setting changed
@@ -1021,7 +1013,7 @@ def test_web_only_edits_by_an_older_release_survive_a_kill_and_a_later_start(hom
 
 def test_a_kill_with_no_writes_since_is_still_restored(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     kill_partway(path)
     _let_time_pass(path)
@@ -1031,7 +1023,7 @@ def test_a_kill_with_no_writes_since_is_still_restored(home):
 
 def test_the_migration_beats_the_marker_so_its_own_writes_are_not_foreign(home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     monkeypatch.setattr(premigrate, "BEAT", 0.1)
     monkeypatch.setattr(premigrate, "WRITTEN_AFTER", 0.5)
     seen = {}
@@ -1054,7 +1046,7 @@ def test_the_migration_beats_the_marker_so_its_own_writes_are_not_foreign(home, 
 def test_a_marker_from_before_the_heartbeat_has_no_time_to_judge_by(home, capsys):
     import json
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     kill_partway(path)
     info = json.load(open(premigrate.marker_path(path)))
     del info["beat"]
@@ -1132,7 +1124,7 @@ def test_a_holder_that_beats_forever_still_ends_the_wait(home, monkeypatch):
 def test_a_service_waits_out_a_slow_backup_and_migration(home, monkeypatch, capsys):
     import threading
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     monkeypatch.setattr(premigrate, "BEAT", 0.1)
     inside, results = threading.Event(), {}
     real = db._drop_replaced_indexes
@@ -1154,7 +1146,7 @@ def test_a_service_waits_out_a_slow_backup_and_migration(home, monkeypatch, caps
 
 def test_a_restore_cut_off_after_a_long_gap_is_tried_again(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     before = fingerprint(path)
     kill_partway(path)
     _let_time_pass(path, 3600)
@@ -1201,7 +1193,7 @@ OLD = {"password_hash": "old-hash", "password_set": "1.0",
 
 def test_restore_keeps_the_live_password_and_mcp_token(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     put_state(path, **LIVE)
     with db.connect(path) as conn:
@@ -1218,7 +1210,7 @@ def test_restore_keeps_the_live_password_and_mcp_token(home, capsys):
 
 def test_restore_with_backup_signin_takes_the_backups(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     put_state(path, **LIVE)
     assert premigrate.run_restore(path, b, False, with_backup_signin=True) == 0
@@ -1228,7 +1220,7 @@ def test_restore_with_backup_signin_takes_the_backups(home, capsys):
 
 def test_restore_keeps_a_live_install_in_setup_mode(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     put_state(path, setup_code_hash="live-code")
     assert premigrate.run_restore(path, b, False) == 0
@@ -1237,7 +1229,7 @@ def test_restore_keeps_a_live_install_in_setup_mode(home):
 
 def test_restore_keeps_a_live_password_over_a_backup_in_setup_mode(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, setup_code_hash="")
     put_state(path, **LIVE)
     assert premigrate.run_restore(path, b, False) == 0
@@ -1246,7 +1238,7 @@ def test_restore_keeps_a_live_password_over_a_backup_in_setup_mode(home):
 
 def test_restore_from_a_backup_without_the_keys(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp)
     put_state(path, **LIVE)
     assert premigrate.run_restore(path, b, False) == 0
@@ -1255,7 +1247,7 @@ def test_restore_from_a_backup_without_the_keys(home):
 
 def test_restore_with_no_live_database_takes_the_backups(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     os.remove(path)
     assert premigrate.run_restore(path, b, False) == 0
@@ -1267,7 +1259,7 @@ def test_restore_over_an_unreadable_database_stops_without_the_flag(home, capsys
     """Its sign-in state may be newer than the backup's: taking the backup's
     unasked could bring back a password or an MCP token that was replaced."""
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     garbage = b"not a database" * 100
     with open(path, "wb") as f:
@@ -1287,7 +1279,7 @@ def test_restore_over_an_unreadable_database_stops_without_the_flag(home, capsys
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes any file")
 def test_restore_over_a_database_it_cannot_write_still_keeps_the_live_password(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     put_state(path, **LIVE)
     os.chmod(path, 0o400)       # readable, so its state is known; swapped as a file
@@ -1298,7 +1290,7 @@ def test_restore_over_a_database_it_cannot_write_still_keeps_the_live_password(h
 
 def test_restore_over_a_live_database_with_no_sign_in_state_takes_the_backups_password(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     put_state(path)     # no password, no setup row, no token
     assert premigrate.run_restore(path, b, False) == 0
@@ -1309,7 +1301,7 @@ def test_restore_never_shows_the_backups_password_to_a_reader(home):
     """The carry is part of the copy: the one copy into the database already
     holds the live password, never the backup's."""
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     put_state(path, **LIVE)
     seen = []
@@ -1341,7 +1333,7 @@ def test_restore_never_shows_the_backups_password_to_a_reader(home):
 
 def test_a_restore_cut_off_while_staging_leaves_the_database_and_is_cleaned_up(home, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     put_state(path, **LIVE)
     before = fingerprint(path)
@@ -1361,7 +1353,7 @@ def test_a_restore_cut_off_while_staging_leaves_the_database_and_is_cleaned_up(h
 
 def test_restore_into_a_wal_database_with_the_live_state(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     conn = sqlite3.connect(b)
     conn.execute("PRAGMA journal_mode = WAL")       # a backup of a WAL database
@@ -1384,7 +1376,7 @@ def test_restore_into_a_wal_database_with_the_live_state(home):
 
 def test_the_restore_command_has_the_flag(home, clean_env, monkeypatch):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     put_state(path, **LIVE)
     monkeypatch.setenv("PATCHBAY_DB", path)
@@ -1396,7 +1388,7 @@ def test_a_restore_that_kept_the_live_password_is_not_reused_as_a_backup(home, m
     """The database is then not the backup: reusing it as the next upgrade's
     backup would bring the old password back when that migration fails."""
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     put_state(path, **OLD)
     assert premigrate.prepare(path, "web") is None      # backs up with OLD
     put_state(path, **LIVE)
@@ -1415,8 +1407,8 @@ def test_a_kept_restore_of_this_releases_backup_keeps_the_older_guard(home, monk
     """A release before #382 reads only `sha256`: it keeps its run-twice
     guard, and can't reuse the backup, which a later release took."""
     tmp, path = home
-    monkeypatch.setattr(release, "__version__", "0.36.0")
-    make(path, "0.1.0")
+    monkeypatch.setattr(release, "__version__", "0.50.0")
+    make(path, "0.49.0")
     put_state(path, **OLD)
     assert premigrate.prepare(path, "web") is None
     put_state(path, **LIVE)
@@ -1430,9 +1422,9 @@ def test_a_kept_restore_of_this_releases_backup_keeps_the_older_guard(home, monk
 def test_a_kept_restore_of_an_older_releases_backup_hides_its_digest_from_it(home, capsys):
     """That older release took the backup and would reuse it on `sha256`."""
     tmp, path = home
-    older = _old_backup(tmp, "0.0.9", "0.1.0", "20200101T000000Z")
+    older = _old_backup(tmp, "0.49.0", "0.49.1", "20200101T000000Z")
     put_state(older, **OLD)
-    make(path, "0.1.0")
+    make(path, "0.49.1")
     put_state(path, **LIVE)
     assert premigrate.run_restore(path, older, False) == 0
     with open(premigrate._restored_path(path), encoding="utf-8") as f:
@@ -1443,13 +1435,16 @@ def test_a_kept_restore_of_an_older_releases_backup_hides_its_digest_from_it(hom
 
 
 def test_a_build_that_still_reports_the_last_blind_release_hides_the_digest(home, monkeypatch):
-    """Before the release commit, this code reports 0.35.0, whose reuse
-    ignores "signin_kept" and would take a backup that 0.35.0 took."""
+    """Before a release commit, the code reports the release before it. When
+    that one's reuse ignored "signin_kept", it would take a backup that it took
+    itself. That release was 0.35.0; here, 0.50.0 stands in for it, because a
+    database from before the floor (#441) never gets this far."""
     tmp, path = home
-    monkeypatch.setattr(release, "__version__", "0.35.0")
-    make(path, "0.34.0")
+    monkeypatch.setattr(release, "__version__", "0.50.0")
+    monkeypatch.setattr(premigrate, "LAST_BLIND", (0, 50, 0))
+    make(path, "0.49.0")
     put_state(path, **OLD)
-    assert premigrate.prepare(path, "web") is None      # pre-upgrade-0.34.0-to-0.35.0
+    assert premigrate.prepare(path, "web") is None      # pre-upgrade-0.49.0-to-0.50.0
     put_state(path, **LIVE)
     assert premigrate.run_restore(path, None, True) == 0
     with open(premigrate._restored_path(path), encoding="utf-8") as f:
@@ -1459,7 +1454,7 @@ def test_a_build_that_still_reports_the_last_blind_release_hides_the_digest(home
 
 def test_restore_refuses_its_own_leftover_staging_copy(home, capsys):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     staging = path + premigrate.STAGING_SUFFIX
     db.backup(path, staging)
     before = fingerprint(path)
@@ -1472,7 +1467,7 @@ def test_a_staging_copy_that_fails_never_opens_the_live_database(home, monkeypat
     """Opening it may roll back a hot journal, which the next start's
     foreign-write check would take for a write."""
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     monkeypatch.setattr(premigrate, "_live_signin", lambda p: pytest.fail("opened"))
     real = sqlite3.connect
@@ -1489,7 +1484,7 @@ def test_a_staging_copy_that_fails_never_opens_the_live_database(home, monkeypat
 
 def test_a_service_start_removes_a_leftover_staging_copy(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     staging = path + premigrate.STAGING_SUFFIX
     for s in ("", "-journal"):
         open(staging + s, "wb").write(b"left by a kill")
@@ -1504,7 +1499,7 @@ def test_a_service_start_removes_a_leftover_staging_copy(home):
 
 def test_a_restore_that_took_the_backups_state_is_still_reused(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     put_state(path, **OLD)
     assert premigrate.prepare(path, "web") is None
     put_state(path, **LIVE)
@@ -1514,7 +1509,7 @@ def test_a_restore_that_took_the_backups_state_is_still_reused(home):
 
 def test_a_restore_whose_live_state_matches_the_backup_is_still_reused(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     put_state(path, **LIVE)
     assert premigrate.prepare(path, "web") is None
     assert premigrate.run_restore(path, None, True) == 0
@@ -1524,7 +1519,7 @@ def test_a_restore_whose_live_state_matches_the_backup_is_still_reused(home):
 
 def test_restore_refuses_a_locked_live_database_instead_of_taking_the_backups_state(home):
     tmp, path = home
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     b = backup_of(path, tmp, **OLD)
     put_state(path, **LIVE)
     holder = sqlite3.connect(path)
@@ -1551,7 +1546,7 @@ def _short(p, *a, **k):
 
 def _crafted(path):
     """A backup whose view and trigger call a function with side effects."""
-    make(path, "0.1.0")
+    make(path, "0.49.0")
     conn = sqlite3.connect(path)
     conn.executescript("""
         CREATE VIEW sneaky AS SELECT boom() AS x;
@@ -1582,7 +1577,7 @@ def boom(monkeypatch):
 def test_a_crafted_backup_cannot_call_functions_from_its_triggers_or_views(home, boom):
     from patchbay import setup_restore
     tmp, live = home
-    make(live, "0.1.0")
+    make(live, "0.49.0")
     backup = str(tmp / "crafted.db")
     _crafted(backup)
     boom.clear()
@@ -1600,7 +1595,7 @@ def test_a_crafted_backup_cannot_call_functions_from_its_triggers_or_views(home,
 
 def test_a_restored_database_with_a_function_trigger_is_inert_through_db_connect(home, boom):
     tmp, live = home
-    make(live, "0.1.0")
+    make(live, "0.49.0")
     backup = str(tmp / "crafted.db")
     _crafted(backup)
     premigrate.restore(backup, live)
@@ -1609,3 +1604,133 @@ def test_a_restored_database_with_a_function_trigger_is_inert_through_db_connect
         with db.connect(live) as conn:
             conn.execute("UPDATE app_state SET value = 'x' WHERE key = 'marker'")
     assert boom == []
+
+
+# --- a database from before the floor (#441) ------------------------------------
+
+def bytes_of(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def names(tmp):
+    return sorted(p.name for p in tmp.iterdir())
+
+
+@pytest.mark.parametrize("recorded", ["0.48.9", "0.12.0", None])
+def test_a_database_from_before_the_floor_is_refused_untouched(home, capsys, recorded):
+    tmp, path = home
+    make(path, recorded)
+    before = bytes_of(path)
+    for create in (True, False):
+        assert premigrate.prepare(path, "web", create=create) == 1
+    err = capsys.readouterr().err
+    assert "[fail] web: the database " in err and "Install patchbay 0.49.x first" in err
+    assert (recorded or "no record") in err and "let it poll once" in err
+    assert err.count("\n") == 2                          # one line for each start
+    assert bytes_of(path) == before and names(tmp) == ["test.db"]     # no lock, no backup
+
+
+@pytest.mark.parametrize("env, says", [
+    ({"PATCHBAY_STACK": "2"}, ["PATCHBAY_VERSION=0.49 in the .env file", "`docker compose up -d`"]),
+    ({"PATCHBAY_STACK": "2", "container": "podman"},
+     ["Image=ghcr.io/dsmorgan/patchbay:0.49", "systemctl --user restart patchbay"]),
+    ({}, ["the image tag 0.49"]),
+])
+def test_the_refusal_says_how_to_run_the_earlier_release_here(home, capsys, clean_env, env, says):
+    tmp, path = home
+    for k, v in env.items():
+        clean_env.setenv(k, v)
+    make(path, "0.48.0")
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert all(s in err for s in says), err
+    b = str(tmp / "my backup.db")
+    os.rename(path, b)
+    make(path, release.__version__)
+    assert premigrate.run_restore(path, b, False, True) == 1
+    err = capsys.readouterr().err
+    assert all(s in err for s in says), err
+    assert f"patchbay restore --with-backup-signin '{b}'" in err
+
+
+def test_a_refusal_leaves_a_cut_off_migration_for_the_earlier_release(home, capsys):
+    """0.4x was cut off while it migrated, then this release starts: the
+    marker's backup is as old as the database, so nothing is put back."""
+    tmp, path = home
+    make(path, "0.47.0")
+    backup = _old_backup(tmp, "0.47.0", "0.48.0", "20260101T000000Z")
+    with open(premigrate.marker_path(path), "w", encoding="utf-8") as f:
+        json.dump({"backup": os.path.basename(backup), "to": "0.48.0", "at": time.time()}, f)
+    before, marker = bytes_of(path), bytes_of(premigrate.marker_path(path))
+    assert premigrate.prepare(path, "poller") == 1
+    assert "0.47.0" in capsys.readouterr().err
+    assert bytes_of(path) == before and bytes_of(premigrate.marker_path(path)) == marker
+
+
+@pytest.mark.parametrize("damage", ["record", "file"])
+def test_a_cut_off_migration_never_restores_a_backup_from_before_the_floor(home, capsys, damage):
+    """The database can't say what it is, but the marker's backup can."""
+    tmp, path = home
+    make(path, "garbage")
+    if damage == "file":
+        with open(path, "wb") as f:
+            f.write(b"not a database" * 100)
+    backup = _old_backup(tmp, "0.47.0", "0.48.0", "20260101T000000Z")
+    with open(premigrate.marker_path(path), "w", encoding="utf-8") as f:
+        json.dump({"backup": os.path.basename(backup), "to": "0.48.0", "at": time.time()}, f)
+    before = bytes_of(path)
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert "puts that backup back" in err and "0.49.x" in err and backup in err
+    assert bytes_of(path) == before and os.path.exists(premigrate.marker_path(path))
+
+
+@pytest.mark.parametrize("recorded", ["0.48.0", None])
+def test_restore_refuses_a_backup_from_before_the_floor(home, capsys, recorded):
+    tmp, path = home
+    make(path, release.__version__)
+    mine = str(tmp / "mine.db")
+    make(mine, recorded)
+    older = _old_backup(tmp, recorded, ".".join(map(str, release.parse(release.__version__))),
+                        "20260101T000000Z")
+    before, backup = bytes_of(path), bytes_of(older)
+    for file, pre in ((mine, False), (None, True)):
+        assert premigrate.run_restore(path, file, pre) == 1
+        err = capsys.readouterr().err
+        assert "Nothing was changed" in err and "with patchbay 0.49.x" in err
+        assert f"patchbay restore {file or older}" in err
+    assert bytes_of(path) == before and bytes_of(older) == backup
+    assert not os.path.exists(path + premigrate.RESTORED_SUFFIX)
+
+
+def test_a_backup_from_the_floor_restores_over_a_database_from_before_it(home):
+    tmp, path = home
+    make(path, "0.40.0")
+    b = str(tmp / "b.db")
+    make(b, "0.49.0")
+    assert premigrate.run_restore(path, b, False) == 0
+    assert release.assess(path).is_upgrade
+
+
+def test_a_first_start_cut_off_before_its_record_starts_again(home, clean_env, monkeypatch):
+    """The tables are there and no record: new, never "too old". On a stack
+    it still starts in setup mode."""
+    from patchbay import access
+    tmp, path = home
+    clean_env.setenv("PATCHBAY_STACK", "2")
+
+    def killed(conn, *a):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(release, "record", killed)
+        with pytest.raises(KeyboardInterrupt):
+            premigrate.prepare(path, "web")
+    with db.connect(path) as conn:
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone()
+        assert release.recorded_release(conn) is None
+    assert release.assess(path).kind == "new"
+    assert premigrate.prepare(path, "web") is None
+    assert release.assess(path).kind == "same" and backups(tmp) == []
+    with db.connect(path) as conn:
+        assert access.read(conn).setup

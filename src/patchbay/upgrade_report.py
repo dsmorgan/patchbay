@@ -187,8 +187,7 @@ def render(d: dict, came_from: str, to: str, backup: str | None) -> tuple[str, s
 
 def find_backup(db_path: str, info: dict) -> str | None:
     """The backup taken for this upgrade, or None when pruned or deleted."""
-    frm = "unrecorded" if info.get("assumed") else premigrate._label(info.get("from"))
-    want = (frm, premigrate._label(info.get("to")))
+    want = (premigrate._label(info.get("from")), premigrate._label(info.get("to")))
     for path in premigrate.listing(premigrate.backup_dir(db_path)):
         m = premigrate._NAME.match(os.path.basename(path))
         if m and (m["frm"], m["to"]) == want:

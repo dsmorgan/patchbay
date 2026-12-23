@@ -240,7 +240,8 @@ see [Rotate the engine's credentials](deployment.md#rotate-the-engines-credentia
 **Ops** shows these steps for the running release when the bundle is behind.
 
 1. Read the **Upgrade notes** in the [CHANGELOG](../CHANGELOG.md) for each
-   release between yours and the new one. Upgrade from the previous minor only.
+   release between yours and the new one. If yours is older than 0.49.0,
+   [upgrade to 0.49.x first](deployment.md#a-database-from-before-0490).
 
 1. Download the new bundle, replace the units, and restart. Remove the old
    files first, so that a unit a release dropped doesn't stay:

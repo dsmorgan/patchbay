@@ -10,14 +10,14 @@ from patchbay import db, release, review, upgrade_notes as un
 from patchbay.config import load_settings
 
 NOTES = [
-    {"id": "old", "release": "0.34.0", "kind": "confirm", "title": "Old", "body": "b0"},
-    {"id": "a", "release": "0.35.0", "kind": "outside", "title": "A", "body": "ba"},
-    {"id": "b", "release": "0.36.0", "kind": "confirm", "title": "B", "body": "bb",
+    {"id": "old", "release": "0.50.0", "kind": "confirm", "title": "Old", "body": "b0"},
+    {"id": "a", "release": "0.51.0", "kind": "outside", "title": "A", "body": "ba"},
+    {"id": "b", "release": "0.52.0", "kind": "confirm", "title": "B", "body": "bb",
      "applies": "never"},
-    {"id": "c", "release": "0.36.0", "kind": "decide", "title": "C", "body": "bc",
+    {"id": "c", "release": "0.52.0", "kind": "decide", "title": "C", "body": "bc",
      "choice": "new-behavior", "options": [{"id": "on", "label": "Turn on"},
                                            {"id": "off", "label": "Leave off"}]},
-    {"id": "late", "release": "0.37.0", "kind": "confirm", "title": "Late", "body": "bl"},
+    {"id": "late", "release": "0.53.0", "kind": "confirm", "title": "Late", "body": "bl"},
 ]
 CHECKS = {"never": lambda conn, settings: False}
 
@@ -64,7 +64,7 @@ def test_bad_notes_are_refused():
 
 def test_a_new_install_shows_nothing(tmp_path, notes, monkeypatch):
     path = str(tmp_path / "a.db")
-    start(path, "0.37.0", monkeypatch)
+    start(path, "0.53.0", monkeypatch)
     assert titles(path) == []
     with db.connect(path) as conn:
         assert db.get_state(conn, un.STATE_KEY) is None
@@ -72,44 +72,46 @@ def test_a_new_install_shows_nothing(tmp_path, notes, monkeypatch):
 
 def test_an_upgrade_lists_every_release_crossed(tmp_path, notes, monkeypatch):
     path = str(tmp_path / "a.db")
-    start(path, "0.34.0", monkeypatch)
-    start(path, "0.36.0", monkeypatch)
-    # (0.34.0, 0.36.0]: not the 0.34.0 note, not the 0.37.0 one; B's check hides it
+    start(path, "0.50.0", monkeypatch)
+    start(path, "0.52.0", monkeypatch)
+    # (0.50.0, 0.52.0]: not the 0.50.0 note, not the 0.53.0 one; B's check hides it
     assert titles(path) == ["A", "C"]
     with db.connect(path) as conn:
-        assert json.loads(db.get_state(conn, un.STATE_KEY))["from"] == "0.34.0"
-    start(path, "0.37.0", monkeypatch)
+        assert json.loads(db.get_state(conn, un.STATE_KEY))["from"] == "0.50.0"
+    start(path, "0.53.0", monkeypatch)
     assert titles(path) == ["A", "C", "Late"]
 
 
 def test_a_restart_and_a_step_back_add_nothing(tmp_path, notes, monkeypatch):
     path = str(tmp_path / "a.db")
-    start(path, "0.34.0", monkeypatch)
-    start(path, "0.36.0", monkeypatch)
+    start(path, "0.50.0", monkeypatch)
+    start(path, "0.52.0", monkeypatch)
     with db.connect(path) as conn:
         conn.execute("DELETE FROM review_items")
-    start(path, "0.36.0", monkeypatch)
-    start(path, "0.35.0", monkeypatch)      # back: the record stays at 0.36.0
-    start(path, "0.36.0", monkeypatch)
+    start(path, "0.52.0", monkeypatch)
+    start(path, "0.51.0", monkeypatch)      # back: the record stays at 0.52.0
+    start(path, "0.52.0", monkeypatch)
     assert titles(path) == []
 
 
-def test_an_unrecorded_database_counts_as_0_34_0(tmp_path, notes, monkeypatch):
+def test_a_damaged_record_lists_no_release_and_says_so(tmp_path, notes, monkeypatch, caplog):
     path = str(tmp_path / "a.db")
-    start(path, "0.34.0", monkeypatch)
-    with db.connect(path) as conn:      # an install that has polled
-        conn.execute("INSERT INTO devices (name, source) VALUES ('sw1.example.net', 'librenms')")
-    start(path, "0.35.0", monkeypatch, recorded=None)   # from before the record
-    assert titles(path) == ["A"]
+    start(path, "0.50.0", monkeypatch)
+    start(path, "0.51.0", monkeypatch, recorded="gar\nbage")
+    assert titles(path) == ["The database's release record was damaged"]
+    [line] = [r.getMessage() for r in caplog.records]
+    assert "can't be read" in line and "0.51.0" in line and "\n" not in line
     with db.connect(path) as conn:
-        last = json.loads(db.get_state(conn, un.STATE_KEY))
-    assert last["from"] == "0.34.0" and last["assumed"] is True
+        assert db.get_state(conn, un.STATE_KEY) is None         # no upgrade, so no report
+        assert release.recorded_release(conn) == "0.51.0"       # and it is whole again
+    start(path, "0.51.0", monkeypatch)
+    assert len(titles(path)) == 1 and len(caplog.records) == 1
 
 
 def test_dismissing_persists_and_the_note_does_not_return(tmp_path, notes, monkeypatch):
     path = str(tmp_path / "a.db")
-    start(path, "0.34.0", monkeypatch)
-    start(path, "0.35.0", monkeypatch)
+    start(path, "0.50.0", monkeypatch)
+    start(path, "0.51.0", monkeypatch)
     with db.connect(path) as conn:
         item = review.active(conn)[0]
         assert review.dismiss(conn, item["id"]) and not review.dismiss(conn, item["id"])
@@ -119,8 +121,8 @@ def test_dismissing_persists_and_the_note_does_not_return(tmp_path, notes, monke
 
 def test_the_applies_check_is_evaluated_when_listed(tmp_path, notes, monkeypatch):
     path = str(tmp_path / "a.db")
-    start(path, "0.34.0", monkeypatch)
-    start(path, "0.36.0", monkeypatch)
+    start(path, "0.50.0", monkeypatch)
+    start(path, "0.52.0", monkeypatch)
     monkeypatch.setitem(un.CHECKS, "never", lambda conn, settings: True)
     assert "B" in titles(path)
     monkeypatch.setitem(un.CHECKS, "never", lambda conn, settings: 1 / 0)
@@ -129,10 +131,10 @@ def test_the_applies_check_is_evaluated_when_listed(tmp_path, notes, monkeypatch
 
 def test_a_behavior_waits_for_a_choice(tmp_path, notes, monkeypatch):
     path = str(tmp_path / "a.db")
-    start(path, "0.34.0", monkeypatch)
+    start(path, "0.50.0", monkeypatch)
     with db.connect(path) as conn:
         assert not review.waiting(conn, "new-behavior")     # no item: on
-    start(path, "0.36.0", monkeypatch)
+    start(path, "0.52.0", monkeypatch)
     with db.connect(path) as conn:
         item = next(i for i in review.active(conn) if i["choice"])
         assert review.waiting(conn, "new-behavior") and review.chosen(conn, "new-behavior") is None
@@ -160,8 +162,8 @@ def ops(clean_env, tmp_path, notes, monkeypatch):
     import patchbay.web as web
     path = str(tmp_path / "ops.db")
     clean_env.setenv("PATCHBAY_DB", path)
-    start(path, "0.34.0", monkeypatch)
-    start(path, "0.36.0", monkeypatch)
+    start(path, "0.50.0", monkeypatch)
+    start(path, "0.52.0", monkeypatch)
     return TestClient(web.app), path
 
 
@@ -196,8 +198,11 @@ def test_ops_choose_starts_the_behavior(ops):
 def test_the_shipped_update_check_note_follows_the_setting(clean_env, tmp_path, monkeypatch):
     path = str(tmp_path / "x.db")
     clean_env.setenv("PATCHBAY_DB", path)
-    start(path, "0.34.0", monkeypatch)
-    start(path, "0.35.0", monkeypatch)
+    # the shipped note, which 0.35.0 brought, as if a release after the floor did
+    note = next(n for n in un.load() if n.get("applies") == "update_check_on")
+    monkeypatch.setattr(un, "load", lambda: ({**note, "release": "0.51.0"},))
+    start(path, "0.50.0", monkeypatch)
+    start(path, "0.51.0", monkeypatch)
     check = un.CHECKS["update_check_on"]
     with db.connect(path) as conn:
         assert any(i["applies"] == "update_check_on" for i in review.active(conn))
@@ -210,8 +215,8 @@ def test_a_first_start_in_progress_is_not_an_upgrade(tmp_path, notes, monkeypatc
     """Tables but no record and no devices (web and poller starting together,
     or a crash before the record) is still a new install."""
     path = str(tmp_path / "a.db")
-    start(path, "0.36.0", monkeypatch)
+    start(path, "0.52.0", monkeypatch)
     with db.connect(path) as conn:
         conn.execute("DELETE FROM app_state WHERE key = ?", (release.STATE_KEY,))
-    start(path, "0.36.0", monkeypatch)
+    start(path, "0.52.0", monkeypatch)
     assert titles(path) == []

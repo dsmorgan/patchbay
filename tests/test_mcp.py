@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import access, auth, db, demo, mcp_server
+from patchbay import access, auth, db, demo, mcp_server, release
 from patchbay.config import load_settings
 from patchbay.place import device_label
 
@@ -2832,3 +2832,17 @@ def test_alerts_history_lists_a_reboot(mcp_client, demo_db):
     (ev,) = [e for e in out["history"] if e["event"] == "rebooted"]
     assert ev["text"] == "core1 rebooted" and ev["rule"] == "rebooted"
     assert not any("rebooted" in a["text"] for a in out["active"])
+
+
+@pytest.mark.parametrize("recorded", ["0.48.0", None])
+def test_a_database_from_before_the_floor_answers_nothing(demo_db, recorded):
+    """`patchbay mcp` prepares no database, so it can be the first to open
+    an old one (#441): the assistant gets the reason, never old columns."""
+    with sqlite3.connect(demo_db) as c:
+        c.execute("DELETE FROM app_state WHERE key = ?", (release.STATE_KEY,))
+        if recorded:
+            c.execute("INSERT INTO app_state VALUES (?, ?)", (release.STATE_KEY, recorded))
+    before = hashlib.sha256(demo_db.read_bytes()).hexdigest()
+    with pytest.raises(mcp_server.ToolError, match="Install patchbay 0.49.x first"):
+        mcp_server.freshness()
+    assert hashlib.sha256(demo_db.read_bytes()).hexdigest() == before

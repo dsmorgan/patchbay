@@ -242,11 +242,17 @@ positions, deleting a snapshot or stored config history, sign-in, and
   reads its body in an async dependency or offloads with `run_in_threadpool`.
   A GET doesn't write (db.init's one-time migrations aside). One poll at a time across processes: the `poll_lease`
   row in `app_state` (`db.claim_poll_lease`), not an in-process lock.
-- **Upgrades before 1.0 come from the previous minor release only**
-  (until the 0.90.0 baseline, #441). A change adds no migration, setting
-  shim, or check for an install that skipped a release; the database's
-  recorded release and the pre-upgrade backup cover the rest. After 0.90.0,
-  ADR-0006 applies.
+- **Upgrades come from 0.49.0 or later** (`release.FLOOR`, #441, ADR-0006's
+  amendment), and can skip releases. An older database, or one with data and no
+  release record, is refused before anything changes: by `premigrate.prepare`
+  at each start and command, by both restores, by the MCP tools, and last by
+  `db.init` itself (`release.TooOld`). So add no migration, shim, or check for
+  a database from before 0.49.0, and keep each one that a later release needs.
+  A test that needs an older database gives it a record from the floor on
+  (`db.set_state(conn, release.STATE_KEY, "0.49.0")`), and deletes the
+  record only to test the refusal. What `db.init` stores before the record goes in
+  `release.BEFORE_RECORD`. A new command that opens the database calls
+  `cli._prepare_database` first.
 - **Evidence ages out**: non-declared links and inferred switches expire after
   `EVIDENCE_TTL` (2h; `HINT_TTL` gives a hypervisor's intermittent hints
   24h) without a refresh, except a link touching a down or notresponding

@@ -208,11 +208,11 @@ def test_a_restore_brings_back_the_install_and_its_engines(tmp_path, new, caplog
 def test_an_older_backup_is_migrated_on_the_way_in(tmp_path, new):
     backup, key = _old_install(tmp_path, new.env)
     with sqlite3.connect(backup) as c:
-        c.execute("UPDATE app_state SET value = '0.30.0' WHERE key = 'db_release'")
+        c.execute("UPDATE app_state SET value = '0.49.0' WHERE key = 'db_release'")
     code = new.start()
     with _client() as c:
         r = _post(c, code, backup.read_bytes(), key)
-    assert r.status_code == 200 and "release 0.30.0" in r.text
+    assert r.status_code == 200 and "release 0.49.0" in r.text
     assert _state(new.db)["db_release"] == __version__
 
 
@@ -261,6 +261,9 @@ def _unchanged(new, key_before, db_before):
     (lambda b: b[:100], "is not a SQLite database that can be read"),
     (lambda b: "foreign", "not a patchbay one"),
     (lambda b: "newer", "can't open this backup"),
+    (lambda b: "0.48.0", "was last migrated by patchbay 0.48.0"),
+    (lambda b: "0.48.0", "make a new install of patchbay 0.49.x"),
+    (lambda b: "no record", "has no record of the release"),
 ])
 def test_a_backup_this_release_cant_use_changes_nothing(tmp_path, new, make, why):
     backup, key = _old_install(tmp_path, new.env)
@@ -273,6 +276,12 @@ def test_a_backup_this_release_cant_use_changes_nothing(tmp_path, new, make, why
     elif body == "newer":
         with sqlite3.connect(backup) as c:
             c.execute("UPDATE app_state SET value = '99.0.0' WHERE key = 'db_release'")
+        body = backup.read_bytes()
+    elif isinstance(body, str):     # from before the floor (#441)
+        with sqlite3.connect(backup) as c:
+            c.execute("DELETE FROM app_state WHERE key = 'db_release'")
+            if body != "no record":
+                c.execute("INSERT INTO app_state VALUES ('db_release', ?)", (body,))
         body = backup.read_bytes()
     code = new.start()
     key_before, db_before = new.key.read_bytes(), _state(new.db)

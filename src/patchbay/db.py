@@ -981,14 +981,9 @@ def port_counters(conn: sqlite3.Connection, device: str, iface: str, *,
 
 
 def init(conn: sqlite3.Connection) -> None:
-    # what this start came from, before the migrations and the record change it (#326)
-    came_from = release.recorded_release(conn)
-    # a database counts as existing when it records a release or holds devices: a
-    # first start in progress (web and poller together, or a crash before the
-    # record) has the tables and neither
-    existed = came_from is not None or (conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone() is not None
-        and conn.execute("SELECT 1 FROM devices LIMIT 1").fetchone() is not None)
+    # what this start came from, before the migrations and the record change it
+    # (#326): None for a new database. One from before the floor raises (#441)
+    came_from = release.refuse_too_old(conn)
     # device_boot (#468) holds only derived data and was reshaped before its
     # release: a development database's earlier shape is dropped, and the
     # schema below recreates it
@@ -1093,7 +1088,7 @@ def init(conn: sqlite3.Connection) -> None:
     _drop_replaced_indexes(conn)
     _name_row_sources(conn, came_from)
     _reredact_config_revisions(conn)
-    upgrade_notes.on_migrated(conn, existed, came_from)
+    upgrade_notes.on_migrated(conn, came_from)
     release.record(conn)   # last: only a database that migrated has a record (#324)
 
 

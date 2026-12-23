@@ -19,6 +19,7 @@ the schema also changes too often for going back to be worth its cost.
 ### Before 1.0: forward only
 
 - **You can upgrade from any earlier release**, and you can skip releases.
+  (From 0.90.0: from 0.49.0 or later. See the amendment of 2026-12-23.)
 - **A later release fixes a problem.** patchbay doesn't support running an
   older release on a database that a newer one has opened, even if it
   happens to work. Changes don't need code, tests, or docs for it.
@@ -261,3 +262,22 @@ The layout also includes:
 
 `lnms_data` keeps its underscore. A rename would move every install's
 LibreNMS data to a new volume.
+
+## Amendment (2026-12-23): upgrades start from 0.49.0, issue #441
+
+From 0.90.0, patchbay upgrades only a database that 0.49.0 or later has run on
+(`release.FLOOR`). It refuses an older one before it changes anything, and says
+to run 0.49.x first and let it poll once.
+
+- **No record on a database that holds data means too old.** Releases before
+  0.35.0 wrote none. An empty database still starts.
+- **A damaged record locks nobody out.** patchbay treats the database as one of
+  its own release, and warns in the log and on **Ops**.
+- **A restore follows the same rule**, by command or on the setup page, and
+  leaves the current data as it was.
+- **From the floor on, rule 5 holds:** each migration stays until the next major.
+
+Why: 1.0 would otherwise carry, and have to test, every conversion since the
+first release. The cost is one extra step, once, for an install that is far
+behind. This doesn't reopen "one minor at a time", rejected above: from 0.49.0
+on, you can skip releases.

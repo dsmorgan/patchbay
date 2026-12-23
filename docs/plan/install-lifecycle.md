@@ -18,8 +18,8 @@ architecture today, at the target, and at the north star.
   check` and the guide to move an existing install, after the one known
   install from before the stack file had moved (#441).
 - What is left before 1.0: the hand run of a new install on Podman 5 and a
-  rootful Podman install (#346), the upgrade baseline and the removal of
-  older upgrade paths (#441), and the findings of the review in #499. Phases
+  rootful Podman install (#346), the removal of the upgrade paths from before
+  0.49.0, which patchbay now refuses (#441), and the findings of the review in #499. Phases
   5 and 6 come after 1.0 and haven't started.
 - The follow-up work is filed: a tracking issue for each [phase](#phases),
   and an issue for each item of phases 1 to 4 and 2b, in the
@@ -55,8 +55,9 @@ unless a line here says otherwise:
   `Restart=always` (#344, #348).
 - **The previous minor against the current engines** is checked from 1.1, not
   in phase 2 (#428). ADR-0006 still places it in #338.
-- **Before 0.90.0, upgrades come from the previous minor only.** ADR-0006
-  and the deployment guide still say any earlier release; #441 rewrites both.
+- **Upgrades start from 0.49.0.** patchbay refuses a database that an older
+  release last migrated, and says to run 0.49.x first (#441, ADR-0006's
+  amendment of 2026-12-23).
 - **What to back up.** The scheduled backup and the key file cover patchbay.
   The config history and the monitoring engine's history sit in other
   volumes, and the guide says how to copy them.
