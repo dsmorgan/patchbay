@@ -14,6 +14,10 @@ to go on, or the exit status to stop with:
   the backup can't be written, the migration doesn't run. If the migration
   fails, the backup goes back.
   Either way the start stops with status 1.
+* A release record that can't be read takes the same path, because the database
+  may be an older release's. But the record locks nobody out (#441): if that
+  backup can't be written, the start says so and goes on, as a start of the
+  same release would.
 
 `restore` puts a backup back with SQLite's backup API, into the database file
 itself: it takes SQLite's locks and journals the copy, so a process of an
@@ -95,9 +99,10 @@ describes a database that is not its backup: no release may reuse that backup
 for an upgrade, though the run-twice guard reads its digest, under `sha256`
 or `signin_kept_sha256` (see `_note_restored`).
 
-`<from>` is the release that last migrated the database, or `unrecorded` in a
-backup that an earlier release took of a database from before the record;
-`<to>` is the release that took the backup; the time is UTC. Use `newest(directory, recorded)` to find the one to
+`<from>` is the release that last migrated the database, or `unrecorded` when
+its record was damaged, or in a backup that an earlier release took of a
+database from before the record; `<to>` is the release that took the backup;
+the time is UTC. Use `newest(directory, recorded)` to find the one to
 restore, and `restore(backup, database)` to put it back. Only files with this
 name are ever removed: after a success, the oldest beyond `KEEP`; after a
 failure, the oldest beyond `KEEP` of the same `<from>` and `<to>`. A backup
@@ -685,7 +690,7 @@ def prepare(path: str, what: str, *, create: bool = True,
     # right now, so a command that makes none waits for the lock too.
     new = (start.kind == "new" and os.path.isdir(directory)
            and (create or os.path.exists(path)))
-    if not (start.is_upgrade or unreadable or new or cut_off):
+    if not (start.is_upgrade or start.damaged or unreadable or new or cut_off):
         return None
     # A new database takes the lock too: a peer that starts mid-creation must
     # not mistake a half-built schema for an old database.
@@ -724,7 +729,7 @@ def prepare(path: str, what: str, *, create: bool = True,
                         conn.execute("PRAGMA busy_timeout = 30000")
                         db.init(conn)
                 return None
-            if not start.is_upgrade:
+            if not (start.is_upgrade or start.damaged):
                 return None
             return _backup_and_migrate(path, what, start, beat)
     except LockTimeout as e:
@@ -884,7 +889,8 @@ def _write_marker(path: str, backup: str, start: release.Start) -> None:
     now = time.time()
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump({"backup": os.path.basename(backup),
-                   "from": start.recorded, "to": start.running, "at": now,
+                   "from": None if start.damaged else start.recorded,
+                   "to": start.running, "at": now,
                    "beat": True,
                    "started": datetime.fromtimestamp(now, timezone.utc)
                    .isoformat(timespec="seconds")}, f)
@@ -982,6 +988,18 @@ def _reusable(db_path: str, start: release.Start) -> str | None:
     return backup
 
 
+def _start_without_backup(path: str, what: str, why: str) -> None:
+    """Go on without the backup that only a damaged release record asked for:
+    a start of the same release takes none (#441). Under the lock."""
+    print(f"[warn] {what}: the database's release record is damaged, so patchbay wanted a "
+          f"backup before it goes on, but {why}. Starting without that backup, as if the "
+          f"database were from this release.", file=sys.stderr, flush=True)
+    with contextlib.suppress(Exception):    # the caller's own init reports it
+        with db.connect(path) as conn:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            db.init(conn)
+
+
 def _backup_and_migrate(path: str, what: str, start: release.Start,
                         beat: _Beat) -> int | None:
     directory = backup_dir(path)
@@ -994,14 +1012,21 @@ def _backup_and_migrate(path: str, what: str, start: release.Start,
         _info(what, f"reusing the backup {dest}, taken before an earlier attempt "
                     f"to migrate from the same release")
     else:
-        dest = _write_backup(path, what, start, directory)
-        if dest is None:
-            return 1
+        try:
+            dest = _write_backup(path, what, start, directory)
+        except (OSError, sqlite3.Error) as e:
+            if start.damaged:
+                return _start_without_backup(path, what, f"it can't write one: {e}")
+            return _fail(what, f"can't write the backup before the upgrade, so the "
+                               f"database was not migrated: {e}")
     try:
         _write_marker(path, dest, start)
     except OSError as e:
         with contextlib.suppress(OSError):
             _clear_marker(path)
+        if start.damaged:
+            return _start_without_backup(
+                path, what, f"it can't write {marker_path(path)}, which names it: {e}")
         return _fail(what, f"can't write {marker_path(path)} before the upgrade, "
                            f"so the database was not migrated: {e}")
     beat.marker = marker_path(path)     # from here the heartbeat dates the marker
@@ -1050,8 +1075,8 @@ def _digest(path: str) -> str:
 
 
 def _write_backup(path: str, what: str, start: release.Start,
-                  directory: str) -> str | None:
-    """Write the backup under a name no file has; None after logging why not."""
+                  directory: str) -> str:
+    """Write the backup under a name no file has. Raises OSError or sqlite3.Error."""
     # what a start cut off mid-backup left; under the lock, no peer writes one
     with contextlib.suppress(OSError):
         for name in os.listdir(directory):
@@ -1068,14 +1093,10 @@ def _write_backup(path: str, what: str, start: release.Start,
     while os.path.exists(dest := os.path.join(
             directory, backup_name(start.recorded, start.running, now))):
         now += 1    # a restart in the same second: never overwrite a backup
-    try:
-        size = db.backup(path, dest)
-    except (OSError, sqlite3.Error) as e:
-        _fail(what, f"can't write the backup before the upgrade, so the "
-                    f"database was not migrated: {e}")
-        return None
+    size = db.backup(path, dest)
     _info(what, f"backed up the database before migrating it from "
-                f"{start.recorded} to {start.running}: "
+                f"{'an unknown release' if start.damaged else start.recorded} "
+                f"to {start.running}: "
                 f"{dest} ({size:,} bytes)")
     return dest
 
@@ -1299,7 +1320,18 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
         os.close(fd)
     print(f"restored {db_path} from {backup}")
     m = _NAME.match(os.path.basename(backup))
-    if m:
+    if m and _label(_recorded(db_path)) == "unrecorded":
+        # taken for a damaged record, at the start of any release: not
+        # necessarily before an upgrade, so say how to go back further
+        print(f"that is the database as {m['to']} found it, with a damaged release record: "
+              f"perhaps already migrated by {m['to']}, or still from an earlier release. The next "
+              f"start treats it as its own release's")
+        older = [p for p in listing(os.path.dirname(backup))
+                 if _NAME.match(os.path.basename(p))["at"] < m["at"]]
+        if older:
+            print(f"to go back to the backup before it, run `patchbay restore "
+                  f"{shlex.quote(older[0])}`")
+    elif m:
         print(f"that is the database as release {m['frm']} left it, before "
               f"{m['to']} migrated it")
     _say_signin(done.notes, with_backup_signin)

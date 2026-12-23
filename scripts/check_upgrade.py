@@ -130,7 +130,7 @@ def main(source, older):
     check_restore_refused(copy(older, "backup"), copy(path, "live"))
     print(f"ok: refused {start.recorded} and a database with no record, and changed nothing")
 
-    # a damaged record: start, say so on Ops, and record this release
+    # a damaged record: back up, start, say so on Ops, and record this release
     damaged = copy(source, "damaged")
     with db.connect(damaged) as conn:
         db.set_state(conn, release.STATE_KEY, "\x00garbage")
@@ -139,6 +139,9 @@ def main(source, older):
     assert release.parse(release.assess(damaged).recorded) == release.parse(__version__)
     with db.connect(damaged) as conn:
         assert any("record was damaged" in i["title"] for i in review.active(conn))
+    [backup] = (Path(damaged).parent / "backups").iterdir()
+    assert backup.name.startswith("pre-upgrade-unrecorded-to-"), backup
+    assert counts(backup) == counts(source), "the backup isn't the database as it was"
     print("ok: a damaged record locked nobody out")
 
     # a database that a later release migrated: refuse, change nothing

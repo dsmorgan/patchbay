@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from patchbay import cli, db, premigrate, release
+from patchbay import cli, db, premigrate, release, review
 
 
 def fingerprint(path):
@@ -1734,3 +1734,97 @@ def test_a_first_start_cut_off_before_its_record_starts_again(home, clean_env, m
     assert release.assess(path).kind == "same" and backups(tmp) == []
     with db.connect(path) as conn:
         assert access.read(conn).setup
+
+
+@pytest.mark.parametrize("damaged", ["garbage", "0." + "9" * 5000 + ".0"])
+def test_a_damaged_record_is_backed_up_before_the_start(home, capsys, damaged):
+    tmp, path = home
+    make(path, damaged)
+    before = fingerprint(path)
+    assert premigrate.prepare(path, "web") is None
+    [b] = backups(tmp)
+    assert os.path.basename(b).startswith("pre-upgrade-unrecorded-to-")
+    assert fingerprint(b) == before                     # taken before db.init wrote the record
+    err = capsys.readouterr().err
+    assert "from an unknown release to" in err and damaged not in err
+    assert release.parse(release.assess(path).recorded) == release.parse(release.__version__)
+    assert not os.path.exists(premigrate.marker_path(path))
+    with db.connect(path) as conn:
+        [item] = [i for i in review.active(conn) if "record was damaged" in i["title"]]
+    assert "pre-upgrade-unrecorded-to-" in item["body"]
+    assert premigrate.prepare(path, "poller") is None and backups(tmp) == [b]   # once
+
+
+@pytest.mark.parametrize("missing", ["backup", "marker"])
+def test_a_damaged_record_starts_even_without_its_backup(home, capsys, monkeypatch, missing):
+    tmp, path = home
+    make(path, "garbage")
+
+    def full(*a, **k):
+        raise OSError("no space left")
+    monkeypatch.setattr(*((db, "backup") if missing == "backup" else
+                          (premigrate, "_write_marker")), full)
+    assert premigrate.prepare(path, "web") is None
+    err = capsys.readouterr().err
+    assert "[warn] web: the database's release record is damaged" in err and "no space left" in err
+    assert "Starting without that backup" in err and "[fail]" not in err
+    assert not release.assess(path).damaged             # repaired under the lock
+
+
+def test_a_start_with_a_damaged_record_waits_for_a_peer(home, capsys):
+    tmp, path = home
+    make(path, "garbage")
+    before = bytes_of(path)
+    with premigrate._locked(str(tmp), "peer", 1.0) as beat:
+        beat.stop()                                     # alive, but says nothing
+        assert premigrate.prepare(path, "web", wait=0.3) == 1
+    assert "held the migration lock" in capsys.readouterr().err and bytes_of(path) == before
+
+
+def test_a_failed_start_with_a_damaged_record_puts_the_backup_back_and_reuses_it(home, monkeypatch):
+    tmp, path = home
+    make(path, "garbage")
+    before = fingerprint(path)
+    with monkeypatch.context() as m:
+        m.setattr(db, "_drop_replaced_indexes",
+                  lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
+        assert premigrate.prepare(path, "web") == premigrate.prepare(path, "web") == 1
+    assert fingerprint(path) == before and len(backups(tmp)) == 1
+    assert premigrate.prepare(path, "web") is None and len(backups(tmp)) == 1
+
+
+def test_restore_pre_upgrade_says_when_the_backup_had_a_damaged_record(home, capsys):
+    """The newest backup may be from after the upgrade: it goes back, and the
+    command names the one before it."""
+    tmp, path = home
+    now = ".".join(map(str, release.parse(release.__version__)))
+    upgrade = _old_backup(tmp, "0.49.0", now, "20260101T000000Z")
+    make(path, "garbage")
+    assert premigrate.prepare(path, "web") is None
+    newest = backups(tmp)[0]
+    assert newest != upgrade
+    capsys.readouterr()
+    assert premigrate.run_restore(path, None, True) == 0
+    out = capsys.readouterr().out
+    assert f"restored {path} from {newest}" in out and "with a damaged release record" in out
+    assert f"`patchbay restore {upgrade}`" in out and "release unrecorded" not in out
+    assert premigrate.prepare(path, "web") is None      # and it starts
+    assert premigrate.run_restore(path, upgrade, False) == 0
+    assert "as release 0.49.0 left it" in capsys.readouterr().out
+    assert release.assess(path).recorded == "0.49.0"
+
+
+def test_a_command_that_makes_no_database_waits_for_a_peer_that_makes_one(home, capsys,
+                                                                          monkeypatch):
+    """`access` and `settings import` pass create=False. On a half-made
+    database they wait for the lock; with no database they don't."""
+    tmp, path = home
+    with premigrate._locked(str(tmp), "peer", 1.0) as beat:
+        beat.stop()
+        assert premigrate.prepare(path, "access", create=False, wait=0.3) is None
+        with monkeypatch.context() as m:                # the peer, before its record
+            m.setattr(release, "record", lambda conn: None)
+            with db.connect(path) as conn:
+                db.init(conn)
+        assert premigrate.prepare(path, "access", create=False, wait=0.3) == 1
+    assert "held the migration lock" in capsys.readouterr().err

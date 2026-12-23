@@ -9,8 +9,9 @@ the ADR. A refusal writes nothing.
 `FLOOR` is the oldest release whose database this one upgrades (#441). An
 older database is refused, and so is one that holds data and no record: the
 releases before 0.35.0 wrote none. A record that can't be parsed says nothing
-about its database, so it locks nobody out: it counts as this release's, and
-`db.init` warns and writes it again (`upgrade_notes.on_migrated`).
+about its database, so it locks nobody out: it counts as this release's,
+`premigrate.prepare` takes a backup first in case it was older, and `db.init`
+warns and writes it again (`upgrade_notes.on_migrated`).
 
 This module is the API for the other upgrade steps (a backup before a
 migration, the notes for each release crossed, the model diff after an
@@ -88,14 +89,20 @@ class Start:
         return self.kind == "upgrade"
 
     @property
+    def damaged(self) -> bool:
+        """There is a record, and it can't be parsed."""
+        return self.kind == "same" and parse(self.recorded or "") is None
+
+    @property
     def supported(self) -> bool:
         return self.kind != "refused"
 
 
 def parse(text: str) -> Version | None:
-    """`1.4.3`, `v1.4.3`, `1.4.3+abc`, or `1.4` as a tuple; None if unreadable."""
+    """`1.4.3`, `v1.4.3`, `1.4.3+abc`, or `1.4` as a tuple; None if unreadable.
+    No release has a number of ten digits, and int() refuses thousands."""
     m = re.match(r"v?(\d+)\.(\d+)(?:\.(\d+))?", (text or "").strip())
-    if not m:
+    if not m or any(len(n or "") > 9 for n in m.groups()):
         return None
     return int(m[1]), int(m[2]), int(m[3] or 0)
 

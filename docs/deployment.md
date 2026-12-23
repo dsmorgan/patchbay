@@ -1561,7 +1561,10 @@ open `/mcp` again.
 `--pre-upgrade` picks the newest backup that the release your database
 records took, so it goes back over the upgrade to that release. If you run
 it a second time before anything writes to the database, it changes nothing,
-and prints the command that goes back one more upgrade.
+and prints the command that goes back one more upgrade. If the newest backup is
+one that patchbay took because the release record was damaged, the database in
+it may be from after the upgrade: the command restores it, says so, and prints
+the command for the backup before it.
 
 Either image can run it: the release that you go back to, or the release that
 you leave. A release from before this command doesn't have it, and 0.35.0
@@ -1716,8 +1719,9 @@ for the releases it spans and the UTC time:
 pre-upgrade-0.34.0-to-0.35.0-20261212T214146Z.db
 ```
 
-A name with `unrecorded` for `<from>` is from an earlier release's upgrade, of
-a database from before 0.35.0.
+A name with `unrecorded` for `<from>` is from a database whose release record was
+damaged ([Supported moves](#supported-moves)), or from an earlier release's
+upgrade of a database from before 0.35.0.
 
 If the clock is behind the newest backup's time, the name takes the second after it, so the
 names sort in the order the backups were taken. patchbay keeps the last three
@@ -1801,8 +1805,10 @@ every command that can migrate the database, and in a backup that you restore.
 A database from before 0.35.0 has no record, so patchbay refuses it as one
 from before 0.49.0. A new, empty database has none either, and starts. If the
 record is there but damaged, patchbay treats the database as one of the running
-release, writes the record again, and says so in the log and in the **To
-review** panel on **Ops**.
+release. It takes [the automatic backup](#the-automatic-backup) first, in case
+the database is older, then writes the record again, and says so in the log and
+in the **To review** panel on **Ops**. If it can't write that backup, it logs
+`[warn]` and starts anyway.
 
 ### When patchbay refuses
 
