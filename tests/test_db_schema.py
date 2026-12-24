@@ -1,21 +1,23 @@
 """The schema text itself (#159): every table a fresh database builds from
 SCHEMA must survive `ALTER TABLE ... DROP COLUMN` on its last column, so a
 later migration that drops or rebuilds a column works on fresh installs as
-well as on upgraded ones."""
+well as on upgraded ones. And SCHEMA alone must be the whole database that
+init leaves, on a new install and on an upgraded one (#441)."""
 
 from __future__ import annotations
 
 import re
 import sqlite3
+from pathlib import Path
 
 import pytest
 
+from patchbay import access, release, wizard
 from patchbay import db as pdb
 
 
 def _built(how: str) -> sqlite3.Connection:
-    """A fresh database: SCHEMA alone, or what `init` leaves, which adds the
-    columns later releases migrated in (ALTER TABLE ADD COLUMN)."""
+    """A fresh database: SCHEMA alone, or what `init` leaves."""
     c = sqlite3.connect(":memory:")
     if how == "init":
         pdb.init(c)
@@ -82,6 +84,87 @@ def test_no_comment_sits_between_the_last_column_and_its_comma(how, table):
     assert "--" not in gap and "/*" not in gap, (
         f"{table}: move the comment on the column before {last} above that "
         f"column (#159):\n{gap}")
+
+
+# The schema that each release's own code made, one file each. To add one:
+#     git worktree add /tmp/old v0.51.0
+#     PYTHONPATH=/tmp/old/src python -m patchbay demo --db /tmp/old.db
+#     sqlite3 /tmp/old.db .schema > tests/fixtures/schema/0.51.0.sql
+RELEASES = {p.stem: p for p in (Path(__file__).parent / "fixtures" / "schema").glob("*.sql")}
+
+
+def _upgraded(version: str) -> sqlite3.Connection:
+    """A database that `version` made and this code upgraded."""
+    c = sqlite3.connect(":memory:")
+    c.executescript(RELEASES[version].read_text(encoding="utf-8"))
+    pdb.set_state(c, release.STATE_KEY, version)
+    pdb.init(c)
+    return c
+
+
+def _set_up() -> sqlite3.Connection:
+    """A new stack install's, where premigrate makes app_state before init."""
+    c = sqlite3.connect(":memory:")
+    wizard.mark_new(c)
+    access.mark_setup(c)
+    pdb.init(c)
+    return c
+
+
+def _shape(c: sqlite3.Connection) -> set[tuple[str, ...]]:
+    """Everything that the stored schema text defines: each column with its type,
+    default, and constraints, each table constraint, index, and trigger. Not
+    the comments, nor the order of a table's columns, which an upgrade can't
+    change: a column that it adds comes last."""
+    shape = set()
+    for kind, name, sql in c.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL"):
+        sql = re.sub(r"--[^\n]*|/\*.*?\*/", "", sql, flags=re.S)
+        sql = re.sub(r"\s*([(),])\s*", r"\1", " ".join(sql.split()))
+        if kind == "table":     # the name may be quoted, after a rename
+            body, options = sql.split("(", 1)[1].rsplit(")", 1)
+            shape.add((kind, name, options))
+            shape |= {(kind, name, part) for part in re.split(r",(?![^(]*\))", body)}
+        else:
+            shape.add((kind, name, sql))
+    return shape
+
+
+def test_schema_alone_is_the_whole_new_database():
+    schema = _shape(FRESH["schema"])
+    assert schema == _shape(FRESH["init"]) == _shape(_set_up())
+    assert ("table", "interfaces", "ip6 TEXT") in schema
+    # a new install has the columns in SCHEMA's order too
+    for table in TABLES:
+        assert _columns(FRESH["schema"], table) == _columns(FRESH["init"], table)
+
+
+@pytest.mark.parametrize("version", sorted(RELEASES))
+def test_schema_alone_is_the_whole_upgraded_database(version):
+    assert _shape(_upgraded(version)) == _shape(FRESH["schema"])
+
+
+def test_the_oldest_release_that_can_upgrade_has_its_schema_here():
+    assert ".".join(map(str, release.FLOOR)) in RELEASES
+
+
+@pytest.mark.parametrize("was, now", [
+    ("    ip6 TEXT,\n", ""),
+    ("ip6 TEXT,", "ip6 BLOB,"),
+    ("ip6 TEXT,", "ip6 TEXT NOT NULL,"),
+    ("aged INTEGER NOT NULL DEFAULT 0", "aged INTEGER NOT NULL DEFAULT 1"),
+    ("PRIMARY KEY (device, interface, mac, source, vlan)",
+     "PRIMARY KEY (device, interface, mac, source)"),
+    ("REFERENCES devices(id) ON DELETE CASCADE", "REFERENCES devices(id)"),
+    ("UNIQUE (device_id, name)", "UNIQUE (name)"),
+    ("    WHERE state != 'cleared'", ""),
+    ("CREATE INDEX IF NOT EXISTS idx_rate_hist_ts ON rate_history (ts);", ""),
+])
+def test_the_comparison_sees_each_kind_of_difference(was, now):
+    assert pdb.SCHEMA.count(was) == 1
+    c = sqlite3.connect(":memory:")
+    c.executescript(pdb.SCHEMA.replace(was, now))
+    assert _shape(c) != _shape(FRESH["schema"])
 
 
 # alert_rules as databases created from 0.23.0 until #159 still store it
