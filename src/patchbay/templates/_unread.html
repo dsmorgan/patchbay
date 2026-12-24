@@ -10,6 +10,11 @@
   <div>{{ w.names }} {{ "is" if w.n == 1 else "are" }} added. {{ "It appears" if w.n == 1 else "They appear" }}
   after the next poll, within {{ not_read.minutes | counted("minute") }}.</div>
   {% endif %}
+  {% set a = not_read.get("adding") %}
+  {% if a %}
+  <div>{{ a.names }} {{ "is" if a.n == 1 else "are" }} added. {{ "It appears" if a.n == 1 else "They appear" }}
+  after the next two polls, within {{ not_read.two_polls | counted("minute") }}.</div>
+  {% endif %}
   {% set f = not_read.get("failing") %}
   {% if f %}
   <div>{{ f.names }} {{ "is" if f.n == 1 else "are" }} added, but polling is failing, so

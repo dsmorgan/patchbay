@@ -1231,6 +1231,13 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
                 "status": n.get("status") or "unknown", "seen": n.get("seen"),
                 "host": n.get("role") == "host"}
 
+    def neighbor_note(e: dict) -> str:
+        added = (nodes.get(e["source"], {}).get("added")
+                 or nodes.get(e["target"], {}).get("added"))
+        return "discovered neighbor, " + {
+            "waiting": "added, not read yet",
+            "problem": "added, can't be read"}.get(added, "not monitored")
+
     edges = []
     for e in graph["links"]:
         a, b = end(e["source"]), end(e["target"])
@@ -1255,7 +1262,7 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
             evidence=e["evidence"], speed=e["speed"], speed_bps=e["speed_bps"],
             slow=slow, utilization_percent=e["util"], peak_24h_percent=e["putil"],
             vlans=e["vlans"], a_mode=e["amode"], b_mode=e["bmode"],
-            note="discovered neighbor, not monitored" if "neighbor" in e["cls"].split()
+            note=neighbor_note(e) if "neighbor" in e["cls"].split()
             else e["note"]))
     flags = {"truncated": False}
     return Links(peak_ready=graph["peak_ready"], total=len(edges),
