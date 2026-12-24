@@ -367,7 +367,8 @@ Three settings, under **Backups** on **Settings**:
   setting of its own. The first poll at or after that time takes the backup. A
   backup that fails is tried again an hour later, until one works. patchbay skips a
   backup that would leave less than 64 MiB free on the disk, and shows that as a
-  failed one.
+  failed one. Before it skips one, it deletes the scheduled backups past the number
+  to keep.
 - **Scheduled backups to keep** (`backup_keep`) is 7 by default. After a backup
   succeeds, patchbay deletes the oldest `scheduled-*` backups past this number. 0
   keeps all of them. Each backup is as large as the database.

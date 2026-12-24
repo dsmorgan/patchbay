@@ -277,7 +277,7 @@ def test_a_full_disk_skips_the_backup_and_says_so(settings, monkeypatch):
     import patchbay.web as web
 
     os.makedirs(folder(settings))
-    usage = type("U", (), {"free": os.path.getsize(settings.db_path) + sb.SPARE - 1})
+    usage = type("U", (), {"total": 1 << 40, "free": os.path.getsize(settings.db_path) + sb.SPARE - 1})
     monkeypatch.setattr(sb.shutil, "disk_usage", lambda p: usage)
     [line] = real_run(settings, at(4))
     assert line.startswith("[warn] backup failed") and "almost full" in line
@@ -287,6 +287,41 @@ def test_a_full_disk_skips_the_backup_and_says_so(settings, monkeypatch):
     assert "almost full" in client.get("/ops").text
     usage.free += 1
     assert real_run(settings, at(5, 1))[0].startswith("[ok]")
+
+
+@pytest.mark.parametrize("usage", ["zero", "error"])
+def test_a_file_system_that_does_not_say_its_size_gets_its_backups(settings, monkeypatch, usage):
+    def disk_usage(path):
+        if usage == "error":
+            raise OSError("not supported")
+        return type("U", (), {"total": 0, "free": 0})
+    monkeypatch.setattr(sb.shutil, "disk_usage", disk_usage)
+    assert real_run(settings, at(4))[0].startswith("[ok]")
+    assert sb.take_now(settings) in names(settings)
+
+
+@pytest.mark.parametrize("enough", [True, False])
+def test_no_room_prunes_past_the_number_to_keep_before_it_skips(settings, monkeypatch, enough):
+    s = set_doc(settings, backup_keep=2)
+    os.makedirs(folder(s))
+    old = [f"scheduled-2026120{n}T030000Z.db" for n in range(1, 6)]
+    for n, name in enumerate(old):
+        with open(os.path.join(folder(s), name), "w") as f:
+            f.write("x")
+        os.utime(os.path.join(folder(s), name), (n + 1, n + 1))
+    os.utime(os.path.join(folder(s), old[0]), (99, 99))     # the newest: its clock was wrong
+    need = os.path.getsize(s.db_path) + sb.SPARE
+
+    def disk_usage(path):
+        room = enough and len(os.listdir(path)) <= 2
+        return type("U", (), {"total": 1 << 40, "free": need if room else 0})
+    monkeypatch.setattr(sb.shutil, "disk_usage", disk_usage)
+    result = sb.take(s, at(4))
+    assert result["ok"] is enough
+    if enough:      # and then the usual pruning, after the new one
+        assert result["name"] in names(s) and len(names(s)) == 2
+    else:
+        assert names(s) == [old[0], old[4]] and "almost full" in result["error"]
 
 
 @pytest.mark.parametrize("option, backs_up", [("on", True), ("off", False)])

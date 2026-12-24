@@ -33,12 +33,14 @@ and syncs it to disk; it removes the marker once the migration has
 committed. A start that finds the marker restores the named backup first,
 whatever it would do next, so a database that a migration left half done is
 never backed up, migrated further, or used. Then it goes on as usual, and an
-upgrade reuses that backup. A marker always means that, because every release
-from `release.FLOOR` on knows it and none uses the database before (#715). One
-case has nothing to restore: a database that records the marker's release
-finished its migration, and the marker just goes. `restore` removes the marker
-too, so a backup that `patchbay restore` (#328) puts back is never replaced at
-the next start.
+upgrade reuses that backup. A marker always means that: every release from
+`release.FLOOR` on looks for it when it starts (#715). A service of an older
+release that still runs doesn't look again, so it can write to the half-migrated
+database until the next start, whose restore discards those writes. One case has
+nothing to restore: a database that records the marker's release finished its
+migration, and the marker just goes. `restore` removes the marker too, so a
+backup that `patchbay restore` (#328) puts back is never replaced at the next
+start.
 
 The web service and the poller start together. They share one lock, an
 `flock` on `.migrate.lock` in the data directory, which works across
@@ -223,10 +225,13 @@ def _passed_over(backup: str) -> str | None:
 
 def _before_minor(backup: str) -> bool:
     """Whether this pre-upgrade backup is from before a minor (or major)
-    upgrade, not one between patch releases. One with no release isn't."""
+    upgrade that this release has behind it, not one between patch releases. One
+    to a later release is from an upgrade that failed or was taken back, so it
+    isn't the way back to the minor before. One with no release isn't either."""
     m = _NAME.match(os.path.basename(backup))
     frm, to = release.parse(m["frm"]), release.parse(m["to"])
-    return bool(frm and to and frm[:2] != to[:2])
+    running = release.parse(release.__version__)
+    return bool(frm and to and running and frm[:2] != to[:2] and to <= running)
 
 
 def _named(directory: str) -> set[str]:
@@ -854,7 +859,8 @@ def _recover(path: str, what: str) -> int | None:
             f"{cut}, and restoring the backup it took ({backup}) failed: {e}. "
             f"The next start tries again."))
     _note_restored(path, backup)
-    _info(what, f"{cut}; restored it from {backup}")
+    _info(what, f"{cut}; restored it from {backup}. Anything written to the database "
+                f"since that backup is gone")
     return None
 
 

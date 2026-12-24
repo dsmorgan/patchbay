@@ -316,7 +316,7 @@ def test_a_crashed_partial_and_its_journal_go_before_the_disk_is_judged(settings
         if n != new:
             os.utime(p, (1, 1))
     monkeypatch.setattr(sb.shutil, "disk_usage", lambda p: types.SimpleNamespace(
-        free=0 if os.path.exists(os.path.join(p, old)) else GiB))
+        total=GiB, free=0 if os.path.exists(os.path.join(p, old)) else GiB))
     made = sb.take_now(settings)
     assert names(settings) == sorted([made, new, other])
 

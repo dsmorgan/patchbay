@@ -297,8 +297,24 @@ def _shared(settings: Any, directory: str) -> bool:
 
 
 def _has_room(settings: Any, directory: str) -> bool:
-    """Whether a backup fits: a full disk would stop the poller's writes too."""
-    return shutil.disk_usage(directory).free >= os.path.getsize(settings.db_path) + SPARE
+    """Whether a backup fits: a full disk would stop the poller's writes too. Yes
+    where the file system doesn't say (an error, or a size of 0, as some network
+    shares report): the backup itself fails if it doesn't fit."""
+    try:
+        disk = shutil.disk_usage(directory)
+    except OSError:
+        return True
+    return disk.total == 0 or disk.free >= os.path.getsize(settings.db_path) + SPARE
+
+
+def _make_room(settings: Any, directory: str) -> bool:
+    """Remove the scheduled backups past `backup_keep`, which otherwise go only
+    after a new one, and say whether one fits now. Never the newest by its file
+    time: a wrong clock can give it an old name."""
+    if settings.backup_keep is not None:    # None: unreadable, so prune nothing
+        prune(directory, settings.backup_keep,
+              spare=max(listing(directory), key=os.path.getmtime, default=None))
+    return _has_room(settings, directory)
 
 
 def _write(settings: Any, directory: str, when: float, prefix: str) -> tuple[str, int]:
@@ -324,7 +340,7 @@ def take(settings: Any, now: float | None = None) -> dict:
         with _running(directory) as alone:      # the schedule doesn't wait for Back up now
             if alone:       # first: a leftover that fills the disk would fail every backup
                 sweep(directory)
-            if not _has_room(settings, directory):
+            if not (_has_room(settings, directory) or _make_room(settings, directory)):
                 raise OSError("the disk that holds the data folder is full, or almost full, "
                               "so patchbay skipped this backup. Free some space")
             dest, size = _write(settings, directory, when, PREFIX)
