@@ -563,8 +563,8 @@ the answer there until you finish.
 
 A UniFi controller already knows its gateways, switches, access points, and clients, so
 patchbay reads them from it. They need no SNMP credential and no config backup login. The
-controller can be the Network application on your own server, or a UniFi OS console or
-gateway, such as a Dream Machine. **UniFi OS and UniFi gateways haven't been tested on real
+controller can be the Network application on your own server, or a UniFi OS console,
+such as a Dream Machine or Cloud Gateway. **UniFi OS and UniFi gateways haven't been tested on real
 hardware yet**: see [UniFi controllers](configuration.md#unifi-controllers).
 
 With **UniFi (a controller or console)**, setup has these screens after the password:
@@ -574,7 +574,8 @@ With **UniFi (a controller or console)**, setup has these screens after the pass
    Network application and without two-step sign-in. Enter the account's user name and
    password, and the address:
 
-   - A console or gateway: `https://` and its IP address, without a port.
+   - A console, such as a Dream Machine or Cloud Gateway: `https://` and its IP address,
+     without a port.
    - The application on your own server: its name and port, such as
      `https://unifi.example.net:8443`.
 
