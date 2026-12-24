@@ -28,9 +28,10 @@ docker compose up -d
 docker compose logs patchbay
 ```
 
-The first start downloads about 530 MB of images, which take about 2.7 GB of disk. Have ready a
-switch with read-only SNMP and LLDP on, or a local **View Only** account on your UniFi controller.
-For a first look without either, [try the demo](#try-it-without-a-network).
+The first start downloads about 530 MB of images, which take up to about 2.7 GB
+of disk. Have ready a switch with read-only SNMP and LLDP on, or a local **View
+Only** account on your UniFi controller. For a first look without either, [try
+the demo](#try-it-without-a-network).
 
 The log ends with a setup code. Open `http://<this host>:8113/setup`, enter
 the code, and choose a password; sign-in is on from then.
@@ -313,12 +314,13 @@ the map. Only a declaration can say where such a port leads.
 
 ## Roadmap
 
-0.51.0 is the next release, and 0.52.0 follows it and removes the code for
-upgrades from releases before 0.49.0. When patchbay is feature complete for 1.0,
-0.90.0 is the release candidate, which gets fixes only, and 1.0 follows it. The
-[1.0 milestone](https://github.com/dsmorgan/patchbay/milestone/1) lists the
-open work. After 1.0, the plan is for native config backup and native SNMP
-collection to replace the engines.
+0.51.0 is the next release, and it upgrades from 0.49.0 or later. 0.52.0 follows
+it and only removes the upgrade code that nothing uses anymore. When patchbay is
+feature complete for 1.0, 0.90.0 is the release candidate, which gets fixes
+only, and 1.0 follows it. The [1.0
+milestone](https://github.com/dsmorgan/patchbay/milestone/1) lists the open
+work. After 1.0, the plan is for native config backup and native SNMP collection
+to replace the engines.
 
 For the earlier phases and their status, see the
 [phased roadmap](docs/architecture.md#phased-roadmap).

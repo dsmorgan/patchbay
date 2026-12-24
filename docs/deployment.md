@@ -141,7 +141,7 @@ Linux capabilities, and passes the file's revision to patchbay as
 ### Local values: the .env file
 
 Compose reads an optional `.env` beside `compose.yaml`. It has at most these
-keys, and each has a default:
+keys, and each one except `MYSQL_PASSWORD` has a default:
 
 | Key | Default | What it sets |
 |---|---|---|
@@ -1472,13 +1472,14 @@ the read-only mount or the full disk, and start it again.
 ## Back up and restore
 
 `./data/patchbay.db` holds state that nothing can regenerate: your settings,
-such as data sources, aliases, and cables, notification webhook URLs, silences, alert rules, the key that redacts config
-history, and the config history of your firewall and plugins. The switches'
-config history is in the `configs` volume instead. The next poll rebuilds the
-device model, but not these. Back the file up with `patchbay backup`, not with
-`cp`: while the poller writes, a plain copy can capture a half-finished
-transaction, but `backup` uses SQLite's backup API and always produces a
-consistent database.
+such as data sources, aliases, and cables, notification webhook URLs, silences,
+alert rules, the key that redacts config history, and the config history of your
+firewall and plugins. With `compose.yaml`, the switches' config history is in
+the `configs` volume instead. With `compose.app.yaml`, it's in your own
+Oxidized. The next poll rebuilds the device model, but not these. Back the file
+up with `patchbay backup`, not with `cp`: while the poller writes, a plain copy
+can capture a half-finished transaction, but `backup` uses SQLite's backup API
+and always produces a consistent database.
 
 **The backup file contains secrets,** such as the key that signs sessions. The
 credentials of your data sources and the webhook URLs in it are encrypted, and the key
@@ -1551,7 +1552,9 @@ sign in, links to **Download a backup**. A failed backup, or one skipped because
 A scheduled backup is a file in the `data` volume, beside the database, so
 losing that volume loses both. Keep a copy on another machine: use **Download a
 backup** on **Settings**, or copy the file out as above (from `data/backups/`
-with a folder on the host, `PATCHBAY_DATA`). Copy the key file separately.
+with a folder on the host, `PATCHBAY_DATA`). Copy the key file separately. If a
+cron line of yours runs `patchbay backup /data/backups/`, delete it: patchbay
+never prunes those files.
 
 ### Back up the key file
 
@@ -1618,21 +1621,19 @@ in](#move-files-into-and-out-of-a-volume) first:
 docker compose run --rm patchbay patchbay restore /data/patchbay-2026-01-01.db
 ```
 
-Use one of `FILE` and `--pre-upgrade`. The command prints the file it
-restored, and for a pre-upgrade backup the release that took it and the one
-that upgraded the database. Before it replaces anything, it checks that the
-file is a patchbay database: it opens it read-only, runs SQLite's integrity
-check, and looks for the tables. It refuses, and changes nothing, while the
-web service, the poller, or a `patchbay poll` has the database open,
-including a container that shares the `data` folder, and it says to run
-`docker compose stop patchbay poller` (`patchbay-poller` with an earlier
-compose file). If a process that doesn't mark the database as open, such as
-`patchbay mcp`, still has it open, the restore completes, but the command exits
-with status 1 and says to stop that process. Don't run the restore again in that
-case. The restored database has mode 600, the leftover `-wal`, `-shm`, and
-`-journal` files and `patchbay.db.migrating` are gone, and the key file stays as
-it is. The command runs on a database that the running release refuses to start
-on ([When patchbay refuses](#when-patchbay-refuses)).
+Use one of `FILE` and `--pre-upgrade`. The command prints the file it restored,
+and for a pre-upgrade backup the release that took it and the one that upgraded
+the database. Before it replaces anything, it checks that the file is a patchbay
+database: it opens it read-only, runs SQLite's integrity check, and looks for
+the tables. It refuses, and changes nothing, while the web service, the poller,
+or a `patchbay poll` has the database open, including a container that shares
+the `data` folder, and it says to run `docker compose stop patchbay poller`
+(`patchbay-poller` with an earlier compose file). Stop `patchbay mcp` too before
+you restore: the command can't detect it. The restored database has mode 600,
+the leftover `-wal`, `-shm`, and `-journal` files and `patchbay.db.migrating`
+are gone, and the key file stays as it is. The command runs on a database that
+the running release refuses to start on ([When patchbay
+refuses](#when-patchbay-refuses)).
 
 What the backup says about the engines, such as why the monitoring engine
 refused a device, is from before the restore, so the command clears it.
