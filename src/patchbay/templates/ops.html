@@ -20,6 +20,15 @@
   <span class="mono">1</span> or a CA bundle path.</span>
 </div>
 {% endif %}
+{% if oidc_anyone %}
+<div id="oidcanyonewarn" style="border: 1px solid var(--warn); border-radius: 8px;
+            padding: 0.5rem 1rem; margin: 0.8rem 0; max-width: 700px; font-size: 0.82rem"
+     title="PATCHBAY_AUTH=oidc with no PATCHBAY_OIDC_ALLOWED: patchbay lets in every identity that the provider signs in.">
+  <strong style="color: var(--warn)">⚠ Every account at your identity provider can sign in.</strong>
+  <span class="muted">Set <span class="mono">PATCHBAY_OIDC_ALLOWED</span> to the
+  identities to let in.</span>
+</div>
+{% endif %}
 {% if unreadable %}
 <div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.5rem 1rem;
             margin-bottom: 0.8rem; max-width: 700px; font-size: 0.82rem"

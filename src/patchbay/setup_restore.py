@@ -160,7 +160,7 @@ def code_ok(db_path: str, code: str) -> bool:
     """Whether the database is in setup mode and `code` is its pending code.
     Spends nothing: the restore checks it again just before the swap."""
     try:
-        with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+        with contextlib.closing(db.open_existing(db_path, 10)) as conn:
             return _code_ok(conn, code)
     except sqlite3.Error:
         return False
@@ -420,7 +420,7 @@ class Done:
 
 def _claim(db_path: str, owner: str, wait: float) -> None:
     deadline = time.monotonic() + wait
-    with contextlib.closing(sqlite3.connect(db_path, timeout=5)) as conn:
+    with contextlib.closing(db.open_existing(db_path, 5)) as conn:
         while db.claim_poll_lease(conn, owner) != db.LEASE_CLAIMED:
             if time.monotonic() >= deadline:
                 raise Refused("A poll is still running. Try again in a minute.")
@@ -429,7 +429,7 @@ def _claim(db_path: str, owner: str, wait: float) -> None:
 
 def _release(db_path: str, owner: str) -> None:
     with contextlib.suppress(sqlite3.Error):
-        with contextlib.closing(sqlite3.connect(db_path, timeout=5)) as conn:
+        with contextlib.closing(db.open_existing(db_path, 5)) as conn:
             db.release_poll_lease(conn, owner)
 
 
@@ -547,7 +547,7 @@ def run(settings, upload: Upload, env) -> Done:
     _claim(db_path, owner, LEASE_WAIT)
     try:
         with db.lease_heartbeat(db_path, owner):
-            with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+            with contextlib.closing(db.open_existing(db_path, 10)) as conn:
                 row = conn.execute("SELECT value FROM app_state WHERE key = ?",
                                    (access.CODE_KEY,)).fetchone()
                 lists = settings_store.env_lists(conn)
@@ -575,7 +575,7 @@ def run(settings, upload: Upload, env) -> Done:
 def _copied(db_path: str, owner: str) -> bool:
     """Whether the database is the staged copy now: only that has the mark."""
     try:
-        with contextlib.closing(sqlite3.connect(db_path, timeout=30)) as conn:
+        with contextlib.closing(db.open_existing(db_path, 30)) as conn:
             row = conn.execute("SELECT value FROM app_state WHERE key = ?",
                                (MARK_KEY,)).fetchone()
     except sqlite3.Error:
@@ -585,7 +585,7 @@ def _copied(db_path: str, owner: str) -> bool:
 
 def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner: str) -> None:
     """Under the migration lock: the code again, the key, then the copy."""
-    with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+    with contextlib.closing(db.open_existing(db_path, 10)) as conn:
         if not _code_ok(conn, upload.code or ""):
             raise Refused("Setup ended while the backup uploaded: sign in instead.")
     # the lease that the copy carries starts its time now, not at staging
@@ -607,7 +607,7 @@ def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner:
         # migration marker) mustn't part the database from its key
         log.warning("setup restore: the backup is in place, but %s", e)
     with contextlib.suppress(sqlite3.Error):
-        with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+        with contextlib.closing(db.open_existing(db_path, 10)) as conn:
             conn.execute("PRAGMA trusted_schema = OFF")     # it holds the backup's schema now
             db.claim_poll_lease(conn, owner)        # renewed at once after a long copy
             conn.execute("DELETE FROM app_state WHERE key = ?", (MARK_KEY,))
@@ -617,7 +617,7 @@ def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner:
             conn.commit()
     # again on its own, in case the step above couldn't write
     try:
-        with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+        with contextlib.closing(db.open_existing(db_path, 10)) as conn:
             wizard.clear(conn)
             conn.commit()
     except sqlite3.Error as e:
@@ -655,7 +655,7 @@ def _after(db_path: str, env) -> tuple[str | None, int, config_backup.Status | N
                 monitor = {"polled": "managed", "waiting": "waiting"}.get(m.state)
         if monitor is None and settings.librenms_url:
             monitor = "yours"
-        with contextlib.closing(sqlite3.connect(db_path, timeout=30)) as conn:
+        with contextlib.closing(db.open_existing(db_path, 30)) as conn:
             conn.row_factory = sqlite3.Row
             devices = sum(1 for d in settings_store.read(conn).doc.get("devices", ())
                           if "snmp" in d)

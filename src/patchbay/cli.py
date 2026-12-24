@@ -99,12 +99,13 @@ def _poll_lease(conn: sqlite3.Connection, path: str, owner: str) -> Iterator[str
 
 
 def cmd_poll(args: argparse.Namespace) -> int:
-    refused = _hold_database("poll") or _prepare_database("poll")
+    service = getattr(args, "service", settings_store.COMMAND)     # only the poller gives one
+    refused = _hold_database("poll") or _prepare_database(
+        "poll", create=service != settings_store.POLLER)
     if refused:
         return refused
     dns_fallback.install()      # reach the sources while DNS is down (#307)
     settings = load_settings()
-    service = getattr(args, "service", settings_store.COMMAND)     # only the poller gives one
     if settings.declarations_readable:
         # also when nothing is left to poll: what this environment had before
         # must not hold the other sources (#672). A busy database: next time
@@ -249,7 +250,7 @@ def _librenms_target(settings) -> str | None:
     return f"{host}:{port}" if host else None
 
 
-def _prepare_database(what: str) -> int | None:
+def _prepare_database(what: str, *, create: bool = True) -> int | None:
     """ADR-0006 rule 4 and #325: before anything writes to the database,
     refuse a move between releases it doesn't support, and before a release
     migrates it, back it up (restoring it if the migration fails). Returns
@@ -258,15 +259,19 @@ def _prepare_database(what: str) -> int | None:
     Every command that would make a missing database of its own makes it
     here, under the lock and, on a stack's first run, in setup mode: a
     database that `show` made would start the web service with sign-in off.
-    `access` and `settings import` refuse a missing database instead.
+    `access` and `settings import` refuse a missing database instead, and so
+    does each poll that the poller runs (`create` off). After this, the process
+    opens only a database that exists (db.set_started, #716).
 
     What this process read of the sign-in state before is forgotten: a peer
     may have made or migrated the database meanwhile, and the web service's
     start must judge setup mode from the database as it is now."""
+    db.set_started(False)
     try:
         return premigrate.prepare(environment().get("PATCHBAY_DB", "patchbay.db"), what,
-                                  create=what not in ("access", "settings import"))
+                                  create=create and what not in ("access", "settings import"))
     finally:
+        db.set_started(True)
         access.forget()
 
 
@@ -565,6 +570,8 @@ def cmd_web(args: argparse.Namespace) -> int:
     # locks out one that runs with sign-in off.
     access.stored(environment().get("PATCHBAY_DB", "patchbay.db"), timeout=30)
     settings = load_settings()
+    if settings.signin_unreadable and db.missing(settings.db_path):
+        raise db.Missing(settings.db_path)      # main says it
     if settings.signin_unreadable:
         print("patchbay can't read the database to learn whether sign-in is on; "
               "nothing was changed. It starts once the database can be read.", file=sys.stderr)
@@ -591,9 +598,11 @@ def cmd_web(args: argparse.Namespace) -> int:
     for w in settings.parse_warnings:
         if w.startswith(("PATCHBAY_ALLOWED_HOSTS:", "PATCHBAY_SESSION_HOURS:")):
             print(f"[warn] {w}", file=sys.stderr)
-    from .auth import OIDC_TLS_WARNING, oidc_tls_unverified
+    from .auth import OIDC_ANYONE_WARNING, OIDC_TLS_WARNING, oidc_anyone, oidc_tls_unverified
     if oidc_tls_unverified(settings):
         print(f"[warn] {OIDC_TLS_WARNING}", file=sys.stderr)
+    if oidc_anyone(settings):
+        print(f"[warn] {OIDC_ANYONE_WARNING}", file=sys.stderr)
     if (os.environ.get("PATCHBAY_EXPECT") or "").strip():   # removed in #199
         print("[warn] PATCHBAY_EXPECT is no longer supported and is ignored: "
               "silences replaced it in 0.24.0", file=sys.stderr)
@@ -1295,6 +1304,9 @@ def main(argv: list[str] | None = None) -> int:
     umask = os.umask(0o077)
     try:
         return args.func(args)
+    except db.Missing as e:
+        print(f"[fail] {args.command}: {e} ({e.path})", file=sys.stderr, flush=True)
+        return 1
     finally:
         os.umask(umask)
 

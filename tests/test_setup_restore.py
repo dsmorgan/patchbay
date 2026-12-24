@@ -978,7 +978,7 @@ def test_a_refused_upload_gets_its_whole_answer(server, monkeypatch):
     headers, page, whole = _raw_post(server.port, wrong)
     assert whole and b" 403 " in headers and b"setup code is wrong" in page
     headers, page, whole = _raw_post(server.port, wrong, origin="http://evil.example")
-    assert whole and page == b"cross-origin request rejected"
+    assert whole and page.startswith(b"cross-origin request rejected")
     headers, page, whole = _raw_post(server.port, wrong, length=setup_restore.BODY_MAX + 1)
     assert whole and b" 413 " in headers and b"larger than" in page
     monkeypatch.setattr(setup_restore.shutil, "disk_usage",

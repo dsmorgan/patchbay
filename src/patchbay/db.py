@@ -632,9 +632,69 @@ def is_busy(exc: sqlite3.OperationalError) -> bool:
     return "locked" in str(exc) or "busy" in str(exc)
 
 
+# What patchbay says when its database is gone (#716). No path: is_busy looks
+# for words in an error's text
+MISSING_TEXT = ("patchbay's database is missing, or isn't the one that patchbay started with. "
+                "Put it back, or restart patchbay: a start with no database makes a new one")
+
+
+class Missing(sqlite3.OperationalError):
+    """There is no database at `path`, and only a start makes one."""
+
+    def __init__(self, path: str):
+        super().__init__(MISSING_TEXT)
+        self.path = path
+
+
+# Only a start creates the database (#716): premigrate.prepare, under its lock.
+# cli._prepare_database turns this on once that is done, and from then on this
+# process opens only a database that exists.
+_started = False
+
+
+def set_started(on: bool) -> None:
+    global _started
+    _started = on
+
+
+def started() -> bool:
+    return _started
+
+
+def missing(path: str) -> bool:
+    """Whether there is no database at `path`: no file, or an empty one."""
+    try:
+        return not os.path.isfile(path) or os.path.getsize(path) == 0
+    except OSError:
+        return True
+
+
+def _wait(timeout: float | None) -> dict[str, float]:
+    return {} if timeout is None else {"timeout": timeout}
+
+
+def open_existing(path: str, timeout: float | None = None) -> sqlite3.Connection:
+    """A plain connection that never creates the file. Raises Missing.
+    Without `timeout`, it waits for a lock as long as sqlite3 does by itself."""
+    if missing(path):
+        raise Missing(path)
+    try:
+        return sqlite3.connect(readonly.uri(path, "rw"), uri=True, **_wait(timeout))
+    except sqlite3.OperationalError:
+        if missing(path):       # it went in between
+            raise Missing(path) from None
+        raise
+
+
+def open_plain(path: str, timeout: float | None = None) -> sqlite3.Connection:
+    """`open_existing`, once this process has started. Before that, or in one
+    that starts nothing (`patchbay demo`), a missing database is created."""
+    return open_existing(path, timeout) if _started else sqlite3.connect(path, **_wait(timeout))
+
+
 @contextmanager
 def connect(path: str) -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect(path)
+    conn = open_plain(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     # a restored backup is the live database: its views and triggers mustn't
@@ -1014,6 +1074,9 @@ def init(conn: sqlite3.Connection) -> None:
     # what this start came from, before the migrations and the record change it
     # (#326): None for a new database. One from before the floor raises (#441)
     came_from = release.refuse_too_old(conn)
+    # a file that lost its tables is a missing database too (#716)
+    if _started and not conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+        raise Missing(conn.execute("PRAGMA database_list").fetchone()[2])
     # device_boot (#468) holds only derived data and was reshaped before its
     # release: a development database's earlier shape is dropped, and the
     # schema below recreates it
@@ -1663,7 +1726,11 @@ def lease_heartbeat(path: str, owner: str, *,
     stop = threading.Event()
 
     def beat() -> None:
-        conn = sqlite3.connect(path)
+        try:
+            conn = open_existing(path)
+        except sqlite3.Error as e:
+            log.warning("poll lease can't be renewed: %s", e)
+            return
         renewed, warned = time.monotonic(), False
         try:
             wait = every

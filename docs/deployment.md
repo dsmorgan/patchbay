@@ -1524,7 +1524,9 @@ for them is in another file, which you [back up separately](#back-up-the-key-fil
 the backup like `data/.env`. `patchbay
 backup` creates it with mode 600 and refuses to write inside
 the share (`/share`) or `PATCHBAY_SNAPSHOT_DELIVER_DIR`, because the off-host share is meant to be
-read by a sync client. Encrypt a backup before it leaves your control.
+read by a sync client. Encrypt a backup before it leaves your control. If someone else
+gets a copy of a backup, change the password or select **Sign out everywhere** on
+**Settings**.
 
 ### Back up
 

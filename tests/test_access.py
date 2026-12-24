@@ -605,7 +605,7 @@ def test_a_crash_before_the_first_start_finishes_still_leaves_setup_mode(clean_e
     def crash(conn):
         raise sqlite3.OperationalError("disk I/O error")
     monkeypatch.setattr(db, "init", crash)
-    assert premigrate.prepare(path, "web") is None      # the caller's own init reports it
+    assert premigrate.prepare(path, "web") == 1         # it says why, and the web service stops
     monkeypatch.setattr(db, "init", real)
     clean_env.delenv("PATCHBAY_STACK")                  # whatever the next start has
     assert premigrate.prepare(path, "web") is None

@@ -22,7 +22,7 @@ from typing import Any, Mapping
 
 from dotenv.main import DotEnv
 
-from . import access, managed, plugin_settings, readonly, settings_store, sources, wizard
+from . import access, db, managed, plugin_settings, readonly, settings_store, sources, wizard
 
 log = logging.getLogger(__name__)
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
@@ -106,8 +106,11 @@ ALERT_SNAPSHOT_KEEP_DEFAULT = 10
 
 
 def stored_settings(db_path: str, timeout: float = 10) -> settings_store.Stored:
-    """The database's settings. An absent database has none; one that
-    can't be read (locked, corrupt) raises rather than pass for empty."""
+    """The database's settings. An absent database has none, until this
+    process has started (#716); one that can't be read (locked, corrupt)
+    raises rather than pass for empty."""
+    if db.started() and db.missing(db_path):
+        raise DeclarationReadError(db.MISSING_TEXT)
     try:
         os.stat(db_path)
     except FileNotFoundError:

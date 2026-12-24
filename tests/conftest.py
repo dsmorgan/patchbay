@@ -98,6 +98,15 @@ def _forget_oxidized_caches():
 
 
 @pytest.fixture(autouse=True)
+def _not_started():
+    """A command that ran in one test must not keep the next from creating
+    its database (db.set_started, #716)."""
+    pdb.set_started(False)
+    yield
+    pdb.set_started(False)
+
+
+@pytest.fixture(autouse=True)
 def _no_dns_fallback():
     """`patchbay poll`, `web`, and `pin-ips` wrap socket.getaddrinfo for the
     process (dns_fallback, #307): no test may leave it wrapped for the next."""

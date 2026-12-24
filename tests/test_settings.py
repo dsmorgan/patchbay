@@ -895,6 +895,7 @@ def test_import_names_the_file_or_database_at_fault(path, tmp_path, capsys):
     for args in ([], ["--dry-run"]):
         assert cli.main(["settings", "import", *args, str(good)]) == 1     # a wrong path
         assert f"no database at {path}" in capsys.readouterr().err and not os.path.exists(path)
+    pdb.set_started(False)      # the commands above are over
     with pdb.connect(path) as c:
         pdb.init(c)
     bad = settings_toml(path, "cabels = 1\n")        # what the first start would read
