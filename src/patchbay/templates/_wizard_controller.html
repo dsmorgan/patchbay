@@ -42,7 +42,7 @@
       account, with <b>View Only</b> access to the Network application and without two-step sign-in.</p>{% endif %}
     <div class="ins where"><label class="in">Address <input name="address" required spellcheck="false" autocapitalize="off" placeholder="{{ c.example }}" value="{{ v.address or '' }}"{{ bad("address") }}>{{ told("address") }}</label>
       <label class="in short">Site (optional) <input name="site" spellcheck="false" autocapitalize="off" placeholder="default" value="{{ v.site or '' }}"{{ bad("site") }}>{{ told("site") }}</label></div>
-    <p class="hint">Console or gateway: https:// and its IP address, without a port. Your own server: add the port, such as :8443.</p>
+    <p class="hint">Console, such as a Dream Machine or Cloud Gateway: https:// and its IP address, without a port. Your own server: add the port, such as :8443. Consoles haven't been tested on real hardware yet.</p>
     <p class="hint">Site: only if the controller has more than one. It's the ID in the address of its pages, after /network/ or /site/.</p>
     <div class="ins">{% for part, (label, hidden) in c.parts.items() %}
       <label class="in">{{ label }} <input name="{{ part }}" spellcheck="false" autocapitalize="off"{% if hidden %} type="password" autocomplete="new-password"{% else %} autocomplete="off" value="{{ v[part] or '' }}"{% endif %}{% if row and row.saved %} placeholder="saved"{% else %} required{% endif %}{{ bad(part) }}>{{ told(part) }}</label>{% endfor %}</div>
