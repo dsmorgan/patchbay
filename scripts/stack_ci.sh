@@ -681,7 +681,8 @@ hand=$(sums)
 # a device and a login, through the settings file: the password comes from
 # the variable that the file names
 settings_import() { # settings_import <extra TOML>
-    dc exec -T -e "CI_LOGIN_PASSWORD=$login_pw" -e "CI_ENABLE_SECRET=$enable_pw" poller sh -c \
+    dc exec -T -e "CI_LOGIN_PASSWORD=$login_pw" -e "CI_ENABLE_SECRET=$enable_pw" \
+        -e "CI_LEGACY_PASSWORD=${legacy_pw:-unset}" poller sh -c \
         'patchbay settings export > /tmp/ci.toml && cat >> /tmp/ci.toml && patchbay settings import /tmp/ci.toml && rm /tmp/ci.toml'
 }
 sed "s/SSH_IP/$ssh_ip/" <<'EOF_TOML' | settings_import > /dev/null || fail "the settings import of a login failed"
@@ -939,7 +940,7 @@ grep -qxF "$(recorded_print)" <<< "$(sim_prints)" || fail "the new recorded key 
 [ "$(recorded_print)" = "$shown" ] || fail "the engine recorded another key than the one confirmed"
 grep -q 'forgot the SSH host key of sim2' <<< "$(dc logs --no-color config-backup)" \
     || fail "the engine's log doesn't say that it forgot the key"
-before=$(accepted)
+# (counted before the change of keys, above: Oxidized may have signed in by now)
 signed_in_again() { [ "$(accepted)" -gt "$before" ]; }
 until_ok 240 "Oxidized to sign in to the device with its new key" signed_in_again
 grep -qF "sim2 at $ssh_ip: forgotten" <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/file")" \
@@ -992,6 +993,9 @@ modern=$(dc exec -T -u oxidized config-backup ruby -rnet/ssh -rlogger -e '
     end' 2>&1 | tr -d '\r')
 [ "$modern" = "refused: could not settle on kex algorithm" ] \
     || fail "a client with only modern algorithms didn't fail on the key exchange: $modern"
+# first with a wrong password (#682): the next step corrects it
+legacy_pw="ci-wrong-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+echo "::add-mask::$legacy_pw"
 sed "s/LEGACY_IP/192.0.2.20/" <<'EOF_TOML' | settings_import > /dev/null || fail "the settings import of the legacy device failed"
 [[devices]]
 name = "legacy-sw.example.net"
@@ -1000,7 +1004,7 @@ address = "LEGACY_IP"
 [[logins]]
 name = "legacy"
 user = "backup"
-password_env = "CI_LOGIN_PASSWORD"
+password_env = "CI_LEGACY_PASSWORD"
 
 [[device_logins]]
 device = "legacy-sw.example.net"
@@ -1019,8 +1023,51 @@ until_ok 180 "the engine to record the legacy device's ssh-rsa host key" legacy_
 legacy_print=$(dc exec -T config-backup ssh-keygen -lf "$cbdir/hostkeys/known_hosts" | awk '$3 == "192.0.2.20" {print $2}' | head -n 1 | tr -d '\r')
 [ "$legacy_print" = "$(docker exec "$legacy_sim" ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub | awk '{print $2}')" ] \
     || fail "the recorded key ($legacy_print) isn't the legacy device's"
+
+step "a refused config backup login: each page says so, and the engine tries the corrected one at once (#682)"
+legacy_status() { dc exec -T config-backup cat "$cbdir/status/legacy-sw.example.net" 2> /dev/null | tr -d '\r'; }
+legacy_refused() { grep -q 'Net::SSH::AuthenticationFailed' <<< "$(legacy_status)"; }
+until_ok 180 "the engine to record the refused login" legacy_refused
+refusals() { docker logs "$legacy_sim" 2>&1 | grep -c 'Failed password for backup' || true; }
+sleep 10        # Oxidized's own three more tries came within seconds
+[ "$(refusals)" = 1 ] || fail "the engine sent the refused login $(refusals) times"
+for path in /configs /settings/devices /ops/stack-health; do
+    page=$(curl -s --max-time 30 -b "$jar" "$base$path") || fail "$path didn't answer"
+    grep -q 'The device refused the login legacy' <<< "$page" || fail "$path doesn't say that the device refused the login"
+    grep -q 'Fix the login legacy</a>' <<< "$page" || fail "$path has no link to the login to fix"
+    ! grep -qF "$legacy_pw" <<< "$page" || fail "$path shows the login's password"
+done
+poll=$(dc exec -T poller patchbay poll 2>&1) || true
+grep -q '^\[warn\] config backup engine: legacy-sw.example.net: the device refused the login legacy' <<< "$poll" \
+    || { echo "$poll"; fail "the poll doesn't say that the device refused the login"; }
+# the right password, on Settings, as you would. sim2 has another login: the
+# engine tries only the device whose login changed. sim2 has no run in progress
+# first: each of its runs takes 20 seconds here, and Oxidized tries a device
+# again whose run a reload of the list interrupts
+sim2_idle() { sim2_tries=$(accepted); sleep 30; [ "$(accepted)" = "$sim2_tries" ]; }
+until_ok 180 "Oxidized to finish with sim2" sim2_idle
+page=$(curl -s --max-time 20 -b "$jar" "$base/settings/logins") || fail "Settings didn't answer"
+rid=$(grep -o 'name="name" value="legacy"><input type="hidden" name="rid" value="[0-9a-f]*"' <<< "$page" \
+      | sed 's/.*value="//; s/"$//')
+[ -n "$rid" ] || fail "Settings doesn't list the login legacy"
+corrected=$(date +%s)
+[ "$(post -b "$jar" --data-urlencode "old=legacy" --data-urlencode "rid=$rid" --data-urlencode "name=legacy" \
+      --data-urlencode "user=backup" --data-urlencode "password_env=CI_LEGACY_PASSWORD" \
+      --data-urlencode "password=$login_pw" --data-urlencode "device=legacy-sw.example.net" \
+      --data-urlencode "model.legacy-sw.example.net=linuxgeneric" "$base/settings/logins" | cut -d' ' -f1)" = 303 ] \
+    || fail "Settings didn't save the corrected password"
+legacy_pw=$login_pw
 backed_up() { [ "$(dc exec -T config-backup cut -f3 "$cbdir/status/legacy-sw.example.net" 2> /dev/null | tr -d '\r')" = success ]; }
-until_ok 300 "the engine to back the legacy device up" backed_up
+until_ok 120 "the engine to back the device up with the corrected login" backed_up
+echo "a good backup $(( $(date +%s) - corrected ))s after the correction"
+[ "$(refusals)" = 1 ] || fail "the engine sent a refused login again after the correction"
+[ "$(accepted)" = "$sim2_tries" ] || fail "the engine tried another device after the change to the login legacy"
+[ "$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")" = "$cb_started" ] \
+    || fail "the config backup engine's container restarted"
+! curl -s --max-time 30 -b "$jar" "$base/configs" | grep -q 'refused the login legacy' \
+    || fail "Configs still says that the device refused the login"
+grep -q 'class="lbl">backing up<' <<< "$(curl -s --max-time 30 -b "$jar" "$base/settings/devices")" \
+    || fail "Settings > Devices doesn't say that the device is backed up"
 legacy_logs=$(docker logs "$legacy_sim" 2>&1)
 grep -q 'Accepted password for backup' <<< "$legacy_logs" || fail "the login didn't reach the legacy device"
 grep -q 'kex: algorithm: diffie-hellman-group1-sha1' <<< "$legacy_logs" || fail "the legacy device's log names no group1 key exchange"

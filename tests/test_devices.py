@@ -842,7 +842,7 @@ def test_a_device_is_added_with_its_login_in_one_change(engine, signed_in, caplo
     assert engine.seen == [] and "devices" not in stored().doc
     r = signed_in.post("/settings/devices/add", data={**data, "password": LOGIN_PW},
                        headers=SAME)
-    assert r.status_code == 200 and "backs it up with the login backup" in r.text
+    assert r.status_code == 200 and "signs in to it with the login backup next" in r.text
     doc = stored()
     assert doc.doc["devices"] == [DEVICE]
     assert doc.doc["device_logins"] == [{"device": DEVICE["name"], "login": "backup",
@@ -897,7 +897,7 @@ def test_a_device_is_added_with_a_new_login_in_one_change(engine, signed_in, cap
     assert r.status_code == 502 and not stored().doc.get("logins") and not stored().login_secrets
     engine.refuse = None
     r = signed_in.post("/settings/devices/add", data={**data, "password": LOGIN_PW}, headers=SAME)
-    assert r.status_code == 200 and "backs it up with the login core" in r.text
+    assert r.status_code == 200 and "signs in to it with the login core next" in r.text
     doc = stored()
     assert doc.doc["logins"] == [{"name": "core", "user": "reader"}]
     assert doc.doc["device_logins"] == [{"device": DEVICE["name"], "login": "core",

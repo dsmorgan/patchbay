@@ -80,12 +80,17 @@ TEMP = ".patchbay-"                     # what each temporary file's name starts
 
 # Oxidized's config, as this release writes it. The image checks MARK; the
 # watcher restarts Oxidized when this text changes.
+# `retries: 0`: Oxidized's default tries a device that failed three more times
+# at once, a refused login too, and a switch that locks an account after a few
+# of those would lock this one (#682). One change, and each hourly round, is
+# one login.
 CONFIG_TEXT = f"""{MARK}
 # patchbay writes this file for the config backup engine that the stack runs.
 # patchbay replaces it, so a change here wouldn't last.
 ---
 model: junos
 interval: 3600
+retries: 0
 resolve_dns: false
 input:
   default: ssh

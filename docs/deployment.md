@@ -1970,7 +1970,13 @@ files every 5 seconds, while Oxidized reads that list: it has Oxidized reload
 a changed list, restarts Oxidized for a changed config, and stops Oxidized
 while the list has no usable device, then starts it again when the list has
 one. So a change to either file needs no restart of the container, whoever
-wrote it. The container has no `KILL` capability, so the watcher signals
+wrote it. Oxidized keeps each device's last run through a reload and would try a
+device that failed only at its next hourly round. So the image takes a device
+whose login, model, or address changed out of Oxidized's list for about 20
+seconds and puts it back, and Oxidized tries that device at once (#682).
+Oxidized also repeats a run that was in progress when it reloaded the list. The
+config that patchbay writes sets `retries: 0`, so each try is one login.
+The container has no `KILL` capability, so the watcher signals
 Oxidized as Oxidized's own user.
 
 The stack file runs both: `monitor` and `monitor-poller` from
@@ -2087,7 +2093,9 @@ volume, beside the config, the device list, and the repository (#425):
 - `hostkeys/state.json`: how each device stands, which patchbay reads. Format
   1 has `format`, `requests` (whether the engine sees the `requests-config-backup` volume),
   `devices` (each device's `address`, `state`, which is `recorded` or
-  `waiting`, `since`, and `tried`, in epoch seconds, and for a device whose
+  `waiting`, `since`, `tried`, and `listed`, when the engine last put the
+  device or its changed line in Oxidized's list, in epoch seconds, `held`
+  while a changed device stays out of that list, and for a device whose
   key the engine declined, `refused` and `expect`: the fingerprint that it
   presented and the one that a forget request expects, #460), and
   `forgotten` (the nonce of each request to forget a key that the engine

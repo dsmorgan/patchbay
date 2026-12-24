@@ -19,11 +19,11 @@ import json
 import re
 import sqlite3
 import time
-from typing import Any
+from typing import Any, Mapping
 
 import httpx
 
-from . import (__version__, config_backup, config_repo, config_view, db, limits, managed, redact,
+from . import (__version__, backup_state, config_backup, config_repo, config_view, db, limits, managed, redact,
                rotation, sources, stack)
 from .attention import human_age
 from .words import counted
@@ -161,7 +161,8 @@ def _monitor(settings: Any, now: float) -> dict:
 
 
 def _config_backup(settings: Any, now: float,
-                   waiting: config_backup.Waiting | None = None) -> dict:
+                   waiting: config_backup.Waiting | None = None,
+                   backups: Mapping[str, "backup_state.State"] | None = None) -> dict:
     """The config backup engine, through Oxidized's REST API: its version and
     its nodes, whose newest successful run is its last work. When patchbay
     writes the engine's config, its web listener is off, and the nodes come
@@ -179,7 +180,8 @@ def _config_backup(settings: Any, now: float,
                                                        "engine's files"))
             return out
         out["version"] = managed.read_config_backup_version()
-        return _config_backup_nodes(out, nodes, now, config_backup.list_written())
+        return _config_backup_nodes(out, nodes, now, config_backup.list_written(),
+                                    backups)
     try:
         with _client(settings, "oxidized", settings.oxidized_url) as client:
             nodes = _json(client, "/nodes.json")
@@ -215,10 +217,13 @@ FIRST_BACKUP_GRACE = 3600
 
 
 def _config_backup_nodes(out: dict, nodes: Any, now: float = 0.0,
-                         listed: float | None = None) -> dict:
+                         listed: float | None = None,
+                         backups: Mapping[str, "backup_state.State"] | None = None) -> dict:
     """The Nodes part and the last work, from the engine's node list. A node
     that never ran is no problem for FIRST_BACKUP_GRACE after `listed`, when
-    the list last changed."""
+    the list last changed. BACKUPS (backup_state.read) knows more of each
+    device of the managed engine (#682): then its word counts, and `fixes`
+    says why each one that needs a look has no good backup."""
     nodes = [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
     if not nodes:
         out["parts"].append(_part("Nodes", "ok", "no devices yet, so nothing to back up"))
@@ -227,23 +232,33 @@ def _config_backup_nodes(out: dict, nodes: Any, now: float = 0.0,
     status = [((n.get("last") or {}).get("status") or n.get("status")) for n in nodes]
     pending = [n for n, st in zip(nodes, status) if young and st in (None, "never")]
     failing = [n for n, st in zip(nodes, status) if st != "success" and n not in pending]
+    again = False       # one whose login changed, which waits for another try
+    if backups:
+        known = [(n, backups.get(str(n.get("name")))) for n in nodes]
+        pending = [n for n, b in known if (b.state in (backup_state.FIRST, backup_state.AGAIN)
+                                           if b else n in pending)]
+        failing = [n for n, b in known if (b.bad if b else n in failing)]
+        again = any(b and b.state == backup_state.AGAIN for _, b in known)
+        out["fixes"] = [b for _, b in known if b and b.bad]
     done = [t for t in (config_view.ox_ts(str(config_view.ox_node_time(n)))
                         if config_view.ox_node_time(n) else None
                         for n in nodes if n not in failing and n not in pending) if t is not None]
     out["last_work"] = max(done) if done else None
     state = "warn" if failing else "ok"
     good = len(nodes) - len(failing) - len(pending)
+    first = "the first backup hasn't run yet"
     if len(pending) == len(nodes):
-        text = f"the first backup hasn't run yet ({counted(len(nodes), 'device')})"
+        text = (f"{'waiting for the next try' if again else first} "
+                f"({counted(len(nodes), 'device')})")
     else:
         text = (f"{good} of {len(nodes)} backed up"
-                + (f", {len(pending)} waiting for a first backup" if pending else "")
+                + (f", {len(pending)} waiting for a {'' if again else 'first '}backup" if pending else "")
                 + (f", {len(failing)} without a good backup" if failing else ""))
     out["parts"].append(_part("Nodes", state, text))
     if failing:
         out["problems"].append(f"{len(failing)} of {counted(len(nodes), 'device')} "
-                               f"{'has' if len(failing) == 1 else 'have'} no good backup "
-                               "(see Configs for which)")
+                               f"{'has' if len(failing) == 1 else 'have'} no good backup"
+                               + ("" if out.get("fixes") else " (see Configs for which)"))
     return out
 
 
@@ -265,18 +280,19 @@ def _poll_errors(lines: list[str], source: str) -> list[str]:
 
 
 def rows(settings: Any, lines: list[str] | None = None, now: float | None = None,
-         probe: bool = True, waiting: config_backup.Waiting | None = None) -> list[dict]:
+         probe: bool = True, waiting: config_backup.Waiting | None = None,
+         backups: Mapping[str, "backup_state.State"] | None = None) -> list[dict]:
     """One row for each engine that the stack file runs, or [] when it runs
     none. Calls each engine's API once (`probe=False` skips that). `waiting`:
     config_backup.waiting, so that an engine with nothing to do yet doesn't
-    read as broken."""
+    read as broken. `backups`: backup_state.read, for the reasons (#682)."""
     now = time.time() if now is None else now
     out = []
     for m in getattr(settings, "managed", ()):
         found: dict = {}
         row: dict = {"role": m.role, "source": m.source, "title": m.title, "managed": m.state,
                      "state": "ok", "version": None, "last_work": None, "last_work_ago": None,
-                     "parts": [], "errors": [], "next": None}
+                     "parts": [], "errors": [], "fixes": [], "next": None}
         if m.state == "waiting":
             row.update(state="fail", errors=[m.why or "the engine hasn't told patchbay how to reach it"])
         elif m.state == "shadowed":
@@ -285,13 +301,13 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
                 "check this engine")])
         elif probe:
             found = (_monitor(settings, now) if m.role == "monitor"
-                     else _config_backup(settings, now, waiting))
+                     else _config_backup(settings, now, waiting, backups))
             polled = _poll_errors(lines or [], m.source)
             if waiting and m.role == "config-backup" and not found["problems"]:
                 # what the last poll said while the engine had no listener
                 polled = [l for l in polled
                           if "Connection refused" not in l and waiting.text not in l]
-            row.update(version=found["version"], parts=found["parts"], last_work=found["last_work"],
+            row.update(fixes=found.get("fixes", []), version=found["version"], parts=found["parts"], last_work=found["last_work"],
                        last_work_ago=_ago(found["last_work"], now),
                        errors=[*found["problems"], *polled])
             worst = max([WORST.get(p["state"], 0) for p in found["parts"]] + [0])
@@ -310,7 +326,8 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
 
 def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None,
            now: float | None = None, probe: bool = True,
-           waiting: config_backup.Waiting | None = None) -> dict:
+           waiting: config_backup.Waiting | None = None,
+           backups: Mapping[str, "backup_state.State"] | None = None) -> dict:
     """The support bundle: what someone needs to help, and nothing that
     grants access. It holds versions, the stack revision, the health rows,
     recent errors, and the settings as the Settings export shows them
@@ -320,7 +337,7 @@ def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None
     remove what it knows as a credential: a note that you typed into a
     setting ships as it is, so read the file before you share it."""
     now = time.time() if now is None else now
-    health = rows(settings, lines, now, probe, waiting)
+    health = rows(settings, lines, now, probe, waiting, backups)
     state = stack.view(env)
     doc = {
         "format": BUNDLE_FORMAT,
@@ -329,7 +346,10 @@ def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None
         "stack": None if state is None else {k: state[k] for k in
                                              ("revision", "ships", "behind", "newer", "unknown")},
         "engines": [{k: r[k] for k in ("role", "title", "managed", "state", "version", "parts",
-                                       "errors")} | {"last_work_ago": r["last_work_ago"]}
+                                       "errors")}
+                    | {"last_work_ago": r["last_work_ago"],
+                       # why each device has no good backup (#682): patchbay's words
+                       "backups": [f"{b.name}: {b.text}" for b in r["fixes"]]}
                     for r in health],
         "rotation": {kind: {"state": (rotation.status(kind) or {}).get("state")}
                      for kind in rotation.KINDS} if rotation.available() else None,

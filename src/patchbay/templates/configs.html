@@ -66,9 +66,13 @@ The timeline starts no new Oxidized read after {{ "%g" | format(budget) }} secon
     <td class="muted" data-l="backups">
       {% for b in d.backups %}
       <div class="backup">{% if d.backups | length > 1 %}<span class="dot {{ b.dot }}"></span> {% endif %}
-        {{ b.method }}{% if b.node %} <span class="mono">{{ b.node }}</span>{% endif %} · {{ b.model or "unknown model" }} · {{ b.time or "never" }}
-        <span class="mono">({{ b.status }})</span>
+        {{ b.method }}{% if b.node %} <span class="mono">{{ b.node }}</span>{% endif %} · {{ b.model or "unknown model" }}
+        {% if b.state and b.state.state != "ok" %}{% if b.state.end %}· last try {{ b.time }} {% endif %}· {{ b.state.label }}
+        {% elif b.failed %}· last try {{ b.time or "not known" }}
+        {% else %}· {{ b.time or "never" }} <span class="mono">({{ b.status }})</span>{% endif %}
         · <a href="{{ b.page }}">history</a>
+        {% if b.state and b.state.why %}<br><span style="color: var(--warn)">{{ b.state.text }}</span>{% if b.state.href %} <a href="{{ b.state.href }}">{{ b.state.fix }}</a>{% endif %}
+        {% elif b.failed %}<br><span style="color: var(--warn)">{{ b.failed }}</span>{% endif %}
         {% if b.unread %}<br><span style="color: var(--warn)" title="{{ b.unread.note }}">{{ b.unread.short }}: patchbay shows VLANs from an earlier backup</span>{% endif %}</div>
       {% endfor %}
     </td>

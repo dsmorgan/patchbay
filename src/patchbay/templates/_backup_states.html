@@ -1,0 +1,13 @@
+{# How each device's config backups stand (#682), for setup, from login_view.devices_column. `logins`
+   is login_view.page's. Setup changes a login on its own page, under "Edit the login". #}
+{% set shown = logins.by_device.items() | selectattr("1.state") | list %}
+{% if shown %}
+<ul class="help" aria-label="Config backups">
+  {% for name, b in shown %}
+  <li><b>{{ name }}</b>: {{ b.label }}.{% if b.state.text %} <span class="{{ 'warn' if b.state.bad }}">{{ b.state.text }}</span>{% endif %}
+    {% if b.state.why and b.state.why.fix == "login" and logins.editable %}Open <b>Edit the login {{ b.login }}</b> below.
+    {% elif b.state.href %}<a href="{{ b.state.href }}">{{ b.state.fix }}</a>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% if shown | rejectattr("1.state.state", "equalto", "ok") | list %}<p class="help">Reload this page to see the newest try. The engine tries a new or changed login within a minute or so.</p>{% endif %}
+{% endif %}

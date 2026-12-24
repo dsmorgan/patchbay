@@ -38,7 +38,7 @@ from . import devices as managed_devices
 from . import neighbors, snmp_rotation, wizard
 from .dns_fallback import name_key
 from .normalize import canonical_name
-from . import config_backup, config_view, device_form, device_view, dns_fallback, limits, name_lookup, routed, settings_nav, settings_store, settings_view, shortcuts
+from . import backup_state, config_backup, config_view, device_form, device_view, dns_fallback, limits, name_lookup, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
 from .attention import (CATEGORIES, DEVICE_ROLES, default_routes, device_dot, device_dot_title, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
@@ -2868,14 +2868,15 @@ def ops_stack_health(request: Request):
     page: each engine's API answers in its own time. Empty without managed
     engines."""
     settings = load_settings()
-    lines = waiting = None
+    lines = waiting = backups = None
     try:
         with contextlib.closing(_conn()) as conn:
             lines = stack_health.poll_lines(conn)
             waiting = config_backup.waiting(conn, environment(), settings)
+            backups = backup_state.read(conn, environment(), settings)
     except sqlite3.Error:
         pass
-    found = stack_health.rows(settings, lines, waiting=waiting)
+    found = stack_health.rows(settings, lines, waiting=waiting, backups=backups)
     response = templates.TemplateResponse(request, "_stack_health.html", {
         "rows": found, "bundle_allowed": sources.signed_in(environment()),
         # the monitoring engine's card holds its credentials (#587)
@@ -2901,12 +2902,13 @@ def ops_support_bundle(request: Request, _: None = Depends(_backup_download_gate
             doc, _notes = settings_store.effective(settings_store.read(conn), env)
             lines = stack_health.poll_lines(conn)
             waiting = config_backup.waiting(conn, env, settings)
+            backups = backup_state.read(conn, env, settings)
     except sqlite3.Error:
         raise HTTPException(503, db.BUSY_TEXT)
     # the engines answer after the database is closed
     # scrubbed before to_toml, which quotes what it writes, and again as a whole
     report = stack_health.bundle(settings, lines, env, settings_store.to_toml(
-        stack_health.scrub(doc, settings)), waiting=waiting)
+        stack_health.scrub(doc, settings)), waiting=waiting, backups=backups)
     name = time.strftime("patchbay-support-%Y%m%d-%H%M%S.json", time.gmtime())
     return Response(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
                     media_type="application/json",
@@ -4153,7 +4155,8 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
     said = (f"Added {entry['name']} at {entry['address']} to the monitoring engine, which "
             "monitors it by that address.")
     if wants and not unsaved:
-        said += f" The config backup engine backs it up with the login {login}."
+        said += (f" The config backup engine signs in to it with the login {login} next. "
+                 "Settings > Devices says how its first backup went.")
     return _device_page(request, heading="Device added", found=found, back=back, said=said,
                         error=f"Its config backup login wasn't saved: {unsaved} Give it one "
                               "on Settings, under Devices." if unsaved else None)
@@ -5386,6 +5389,8 @@ def configs(request: Request):
         db.init(conn)
         held = config_view.held_overview(conn)
         unread = {u["node"]: u for u in config_view.unread_nodes(conn)}
+        # how each device of the managed engine stands, and where to fix it (#682)
+        states = backup_state.read(conn, environment(), settings) or {}
     finally:
         conn.close()
     nodes, entries = held["nodes"], held["entries"]
@@ -5399,7 +5404,7 @@ def configs(request: Request):
         ox = config_view.oxidized_overview(
             settings, held["canon"], connect=_ox_client,
             held={n["name"] for n in nodes}, unread=unread)
-        nodes += ox["nodes"]
+        nodes += [{**n, "state": states.get(n["name"])} for n in ox["nodes"]]
         entries += ox["entries"]
         problems, skipped = ox["problems"], ox["skipped"]
         history_cut = ox["cut"]

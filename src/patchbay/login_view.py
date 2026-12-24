@@ -24,7 +24,7 @@ import json
 import sqlite3
 from typing import Any, Mapping
 
-from . import config_backup, host_keys, name_lookup, settings_store as store
+from . import backup_state, config_backup, host_keys, name_lookup, settings_store as store
 from .settings_view import TEXT_MAX, Refused
 from .vault import KeyProblem, Vault
 
@@ -341,6 +341,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     except (sqlite3.Error, store.DeclarationReadError):
         engine = config_backup.Status("unreachable", "patchbay can't read its settings.")
     editable, out = signed_in and not blocked, _ask_public(addresses, opened)
+    states = backup_state.read(conn, env, settings, keys) if keys is not None else None
     return {
         "boxes": _boxes(doc, opened, out) if editable else {},
         "boxes_new": _asks(doc, opened, None, out) if editable else {}, "new": NEW,
@@ -352,7 +353,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                      "odd": odd(uses.get(d["name"], {}).get("model", ""))}
                     for d in doc.get("devices", ())],
         "engine": engine, "models": MODELS, "host_keys": keys,
-        "by_device": devices_column(conn, doc, engine, keys),
+        "by_device": devices_column(conn, doc, engine, keys, states),
         "ask_public": out,
     }
 
@@ -546,11 +547,16 @@ KEY_SAYS = {"waiting": "waiting for its SSH host key", "changed": "its SSH host 
 
 
 def devices_column(conn: sqlite3.Connection, doc: Mapping[str, Any],
-                   engine: "config_backup.Status", keys: Any = None) -> dict[str, dict[str, Any]]:
+                   engine: "config_backup.Status", keys: Any = None,
+                   states: Mapping[str, "backup_state.State"] | None = None,
+                   ) -> dict[str, dict[str, Any]]:
     """Each device's Config backup cell on Settings > Devices, by name: its
     login and model, whether its backups are paused and since when, its
     last backup as the last poll stored it, why the engine leaves it out,
-    and what its SSH host key waits for. Names no password."""
+    what its SSH host key waits for, and how its backups stand (#682):
+    `state` is a backup_state.State, or None when patchbay can't tell, and
+    `label` never says "backing up" before a backup succeeded. Names no
+    password."""
     held = {d.name: d for d in getattr(keys, "devices", ()) if d.state in KEY_SAYS}
     since = store.paused_since(conn)
     last: dict[str, float] = {}
@@ -561,9 +567,14 @@ def devices_column(conn: sqlite3.Connection, doc: Mapping[str, Any],
     out = {}
     for e in doc.get("device_logins", ()):
         name = e["device"]
-        out[name] = {"login": e["login"], "model": e["model"], "paused": bool(e.get("paused")),
+        state, why = (states or {}).get(name), engine.left_out.get(name)
+        seen = last.get(name.lower())
+        label = (state.label if state else "not backing up" if why
+                 else "backing up" if seen else "on")
+        out[name] = {"state": state, "label": "paused" if e.get("paused") else label,
+                     "login": e["login"], "model": e["model"], "paused": bool(e.get("paused")),
                      "since": since.get(("device_logins", name)) if e.get("paused") else None,
-                     "last": last.get(name.lower()), "why": engine.left_out.get(name),
+                     "last": seen, "why": why,
                      "key": None if e.get("paused") or name not in held
                      else KEY_SAYS[held[name].state],
                      "key_why": "" if name not in held else held[name].why}

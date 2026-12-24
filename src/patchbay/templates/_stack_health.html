@@ -25,6 +25,11 @@
     {% for e in r.errors %}
     <div class="mono" style="font-size: 0.78rem; color: var(--crit)">{{ e }}</div>
     {% endfor %}
+    {# why each device has no good backup, and where to fix it (#682) #}
+    {% for b in r.fixes[:5] %}
+    <div style="font-size: 0.85rem"><b>{{ b.name }}</b>: {{ b.text }}{% if b.href %} <a href="{{ b.href }}">{{ b.fix }}</a>{% endif %}</div>
+    {% endfor %}
+    {% if r.fixes | length > 5 %}<div style="font-size: 0.85rem"><a href="/configs">{{ r.fixes | length - 5 }} more on Configs</a></div>{% endif %}
     {% if not r.parts and not r.errors %}<div class="muted" style="font-size: 0.8rem">Nothing to report.</div>{% endif %}
     {% if r.next and under_podman() %}
     <div class="muted" style="font-size: 0.78rem; margin-top: 0.4rem">Next, on the host (without

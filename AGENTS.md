@@ -137,6 +137,10 @@ connection could read again. Never delete a `-journal` file.
   engine records (images/config-backup/hostkeys.rb) and asks it to forget one
   through the engine's own `requests-config-backup` volume (#425); patchbay
   never contacts a device.
+- `backup_state.py` — how each device's config backups stand, in words, for every
+  page and the poll (#682): the one place that maps the engine's errors, by class, never
+  by their text. The engine tries a changed line again by itself (`listing` in
+  images/config-backup/hostkeys.rb): never from how a run went, or a refused login would loop.
 - `devices.py` — the managed monitoring engine's device list (#354, ADR-0007):
   the add and the removal from **Settings**, which take a signed-in session,
   and the poll's restore step (`poll._restore`), which adds again each device

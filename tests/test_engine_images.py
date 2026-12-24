@@ -537,3 +537,25 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
         assert "mkdir -m 700 /run/patchbay/requests-config-backup " in runs[0] + " "
         assert "chown 10001:10001 /run/patchbay/requests-config-backup" in runs[0]
         assert "/run/patchbay/requests " not in runs[0] + " "   # never the monitoring engine's
+
+
+@pytest.mark.parametrize("info,said", [
+    ({"state": "recorded", "held": True, "listed": 100}, "a device changed, so the engine keeps it out"),
+    ({"state": "waiting"}, "no device whose SSH host key the engine has recorded yet"),
+])
+def test_the_watcher_says_why_the_engines_list_is_empty(tmp_path, info, said):
+    """#682: a device held out after a change has a host key already."""
+    lib = tmp_path / "devices.sh"
+    text = (BACKUP.parent / "devices.sh").read_text()
+    assert "dir=/home/oxidized/.config/oxidized\n" in text
+    lib.write_text(text.replace("dir=/home/oxidized/.config/oxidized\n", f"dir={tmp_path}\n"))
+    mark = "# patchbay: managed file, format 1\n"
+    keys = tmp_path / "hostkeys"
+    keys.mkdir()
+    (tmp_path / "config").write_text(f'{mark}    file: "{keys}/router.db"\n')
+    (tmp_path / "router.db").write_text(f"{mark}sw1\t192.0.2.10\tios\tbackup\tx\t\n")
+    (keys / "router.db").write_text(mark)
+    (keys / "state.json").write_text(json.dumps({"format": 1, "devices": {"sw1": info}}, indent=2) + "\n")
+    out = subprocess.run(["sh", "-c", '. "$0" && ! usable_here && why_here', str(lib)],
+                         capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0 and said in out.stdout, out
