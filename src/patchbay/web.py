@@ -2660,12 +2660,15 @@ def _added(view: dict, name: str | None) -> dict | None:
 def _older_tries(view: Mapping[str, Any]) -> list[str]:
     """The devices whose last try was before the login was saved, so that it
     says nothing about the new one. A device that the engine holds back has
-    no try of its own: for it, the engine gets a while to read the list."""
+    no try of its own: for it, the engine gets a while to read the list. A
+    model that the engine lacks is judged from the list as it is now, so it
+    is said at once (#699)."""
     written = config_backup.list_written()
     if written is None:
         return []
     return [name for name, b in view.get("logins", {}).get("by_device", {}).items()
-            if (s := b["state"]) and s.bad and (
+            if (s := b["state"]) and s.bad
+            and not (s.state == backup_state.WAITING and s.why.kind == "model") and (
                 s.end <= written if s.state == backup_state.FAILED and s.end is not None
                 else db.now() - written < 120)]
 

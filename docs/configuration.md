@@ -1279,7 +1279,10 @@ engine stops Oxidized and waits, instead of restarting it in a loop.
 **Configs**, **Settings** > **Devices**, **Ops**, and setup say why a device has
 no good backup, with a link to what to fix. A device says **backing up** only
 once its last backup succeeded, and **waiting for its first backup** before its
-first try.
+first try. When the engine has had a device for two minutes and no try has ended,
+patchbay says that **the backup is taking longer than usual**: its model may be
+wrong, though a slow device can take that long too. Setup offers the model to
+change right there.
 
 | What it says | What to check |
 |---|---|
@@ -1287,6 +1290,7 @@ first try.
 | The engine signed in, and then the device stopped answering | The enable password, then the model. Oxidized can't tell a refused enable password from a wrong model or a slow device. |
 | The engine signed in, but didn't recognize the device's prompt | The model. |
 | The engine has no such model | The model. |
+| The backup took too long, and the engine stopped it | The model. A very slow device also does this: the engine stops a try after five minutes. |
 | The device refused the connection on port 22, or the engine couldn't reach it | That the device is on, that SSH is on, and the address. |
 | The device didn't answer in time | The same, and any firewall between them. |
 | Its SSH host key changed | The new key, under [SSH host keys](#ssh-host-keys). |
@@ -1489,7 +1493,7 @@ config. It names the software, not the hardware: `ios` for a Cisco Catalyst with
 patchbay fills the model in for a device once the monitoring engine has detected its
 operating system, on **Settings** and in setup, when that system has one matching model.
 You can change it. The box stays empty for a system whose name covers products that take
-different models, such as `powerconnect` or `netgear`. Then look the device up in
+different models, such as `powerconnect`. Then look the device up in
 [Oxidized's list of supported systems](https://github.com/ytti/oxidized/blob/master/docs/Supported-OS-Types.md),
 and enter the name in its **oxidized model** column.
 

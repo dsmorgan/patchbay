@@ -1,5 +1,6 @@
 """How each device's config backups stand, in words, on every page (#682)."""
 
+import os
 import re
 import subprocess
 import time
@@ -254,6 +255,71 @@ def test_a_wrong_model_is_corrected_in_setup(client, conn, env, engine, requests
     assert "Change the model of" not in page and SECRET not in page
 
 
+def _setup_open(conn, env, engine, tmp_path, monkeypatch, listed, written=None):
+    """A new install on setup's first screen, its two devices in the engine's list."""
+    import json
+
+    from patchbay import db, managed
+    from tests.test_install_messages import MONITOR_LINK
+    (tmp_path / "link").mkdir()
+    (tmp_path / "link" / managed.MONITOR_FILE).write_text(json.dumps(MONITOR_LINK))
+    monkeypatch.setattr(managed, "LINK_DIR", str(tmp_path / "link"))
+    _written(conn, env, engine)
+    db.set_state(conn, "setup_wizard", json.dumps({"steps": {}, "finished": False}))
+    conn.commit()
+    _engine(engine, listed=listed)
+    os.utime(engine.configs / "router.db", (written or listed,) * 2)
+
+
+def test_a_slow_first_backup_is_said_and_the_model_offered(client, conn, env, engine, requests_dir,
+                                                          tmp_path, monkeypatch):
+    """A run that hasn't ended leaves nothing to read: after a while, setup says
+    so and offers the model, without calling it failed (#699)."""
+    now = time.time()
+    _setup_open(conn, env, engine, tmp_path, monkeypatch, now - bs.SLOW_S + 30)
+    page = client.get("/setup/wizard/device").text
+    assert "longer than usual" not in page and "Change the model of" not in page
+    _engine(engine, listed=now - bs.SLOW_S - 5)
+    os.utime(engine.configs / "router.db", (now - bs.SLOW_S - 5,) * 2)
+    got = bs.read(conn, env, load_settings())["sw1"]
+    assert (got.state, got.bad, got.why.kind) == (bs.FIRST, False, "model")
+    assert not bs.warnings({"sw1": got})
+    page = client.get("/setup/wizard/device").text
+    assert "Change the model of sw1" in page and "data-trying>" in page
+    assert "taking longer than usual" in page and "If the model is wrong, change it below." in page
+    assert "needs a look" not in page and "hasn&#39;t tried it" not in page
+    # patchbay just wrote the list again, and the engine may not have read it yet
+    os.utime(engine.configs / "router.db", (now,) * 2)
+    assert bs.read(conn, env, load_settings())["sw1"].why is None
+
+
+def test_a_run_from_before_the_change_that_timed_out_isnt_the_new_ones(conn, env, engine,
+                                                                      requests_dir):
+    """The engine stops a run after five minutes: one that ends just after a
+    corrected model began with the old one (#699)."""
+    _written(conn, env, engine)
+    now = time.time()
+    _engine(engine, listed=now - 60)
+    _run(engine, "sw1", "timelimit", now - 10)
+    got = bs.read(conn, env, load_settings())["sw1"]
+    assert (got.state, got.why) == (bs.AGAIN, None)
+    # one that began with the line that the engine has now is a failure, and names the model
+    _engine(engine, listed=now - bs.RUN_LIMIT_S - 60)
+    got = bs.read(conn, env, load_settings())["sw1"]
+    assert (got.state, got.fix) == (bs.FAILED, "Change its model")
+    assert "may be wrong" in got.text
+
+
+def test_a_model_the_engine_lacks_is_corrected_at_once(client, conn, env, engine, requests_dir,
+                                                       tmp_path, monkeypatch):
+    """No run to wait for: the form comes with the message, right after the save (#699)."""
+    now = time.time()
+    _setup_open(conn, env, engine, tmp_path, monkeypatch, now)
+    _engine(engine, sw1={"address": "192.0.2.10", "state": "unknown_model", "model": "ios"})
+    page = client.get("/setup/wizard/device?saved=login").text
+    assert "The engine has no such model" in page and "Change the model of sw1" in page
+
+
 # --- the engine's side ---------------------------------------------------------------
 
 def test_a_refused_login_is_one_try_a_round():
@@ -321,3 +387,15 @@ def test_a_new_address_is_held_out_even_when_its_key_comes_in_the_same_pass(tmp_
     _hold_over(folder)
     run2()
     assert _keyed(folder) == [["sw1", "192.0.2.11", "ios", "u", "p", "nil"]]
+
+
+def test_netgear_and_tp_link_get_a_model_and_the_rest_say_how_to_choose(client, conn, env, engine):
+    """#699. Oxidized 1.0.0 has one model for each: netgear and tplink."""
+    from patchbay import login_view
+
+    shown = {"devices": [{"name": n} for n in ("sw1", "sw2", "sw3", "sw4")]}
+    login_view.suggest(shown, {"sw1": {"os": "netgear"}, "sw2": {"os": "tplink"},
+                               "sw3": {"os": "jetstream"}, "sw4": {"os": "powerconnect"}})
+    assert shown["suggested"] == {"sw1": "netgear", "sw2": "tplink", "sw3": "tplink", "sw4": ""}
+    _set(conn, env, {"devices": [{"name": "sw1", "address": "192.0.2.10"}]})
+    assert "Oxidized's supported systems" in client.get("/settings/devices").text.replace("&#39;", "'")

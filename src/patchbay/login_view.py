@@ -35,10 +35,10 @@ MODELS = ("ios", "iosxe", "nxos", "asa", "eos", "junos", "procurve", "aoscx", "a
           "pfsense", "powerconnect", "dnos", "os10", "netgear", "tplink", "unifiap")
 
 # The Oxidized model for an operating system as LibreNMS names it (#677): the form
-# starts with it, and you can change it. Only systems whose name and model mean the same
-# software: LibreNMS's `powerconnect`, `edgeswitch`, `ciscosb`, `netgear`, `tplink`, and
-# `jetstream` each cover products that take different models, and `timos` devices take
-# another one with the MD-CLI, so they are left out.
+# starts with it, and you can change it. Only systems with one model to suggest: LibreNMS's
+# `powerconnect`, `edgeswitch`, and `ciscosb` each cover products that take different
+# models, and `timos` devices take another one with the MD-CLI, so they are left out.
+# Oxidized has one model for Netgear and one for TP-Link (#699).
 MODEL_OF = {
     "ios": "ios", "iosxe": "iosxe", "iosxr": "iosxr", "nxos": "nxos", "asa": "asa",
     "arista_eos": "eos", "junos": "junos", "screenos": "screenos", "procurve": "procurve",
@@ -48,6 +48,7 @@ MODEL_OF = {
     "vrp": "vrp", "cumulus": "cumulus", "routeros": "routeros",
     "edgeos": "edgeos", "vyos": "vyos", "opnsense": "opnsense", "pfsense": "pfsense",
     "fortigate": "fortigate", "panos": "panos",
+    "netgear": "netgear", "tplink": "tplink", "jetstream": "tplink",
 }
 
 STATES = {
