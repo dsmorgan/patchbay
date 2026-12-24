@@ -282,8 +282,8 @@ connection could read again. Never delete a `-journal` file.
   record only to test the refusal. What `db.init` stores before the record goes in
   `release.BEFORE_RECORD`. A new command that opens the database calls
   `cli._prepare_database` first.
-- **Only a start creates the database** (#716): `premigrate.prepare`, and `demo` for its
-  own file. After it, `db.connect` and `db.open_existing` raise `db.Missing` for a missing
+- **Only a start or a command creates the database** (#716): `premigrate.prepare`, which
+  each calls first, and `demo` for its own file. After it, `db.connect` and `db.open_existing` raise `db.Missing` for a missing
   or empty file. Never call `sqlite3.connect` on the database's path yourself.
 - **Evidence ages out**: non-declared links and inferred switches expire after
   `EVIDENCE_TTL` (2h; `HINT_TTL` gives a hypervisor's intermittent hints
