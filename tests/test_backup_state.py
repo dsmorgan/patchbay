@@ -198,7 +198,7 @@ def test_setups_third_step_follows_the_backup(client, conn, env, engine, request
     assert "done" not in cls and "waiting for a backup" in words and not opened
     _run(engine, "sw2", "no_connection", now, AUTH)
     page, cls, words, opened = third()
-    assert "done" not in cls and "needs a look" in words and opened
+    assert "done" not in cls and "not backing up" in words and opened
     assert "Correct it below, under <b>Edit the login switches</b>." in page and SECRET not in page
     # right after the correction, the last try is still the refused one
     _run(engine, "sw2", "no_connection", now - 30, AUTH)
@@ -208,7 +208,7 @@ def test_setups_third_step_follows_the_backup(client, conn, env, engine, request
     # the same page reloaded, after the engine tried the new one and the device refused it too
     _run(engine, "sw2", "no_connection", now + 5, AUTH)
     page, _, words, opened = third("?saved=login")
-    assert opened and "needs a look" in words and 'id="login-said"' not in page
+    assert opened and "not backing up" in words and 'id="login-said"' not in page
     _run(engine, "sw2", "success", now)
     page, cls, words, opened = third()
     assert "done" in cls and not opened and "data-trying>" not in page
@@ -288,7 +288,7 @@ def test_a_slow_first_backup_is_said_and_the_model_offered(client, conn, env, en
     assert "Change the model of sw1" in page and "data-trying>" in page
     assert "one is taking long" in page and "You can change the model below." in page
     assert "supported systems" in page.split("Change the model of sw1")[1].split("</form>")[0]
-    assert "needs a look" not in page and "hasn&#39;t tried it" not in page
+    assert "not backing up" not in page and "hasn&#39;t tried it" not in page
     # patchbay just wrote the list again, and the engine may not have read it yet
     os.utime(engine.configs / "router.db", (now,) * 2)
     assert bs.read(conn, env, load_settings())["sw1"].why is None

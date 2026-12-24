@@ -134,7 +134,7 @@
      matches drop below the row). A tab may carry a count in .tabn. */
   .tabs { display: flex; gap: 1.2rem; margin: 0 0 0.8rem;
           border-bottom: 1px solid var(--line); font-size: 0.9rem; }
-  .tabs a { padding: 0.3rem 0.1rem; color: var(--muted);
+  .tabs a { padding: 0.3rem 0.1rem; color: var(--muted); position: relative;   /* holds a .sr */
             border-bottom: 2px solid transparent; margin-bottom: -1px; }
   .tabs a:hover { color: var(--ink); text-decoration: none; }
   .tabs a.on { color: var(--ink); border-bottom-color: var(--accent); }

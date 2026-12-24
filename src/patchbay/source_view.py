@@ -86,8 +86,9 @@ def source_id(entry: Mapping[str, Any] | None,
 
 
 def saved_as(stored: store.Stored) -> dict[str, str]:
-    """{source: its source_id} for the sources that the database has."""
-    return {e["source"]: source_id(e, stored.credentials) for e in stored.doc.get("sources", ())}
+    """{source: its source_id} for the sources and plugins that the database has."""
+    return {e["source"]: source_id(e, stored.credentials)
+            for e in (*stored.doc.get("plugins", ()), *stored.doc.get("sources", ()))}
 
 
 def _find(doc: Mapping[str, Any], name: str) -> dict | None:
@@ -446,6 +447,14 @@ def _inputs(entry: Mapping[str, Any]) -> dict[str, str]:
             "ca_file": verify if isinstance(verify, str) else "", "note": entry.get("note", "")}
 
 
+def _as_saved(row: dict[str, Any], polled: Mapping[str, str]) -> None:
+    """A row whose settings changed after the last poll that read it: that
+    poll's answer says nothing about them (#700)."""
+    row["read_as_saved"] = polled.get(row["name"], row["id"]) == row["id"]
+    if not row["read_as_saved"] and row["poll"]:
+        row["poll"] = {"state": "waiting", "text": "no poll since you changed it"}
+
+
 def _plugin_rows(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                  settings: Settings, failed: Mapping[str, str]) -> list[dict[str, Any]]:
     """The plugins that someone set up, for the same table as the built-in
@@ -647,12 +656,12 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     for r in rows:
         r["editable"] = r["deletable"] = editable
         r["poll"] = last_poll(r["name"], fresh, failed, waits) if r["state"] in ("saved", "none") else None
-        # False when it changed after the last poll that read it
-        r["read_as_saved"] = polled.get(r["name"], r["id"]) == r["id"]
+        _as_saved(r, polled)
     plugin_rows = _plugin_rows(conn, stored, doc, settings, failed)
     for r in plugin_rows:
         r["editable"] = plugins_editable and r["editable"]
         r["deletable"] = editable or bool(stuck)
+        _as_saved(r, polled)
     rows += plugin_rows
     rows.sort(key=lambda r: r["title"].lower())
     here |= {r["name"] for r in rows}

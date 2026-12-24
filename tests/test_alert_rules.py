@@ -97,7 +97,7 @@ def test_overview_attention_lists_a_crit_device_item(clean_env, tmp_path):
     section = body[body.index('class="attention"'):]
     section = section[:section.index("</section>")]
     assert '<a href="/device/sw1">switch sw1 is down</a>' in section
-    assert 'class="attn-chip crit"\n         href="/alerts?category=device">1 devices</a>' in section
+    assert 'class="attn-chip crit"\n         href="/alerts?category=device">1 device</a>' in section
     assert "all 1 →" in section
     assert "All clear" not in section
     assert "switch sw1 is down" in client.get("/alerts").text

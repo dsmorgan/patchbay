@@ -188,6 +188,25 @@ def _causes(e: BaseException | None) -> Iterator[BaseException]:
         e = e.__cause__ or e.__context__
 
 
+def _over_plain_http(e: BaseException) -> bool:
+    """Whether `e` is httpx's, about a request over http://."""
+    try:
+        return e.request.url.scheme == "http"     # type: ignore[attr-defined]
+    except (AttributeError, RuntimeError):      # not httpx's, or without a request
+        return False
+
+
+def _wants_https(response: httpx.Response) -> bool:
+    """Whether a 400 says that plain HTTP reached an HTTPS port, as Tomcat,
+    nginx, and Go each do in its body. UniFi's 400 for a wrong password
+    doesn't."""
+    try:
+        said = response.text[:500]
+    except httpx.StreamError:
+        return False
+    return "HTTPS" in said or "TLS" in said
+
+
 def explain(name: str, e: BaseException, title: str) -> str:
     chain = list(_causes(e))
     # pyVmomi's are called vim.fault.InvalidLogin and so on
@@ -206,9 +225,18 @@ def explain(name: str, e: BaseException, title: str) -> str:
         return "patchbay can't find the CA file in PATCHBAY_TLS_VERIFY."
     if "MemoryError" in kinds:
         return TOO_MUCH
+    # http:// to a port that takes HTTPS: the server hangs up, or says 400 (#700). Said, never
+    # retried: a second try would send the credential again, somewhere nobody typed
+    plain = any(_over_plain_http(c) for c in chain)
+    if plain and kinds & {"ReadError", "WriteError", "RemoteProtocolError"}:
+        return ("The server closed the connection without an answer. If that port takes HTTPS, "
+                "start the address with https:// instead of http://.")
     answer = next((c for c in chain if isinstance(c, httpx.HTTPStatusError)), None)
     if answer is not None:
         code = answer.response.status_code
+        if code == 400 and plain and _wants_https(answer.response):
+            return ("The server answered with an error (HTTP 400). If that port takes HTTPS, "
+                    "start the address with https:// instead of http://.")
         if code in (401, 403) or name == "unifi" and code == 400:
             return (f"The server answered, and refused the credential (HTTP {code}). Check it, "
                     "and what it has permission to read.")

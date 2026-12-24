@@ -3,10 +3,12 @@
    A saved login's form keeps its devices (`devices=keep`), which are picked on Settings > Devices
    (#637). A new one's can give several devices the login at once, so its password is typed once.
    `simple`: the wizard's third step (#677), a new login for the devices that have none, without the
-   names of variables, which only an import reads. #}
+   names of variables, which only an import reads.
+   `brief`: setup's **Edit the login** (#700), where someone corrects a password: no import
+   variables, which it keeps as they are, and no boxes that delete a saved one. #}
 {% from "_field_error.html" import bad, why as fwhy %}
 {% from "_login_pick.html" import model_hint, privileged_note %}
-{% macro login_form(r, L, next='', edit_row='', simple=false) %}
+{% macro login_form(r, L, next='', edit_row='', simple=false, brief=false) %}
 {% set keep = r and (r.keep | default(true)) %}
 <form method="post" action="/settings/logins" autocomplete="off" class="devform loginform edbox">
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
@@ -22,6 +24,16 @@
     <label class="in">Password <input type="password" name="password" autocomplete="new-password" spellcheck="false"{{ " required" if simple }}{{ bad(r, "password") }}></label>
     {% if simple %}<label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ bad(r, "enable") }}></label>
   </div>{{ fwhy(r, "password", "enable") }}
+  {% elif brief %}
+  </div>{{ fwhy(r, "password") }}
+  <input type="hidden" name="password_env" value="{{ r.env }}"><input type="hidden" name="enable_env" value="{{ r.enable_env }}">
+  {% if r.saved %}<p class="hint">A saved password is never shown. Leave this empty to keep it. If you
+    rename the login, enter it again.</p>{% endif %}
+  <div class="ins">
+    <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ bad(r, "enable") }}></label>
+  </div>{{ fwhy(r, "enable") }}
+  <p class="hint">For devices whose config takes privileged mode: the engine enters it with <span class="mono">enable</span>.
+    {% if r.enable %}A saved one is never shown. Leave this empty to keep it.{% if r.state == "partly" %} If you type a password, enter this too.{% endif %}{% endif %}</p>
   {% else %}
     <label class="in"><span>Variable for <span class="mono">patchbay settings import</span> (optional)</span>
       <input name="password_env" spellcheck="false" placeholder="e.g. SWITCH_BACKUP_PASSWORD" value="{{ r.env if r else '' }}"{{ bad(r, "password_env") }}></label>

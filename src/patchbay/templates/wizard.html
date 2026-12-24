@@ -75,7 +75,7 @@ here, and everything on these screens is on Settings too.</p>
   <p class="help">{% for c in dv.credentials %}{{ c.text }}{{ ", " if not loop.last }}{% endfor %}.</p>
   {% if dv.editable %}
   {% for c in dv.credentials if c.needs %}
-  <details class="adder"{{ " open" if snmp_same == c.name }}><summary class="go">Change the secret of {{ c.name }}</summary>
+  <details class="adder"{{ " open" if snmp_same == c.name }}><summary class="lk">Change the secret of {{ c.name }}</summary>
   <form method="post" action="/settings/devices/credential/rotate" class="devform edbox" autocomplete="off">
     <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="name" value="{{ c.name }}">
     <input type="hidden" name="step" value="save">
@@ -99,7 +99,7 @@ here, and everything on these screens is on Settings too.</p>
   </div>
 
   <div class="step" id="step-switch" role="group" aria-labelledby="h-step-2"{% if now == 2 %} aria-current="step"{% endif %}>
-  {{ step_head(2, "The switch", read, note="needs a look" if dv.devices else "") }}
+  {{ step_head(2, "The device" if dv.devices else "The switch", read, note="needs a look" if dv.devices else "") }}
   {% if added and not added.nothing %}<p role="status" class="said answer">Added {{ added.name }} at {{ added.address }}. The monitoring engine checked it over SNMP, and reads it from now on.</p>{% endif %}
   {% if dv.devices %}
   <div class="tbl"><table class="rows fit" aria-label="Devices">
@@ -123,7 +123,7 @@ here, and everything on these screens is on Settings too.</p>
 
 <section class="set steps" id="logins" aria-labelledby="h-step-3">
   <div class="step" id="step-backup"{% if now == 3 %} aria-current="step"{% endif %}>
-  {{ step_head(3, "Config backup", good, true, "needs a look" if refused else "waiting for a backup" if stands else "login saved" if backed else "") }}
+  {{ step_head(3, "Config backup", good, true, "not backing up" if refused else "waiting for a backup" if stands else "login saved" if backed else "") }}
   {{ told("login") }}
   {% if part == "login" and retype %}<p class="hint said no">Enter the password again. patchbay never sends a password back to the page.</p>{% endif %}
   {% if setup_said == "login" and logins.rows %}
@@ -142,7 +142,7 @@ here, and everything on these screens is on Settings too.</p>
   <p class="help">Add the switch first. Then you can give patchbay a read-only login to back up its config.</p>
   {% else %}
   {% if not backed %}
-  <p class="help">To back up the config, give patchbay a read-only login on the switch. patchbay encrypts the
+  <p class="help">To back up the config, give patchbay a read-only login on the device. patchbay encrypts the
     password and never shows it again. The engine trusts the first SSH host key that it sees, so do this from a
     network that you trust, with an account that can do nothing else
     (<a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#ssh-host-keys">SSH host keys</a>).</p>
@@ -163,7 +163,7 @@ here, and everything on these screens is on Settings too.</p>
   {% for r in logins.rows %}
   {% set again = login_retry if login_retry and login_retry.old == r.name else none %}
   {% set fix = refused | selectattr("name", "in", r.devices | map(attribute="name") | list) | selectattr("why") | selectattr("why.fix", "equalto", "login") | list %}
-  <details class="adder"{{ " open" if again or fix }} data-login="{{ r.name }}"><summary class="go">Edit the login {{ r.name }}</summary>{{ login_form(again or r, logins, next) }}</details>
+  <details class="adder"{{ " open" if again or fix }} data-login="{{ r.name }}"><summary class="go">Edit the login {{ r.name }}</summary>{{ login_form(again or r, logins, next, brief=true) }}</details>
   {% endfor %}
   {% set free = logins.devices | rejectattr("login") | list %}
   {% if free and logins.rows and not (login_retry and not login_retry.old) %}
@@ -186,7 +186,7 @@ here, and everything on these screens is on Settings too.</p>
 </section>
 
 {% elif step == "neighbors" %}
-<p class="help">patchbay lists these once the monitoring engine has read your switch and patchbay has
+<p class="help">patchbay lists these once the monitoring engine has read your {{ "device" if dv.devices else "switch" }} and patchbay has
   polled it: usually within {{ poll_minutes + 10 }} minutes of the add. You don't have to wait for the list:
   go on, and come back to it from Settings.</p>
 {% if added and added.nothing %}{{ gave_nothing(added, next) }}
@@ -204,8 +204,9 @@ here, and everything on these screens is on Settings too.</p>
 </section>
 {% endif %}
 {% if poll_result == "done" %}
-<p class="help" role="status">patchbay polled just now. The list fills in once the monitoring engine has read
-  your switch and a poll has seen it: if it is still empty, try <b>Poll now</b> again in a few minutes.</p>
+<p class="help" role="status">patchbay polled just now.{% if not neighbor_list.shown %} The list fills in once the
+  monitoring engine has read your {{ "device" if dv.devices else "switch" }} and a poll has seen it: if it is still empty, try <b>Poll now</b>
+  again in a few minutes.{% endif %}</p>
 {% elif poll_result == "busy" %}
 <p class="help" role="status">A poll is already running, or the database is busy. The list fills in once the poll finishes:
   reload this page in a minute.</p>
@@ -262,6 +263,16 @@ here, and everything on these screens is on Settings too.</p>
 {% endif %}
 
 <form method="post" action="{{ wizard_base }}/{{ step }}" class="wnav">
+  {# the controller's form isn't saved (#700). Without a script, this form carries what was typed
+     there, never the password, and asks before it goes on. With one, the script below asks. #}
+  {% if unsaved_go %}
+  <p role="alert" class="warn">The controller isn't saved. To keep it, select <b>Save and read it</b> above.
+    To go on without it, select <b>{{ "Finish" if step == order[-1] else "Next" }} without the controller</b>.</p>
+  {% elif step == "controller" and typed and not saved %}
+  <input type="hidden" name="unsaved" value="yes">
+  {% for name in ("address", "site", "verify", "ca_file", "user") if typed[name] %}<input type="hidden" name="{{ name }}" value="{{ typed[name] }}">{% endfor %}
+  {% if retype %}<input type="hidden" name="retype" value="yes">{% endif %}
+  {% endif %}
   {% if step == order[-1] %}
   {% if key.exists %}
   <p><label class="check"><input type="checkbox" name="key_saved" value="yes" required>
@@ -271,7 +282,7 @@ here, and everything on these screens is on Settings too.</p>
   <button type="submit" class="go" name="go" value="finish">Finish setup</button>
   <button type="submit" class="lk" name="go" value="skip" formnovalidate>Skip for now</button>
   {% else %}
-  <button type="submit" class="go" name="go" value="next">Next: {{ titles[order[order.index(step) + 1]][0] | lower }}{{ titles[order[order.index(step) + 1]][1:] }}</button>
+  <button type="submit" class="go" name="go" value="next">{% if unsaved_go %}Next without the controller{% else %}Next: {{ titles[order[order.index(step) + 1]][0] | lower }}{{ titles[order[order.index(step) + 1]][1:] }}{% endif %}</button>
   <button type="submit" class="lk" name="go" value="skip">Skip this screen</button>
   {% endif %}
   <button type="submit" class="lk" formaction="{{ wizard_base }}/dismiss" formnovalidate>Stop offering setup</button>
@@ -305,6 +316,21 @@ here, and everything on these screens is on Settings too.</p>
   .wnav p { flex-basis: 100%; margin: 0; font-size: 0.85rem; }
 </style>
 {% if readable %}{% include "_settings_script.html" %}{% endif %}
+<script>
+// Next and Finish would drop a controller or source form that isn't saved: ask first (#700)
+(() => {
+  const forms = "#controller-form, form.ed.source";
+  document.addEventListener("input", e => e.target.closest?.(forms)?.setAttribute("data-unsaved", ""));
+  document.addEventListener("submit", e => {
+    const go = e.submitter?.value;
+    if (!e.target.matches(".wnav") || go !== "next" && go !== "finish") return;
+    const form = [...document.querySelectorAll(forms)].find(f => f.hasAttribute("data-unsaved"));
+    if (!form) return;
+    const what = form.id === "controller-form" ? "The controller" : form.querySelector("p b").textContent.replace(/\.$/, "");
+    if (!confirm(`${what} isn't saved. ${go === "finish" ? "Finish setup" : "Go on"} without it?`)) e.preventDefault();
+  });
+})();
+</script>
 {% if monitor and monitor.starting and step in ("device", "neighbors") %}
 <script>
 // the engine is still starting: show the page again once what it says changes (#683). No form shows until then

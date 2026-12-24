@@ -1288,7 +1288,7 @@ def test_attention_section_and_alerts_page(clean_env, tmp_path, client):
     assert '<section class="attention">' in body
     assert ">Attention</a></h2>" in body
     assert 'class="attn-chip crit"' in body          # 10M link = crit
-    assert "1 links" in body
+    assert ">1 link</a>" in body
     assert '<ul class="attn capped">' in body
     assert 'href="/alerts"' in body
 
