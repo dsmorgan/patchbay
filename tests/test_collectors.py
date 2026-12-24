@@ -4568,42 +4568,6 @@ def test_phpipam_kept_data_keeps_the_lent_names(conn, clean_env, monkeypatch):
     assert _ep_names(conn) == {"40": "nas-old.lan"}
 
 
-def test_endpoint_names_from_before_the_lent_flag_get_it(tmp_path):
-    """A database from before endpoints marked lent names (#215) can't tell
-    which names IPAM lent. Every name on a row IPAM documents by address or
-    MAC is marked lent once, so the next IPAM poll refreshes it; an observer
-    that reports the row's name takes it back at its next poll."""
-    import sqlite3 as s3
-    path = str(tmp_path / "old.db")
-    c = s3.connect(path)
-    pdb.init(c)  # every other migration done: only this one is left
-    c.execute("ALTER TABLE endpoints DROP COLUMN hostname_lent")
-    c.executemany("INSERT INTO ipam_addresses (ip, hostname, mac) VALUES (?, ?, ?)", [
-        ("192.0.2.40", "nas-new.lan", None),
-        ("192.0.2.50", "cam.lan", "00:00:5e:00:53:41"),
-        ("192.0.2.60", None, "00:00:5e:00:53:43")])
-    c.executemany("INSERT INTO endpoints (mac, ip, hostname, source) "
-                  "VALUES (?, ?, ?, 'opnsense')", [
-        ("00:00:5e:00:53:40", "192.0.2.40", "nas-old.lan"),  # by address
-        ("00:00:5e:00:53:41", "203.0.113.5", "cam-old.lan"),  # by MAC
-        ("00:00:5e:00:53:42", "203.0.113.6", "laptop"),  # undocumented
-        ("00:00:5e:00:53:43", "192.0.2.60", "printer"),  # IPAM has no name
-        ("00:00:5e:00:53:44", "192.0.2.40", None)])  # no name to mark
-    c.commit()
-    # a web request runs init and closes without committing: the column
-    # and its marks are already committed together
-    pdb.init(c)
-    assert not c.in_transaction
-    c.close()
-    c = s3.connect(path)
-    lent = dict(c.execute("SELECT substr(mac, -2), hostname_lent FROM endpoints"))
-    assert lent == {"40": 1, "41": 1, "42": 0, "43": 0, "44": 0}
-    pdb.init(c)  # idempotent: a later init marks nothing new
-    c.execute("UPDATE endpoints SET hostname_lent = 0")
-    pdb.init(c)
-    assert {r[0] for r in c.execute("SELECT hostname_lent FROM endpoints")} == {0}
-
-
 def test_unifi_clears_stale_ap_attribution(conn, clean_env, monkeypatch):
     """A client absent from the controller's current station list is no
     longer on any AP: the endpoint survives (ARP may still see it) but the

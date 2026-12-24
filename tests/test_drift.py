@@ -525,29 +525,6 @@ def test_a_sighting_keeps_the_latest_reported_hostname(conn, clock):
     assert conn.execute("SELECT hostname FROM address_sightings").fetchone()[0] == "named"
 
 
-def test_an_upgraded_database_gains_the_sightings_hostname(tmp_path, clock):
-    """A database created by #198's schema has no hostname column: init
-    adds it, keeps the rows, and the next poll fills it."""
-    import sqlite3
-    c = sqlite3.connect(tmp_path / "old.db")
-    db.init(c)
-    c.executescript(
-        "DROP TABLE address_sightings;"
-        "CREATE TABLE address_sightings (mac TEXT NOT NULL, ip TEXT NOT NULL, "
-        "kind TEXT NOT NULL, source TEXT NOT NULL, last_seen REAL NOT NULL, "
-        "PRIMARY KEY (mac, ip, kind, source));")
-    c.execute("INSERT INTO address_sightings VALUES (?, ?, 'lease', 'fw', ?)",
-              (MAC, IP, clock.t))
-    c.commit()
-    db.init(c)
-    assert [tuple(r) for r in c.execute(
-        "SELECT mac, ip, kind, hostname FROM address_sightings")] == [
-        (MAC, IP, "lease", None)]
-    db.save_sightings(c, source="fw", kind="lease", rows=[(MAC, IP, "nas-1")])
-    assert c.execute("SELECT hostname FROM address_sightings").fetchone()[0] == "nas-1"
-    c.close()
-
-
 # --- another port of the same host (#313) -----------------------------------
 # A bond in balance-alb mode (Synology's Adaptive Load Balancing) answers ARP
 # with whichever slave's MAC it picked for the peer, while IPAM records the

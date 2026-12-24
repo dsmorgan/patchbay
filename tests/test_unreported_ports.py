@@ -482,91 +482,25 @@ def test_an_unreadable_hold_list_drops_nothing(conn, clean_env, monkeypatch):
     assert _ports(conn) == set(SHORT)
 
 
-def _old_database(path):
-    """A database from before #485: none of its columns, no backfill mark."""
+def _backfilled_database(path, ports):
+    """sw1 with `ports`, (name, last_seen) each, as the upgrade to 0.41.0 left
+    its rows: reported by LibreNMS alone, as of their last_seen."""
     c = sqlite3.connect(path)
     c.row_factory = sqlite3.Row
     pdb.init(c)
-    for col in pdb.REPORTER_COLUMNS:
-        c.execute(f"ALTER TABLE interfaces DROP COLUMN {col}")
-    c.execute("DELETE FROM app_state WHERE key = ?", (pdb.REPORTERS_BACKFILLED,))
+    dev = pdb.upsert_device(c, name="sw1", source="librenms")
+    c.executemany("INSERT INTO interfaces (device_id, name, ifindex, last_seen, librenms_seen) "
+                  "VALUES (?, ?, ?, ?, ?)",
+                  [(dev, name, k + 1, at, at) for k, (name, at) in enumerate(ports)])
     c.commit()
     return c
-
-
-def _who(c) -> dict:
-    return {r["name"]: (r["librenms_seen"], r["others_seen"]) for r in c.execute(
-        "SELECT name, librenms_seen, others_seen FROM interfaces")}
-
-
-def test_upgrade_marks_existing_rows_by_who_wrote_them(tmp_path):
-    """A database from before #485 has no record of who wrote a port: one
-    with an ifindex was LibreNMS's, one without, or with an address,
-    another source's too."""
-    c = _old_database(tmp_path / "old.db")
-    dev = pdb.upsert_device(c, name="sw1", source="librenms")
-    for name, ifindex, ip in (("1/0/1", 1, None), ("vmnic0", None, None),
-                              ("igc0", 3, "192.0.2.1")):
-        c.execute("INSERT INTO interfaces (device_id, name, ifindex, ip, last_seen) "
-                  "VALUES (?, ?, ?, ?, ?)", (dev, name, ifindex, ip, T0))
-    c.commit()
-    pdb.init(c)
-    assert _who(c) == {"1/0/1": (T0, None), "vmnic0": (None, T0), "igc0": (T0, T0)}
-    assert pdb.get_state(c, pdb.REPORTERS_BACKFILLED)
-    c.close()
-
-
-def test_a_stopped_upgrade_finishes_at_the_next_start(tmp_path, monkeypatch):
-    """The columns, the backfill, and its mark land together: a start that
-    stops before the commit leaves none of them, and the next one does it
-    all. A database with the columns and no mark gets the backfill, which
-    marks only the rows that neither column marks."""
-    c = _old_database(tmp_path / "old.db")
-    dev = pdb.upsert_device(c, name="sw1", source="librenms")
-    c.execute("INSERT INTO interfaces (device_id, name, ifindex, last_seen) "
-              "VALUES (?, '1/0/1', 1, ?)", (dev, T0))
-    c.commit()
-
-    def stop(*a, **k):
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as m:
-        m.setattr(pdb, "set_state", stop)
-        with pytest.raises(KeyboardInterrupt):
-            pdb.init(c)
-    c.close()
-    c = sqlite3.connect(tmp_path / "old.db")
-    c.row_factory = sqlite3.Row
-    cols = {r[1] for r in c.execute("PRAGMA table_info(interfaces)")}
-    assert not cols & set(pdb.REPORTER_COLUMNS)
-    pdb.init(c)
-    assert _who(c) == {"1/0/1": (T0, None)}
-    # the columns without the mark: the backfill runs, and leaves a row
-    # that a source already marked as it is
-    c.execute("DELETE FROM app_state WHERE key = ?", (pdb.REPORTERS_BACKFILLED,))
-    c.execute("INSERT INTO interfaces (device_id, name, last_seen) "
-              "VALUES (?, 'vmnic0', ?)", (dev, T0 + 60))
-    c.execute("UPDATE interfaces SET librenms_seen = ? WHERE name = '1/0/1'", (T0 + 5,))
-    c.commit()
-    pdb.init(c)
-    assert _who(c) == {"1/0/1": (T0 + 5, None), "vmnic0": (None, T0 + 60)}
-    assert pdb.get_state(c, pdb.REPORTERS_BACKFILLED)
-    c.close()
 
 
 def test_upgrade_drops_the_ports_already_doubled(tmp_path, clean_env, monkeypatch):
     """The ports a device stopped reporting before the upgrade go a day of
     polls after the first LibreNMS collection after it, not with it."""
-    c = _old_database(tmp_path / "old.db")
-    dev = pdb.upsert_device(c, name="sw1", source="librenms")
-    for k, name in enumerate(LONG):
-        c.execute("INSERT INTO interfaces (device_id, name, ifindex, last_seen) "
-                  "VALUES (?, ?, ?, ?)", (dev, name, k + 1, T0))
-    for k, name in enumerate(SHORT):
-        c.execute("INSERT INTO interfaces (device_id, name, ifindex, last_seen) "
-                  "VALUES (?, ?, ?, ?)", (dev, name, k + 1, T0 + 2 * GRACE))
-    c.commit()
-    pdb.init(c)
+    c = _backfilled_database(tmp_path / "old.db", [
+        *((n, T0) for n in LONG), *((n, T0 + 2 * GRACE) for n in SHORT)])
     after = T0 + 2 * GRACE + STEP
     _poll(c, clean_env, monkeypatch, after, SHORT)
     assert _ports(c) == {*SHORT, *LONG}
@@ -583,14 +517,8 @@ def test_only_a_collection_starts_the_run_after_an_upgrade(
     within one poll: a normalize before the first LibreNMS collection
     after the upgrade must not read that as ports left out. Three days
     later, a first collection that lists one port drops none."""
-    c = _old_database(tmp_path / "old.db")
-    dev = pdb.upsert_device(c, name="sw1", source="librenms")
     names = ["ethernet1/1/1", "ethernet1/1/2", "ethernet1/1/3"]
-    for k, name in enumerate(names):
-        c.execute("INSERT INTO interfaces (device_id, name, ifindex, last_seen) "
-                  "VALUES (?, ?, ?, ?)", (dev, name, k + 1, T0 + k))
-    c.commit()
-    pdb.init(c)
+    c = _backfilled_database(tmp_path / "old.db", [(n, T0 + k) for k, n in enumerate(names)])
     monkeypatch.setattr(pdb, "now", lambda: T0 + 600)
     normalize.normalize(c)   # another source's poll
     _poll(c, clean_env, monkeypatch, T0 + 3 * GRACE, names[2:])

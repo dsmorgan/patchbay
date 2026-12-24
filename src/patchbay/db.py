@@ -872,8 +872,6 @@ AS_OF_WINDOW_S = 1800
 BOOT_MOVE_S = 600
 # one restart seen by two sources is one event
 REBOOT_DEDUPE_S = 1800
-DEVICE_BOOT_COLUMNS = frozenset(
-    {"device", "source", "ref", "uptime_s", "as_of", "booted_at", "seen_at"})
 
 
 def polled_time(raw: Any, local: bool = False) -> float | None:
@@ -1169,107 +1167,8 @@ def init(conn: sqlite3.Connection) -> None:
         _drop_unfinished(conn)
     elif records:
         _refuse_incomplete(missing_columns(conn, ADDED_SINCE_FLOOR), came_from)
-    # device_boot (#468) holds only derived data and was reshaped before its
-    # release: a development database's earlier shape is dropped, and the
-    # schema below recreates it
-    boot_cols = {r[1] for r in conn.execute("PRAGMA table_info(device_boot)")}
-    if boot_cols and boot_cols != DEVICE_BOOT_COLUMNS:
-        conn.execute("DROP TABLE device_boot")
     conn.executescript(SCHEMA)
-    # lightweight migration: add columns that predate an existing db file
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(devices)")}
-    if "serial" not in cols:
-        conn.execute("ALTER TABLE devices ADD COLUMN serial TEXT")
-    if "temperature" not in cols:  # #40: controller-reported thermals
-        conn.execute("ALTER TABLE devices ADD COLUMN temperature REAL")
-    for col in ("cpus", "mem_bytes"):  # #44: hypervisor mini-specs
-        if col not in cols:
-            conn.execute(f"ALTER TABLE devices ADD COLUMN {col} INTEGER")
     _mark_guessed_roles(conn)
-    icols = {r[1] for r in conn.execute("PRAGMA table_info(interfaces)")}
-    for col in ("in_bps", "out_bps"):
-        if col not in icols:
-            conn.execute(f"ALTER TABLE interfaces ADD COLUMN {col} INTEGER")
-    acols = {r[1] for r in conn.execute("PRAGMA table_info(ipam_addresses)")}
-    if "state" not in acols:
-        conn.execute("ALTER TABLE ipam_addresses ADD COLUMN state TEXT")
-    for col in ("ipam_id", "ipam_subnet_id", "ipam_section_id"):
-        if col not in acols:
-            conn.execute(f"ALTER TABLE ipam_addresses ADD COLUMN {col} INTEGER")
-    if "ip" not in icols:  # firewall interfaces know their address (L3 view)
-        conn.execute("ALTER TABLE interfaces ADD COLUMN ip TEXT")
-    if "ip6" not in icols:  # ...and their IPv6 one (PD subnets are routed too)
-        conn.execute("ALTER TABLE interfaces ADD COLUMN ip6 TEXT")
-    # #298: a down port reports no speed; keep the one it last ran at, and
-    # the one its interface name rates it at
-    for col in ("last_speed_bps", "rated_speed_bps"):
-        if col not in icols:
-            conn.execute(f"ALTER TABLE interfaces ADD COLUMN {col} INTEGER")
-    if "last_speed_at" not in icols:  # when patchbay saw it; null = seeded
-        conn.execute("ALTER TABLE interfaces ADD COLUMN last_speed_at REAL")
-    if "last_change" not in icols:  # #468: when the link last changed state
-        conn.execute("ALTER TABLE interfaces ADD COLUMN last_change REAL")
-    _mark_port_reporters(conn)
-    hcols = {r[1] for r in conn.execute("PRAGMA table_info(rate_history)")}
-    for col in RATE_COUNTERS:  # #64: port-counter canaries
-        if col not in hcols:
-            conn.execute(f"ALTER TABLE rate_history ADD COLUMN {col} REAL")
-    alcols = {r[1] for r in conn.execute("PRAGMA table_info(alerts)")}
-    if "sample_ts" not in alcols:  # #110: `for` counts distinct samples
-        conn.execute("ALTER TABLE alerts ADD COLUMN sample_ts REAL")
-    if "about" not in alcols:  # #153: the badge applies silences at read time
-        conn.execute("ALTER TABLE alerts ADD COLUMN about TEXT")
-    if "receivers" not in alcols:  # #184: a clear reaches who heard the raise
-        conn.execute("ALTER TABLE alerts ADD COLUMN receivers TEXT")
-    rucols = {r[1] for r in conn.execute("PRAGMA table_info(alert_rules)")}
-    if "enabled_at" not in rucols:  # #110: re-enabling replays no events
-        conn.execute("ALTER TABLE alert_rules ADD COLUMN enabled_at REAL")
-    tcols = {r[1] for r in conn.execute("PRAGMA table_info(tunnels)")}
-    if tcols and "allowed_ips" not in tcols:  # #98: route-to-peer matching
-        conn.execute("ALTER TABLE tunnels ADD COLUMN allowed_ips TEXT")
-    _mark_alias_kinds(conn)
-    rcols = {r[1] for r in conn.execute("PRAGMA table_info(routes)")}
-    if rcols and "flags" not in rcols:  # discard routes must not read as reach
-        conn.execute("ALTER TABLE routes ADD COLUMN flags TEXT")
-    scols = {r[1] for r in conn.execute("PRAGMA table_info(address_sightings)")}
-    if "hostname" not in scols:  # #205: drift compares the DHCP-reported name
-        conn.execute("ALTER TABLE address_sightings ADD COLUMN hostname TEXT")
-    _mark_lent_hostnames(conn)
-    fdbpk = {r[1]: r[5] for r in conn.execute("PRAGMA table_info(fdb)")}
-    if fdbpk and "source" not in fdbpk:
-        conn.execute("ALTER TABLE fdb ADD COLUMN source TEXT NOT NULL DEFAULT 'librenms'")
-        fdbpk["source"] = 0
-    if fdbpk and not fdbpk["source"]:
-        # source must be part of the key (see the schema comment); SQLite
-        # can't alter a primary key, so rebuild the table in place
-        conn.executescript(
-            "CREATE TABLE fdb_migrate (device TEXT NOT NULL, "
-            "interface TEXT NOT NULL, mac TEXT NOT NULL, "
-            "source TEXT NOT NULL DEFAULT 'librenms', "
-            "PRIMARY KEY (device, interface, mac, source));"
-            "INSERT OR IGNORE INTO fdb_migrate "
-            "  SELECT device, interface, mac, source FROM fdb;"
-            "DROP TABLE fdb;"
-            "ALTER TABLE fdb_migrate RENAME TO fdb;")
-        fdbpk = {r[1]: r[5] for r in conn.execute("PRAGMA table_info(fdb)")}
-    if fdbpk and "vlan" not in fdbpk:
-        # the learned VLAN joins the key (a trunk learns one MAC per VLAN);
-        # existing rows carry 0 = not reported until the next poll refreshes
-        conn.executescript(
-            "CREATE TABLE fdb_migrate (device TEXT NOT NULL, "
-            "interface TEXT NOT NULL, mac TEXT NOT NULL, "
-            "source TEXT NOT NULL DEFAULT 'librenms', "
-            "vlan INTEGER NOT NULL DEFAULT 0, "
-            "PRIMARY KEY (device, interface, mac, source, vlan));"
-            "INSERT OR IGNORE INTO fdb_migrate (device, interface, mac, source) "
-            "  SELECT device, interface, mac, source FROM fdb;"
-            "DROP TABLE fdb;"
-            "ALTER TABLE fdb_migrate RENAME TO fdb;")
-    fdbcols = {r[1] for r in conn.execute("PRAGMA table_info(fdb)")}
-    if "seen_at" not in fdbcols:    # #429: the entry's age, additive
-        conn.execute("ALTER TABLE fdb ADD COLUMN seen_at TEXT")
-    if "aged" not in fdbcols:
-        conn.execute("ALTER TABLE fdb ADD COLUMN aged INTEGER NOT NULL DEFAULT 0")
     _drop_removed_expect(conn)
     _drop_replaced_indexes(conn)
     _name_row_sources(conn, came_from)
@@ -1284,8 +1183,10 @@ def init(conn: sqlite3.Connection) -> None:
 def _mark_guessed_roles(conn: sqlite3.Connection) -> None:
     """Add devices.role_guess to a database from before it (#681), and mark
     the roles that were only worked out: until then, LibreNMS gave these three
-    alone. The column and the marks land in one transaction, as in
-    _mark_lent_hostnames: without its mark, a worked-out role counts as stated."""
+    alone. The column and the marks land in one transaction, so a request that
+    runs init and never commits, or a second process starting at once, can't
+    leave the column without them: a worked-out role would count as stated.
+    A lock timeout fails init, since code writes the column."""
     def missing() -> bool:
         return "role_guess" not in {r[1] for r in conn.execute("PRAGMA table_info(devices)")}
 
@@ -1316,7 +1217,7 @@ def _name_row_sources(conn: sqlite3.Connection, came_from: str | None) -> None:
     that went back to it and up again has rows without a source. Each release
     records itself, so a start that comes from the running one has nothing to
     look for. The columns and the names land in one transaction, as in
-    _mark_lent_hostnames."""
+    _mark_guessed_roles."""
     def missing() -> list[str]:
         return [t for t in FIRST_WRITERS if "source" not in
                 {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
@@ -1371,102 +1272,6 @@ def _repair_once(conn: sqlite3.Connection) -> None:
         raise
 
 
-# the interfaces columns of #485, with their types, and the app_state key
-# that says the backfill of who reported each row is done
-REPORTER_COLUMNS = {"librenms_seen": "REAL", "others_seen": "REAL",
-                    "unlisted_since": "REAL", "unlisted_at": "REAL",
-                    "unlisted_polls": "INTEGER"}
-REPORTERS_BACKFILLED = "interfaces_reporters_backfilled"
-
-
-def _mark_port_reporters(conn: sqlite3.Connection) -> None:
-    """Add who reports each port (#485) to a database from before it, in
-    one transaction: every column of REPORTER_COLUMNS, the backfill, and
-    its mark in app_state. A start that stops before the commit leaves
-    none of them, and the next one does it all. A database that has the
-    columns without the mark (one an earlier build of #485 migrated)
-    gets the backfill alone: it marks only the rows that neither column
-    marks, so it can run again, and runs whenever a column was missing.
-
-    Nothing recorded who wrote a row before. Only LibreNMS writes ifindex,
-    and only the firewall and vSphere collectors write an address: a row
-    with an ifindex was LibreNMS's, as of its last_seen, and one without,
-    or with an address, another source's too. A row both report and the
-    backfill marks as LibreNMS's alone gets others_seen at the other
-    source's next poll, long before the drop's day of polls is over."""
-    def missing() -> list[str]:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(interfaces)")}
-        return [c for c in REPORTER_COLUMNS if c not in cols]
-
-    def marked() -> bool:
-        return conn.execute("SELECT 1 FROM app_state WHERE key = ?",
-                            (REPORTERS_BACKFILLED,)).fetchone() is not None
-
-    if not missing() and marked():
-        return
-    if conn.in_transaction:   # as executescript would: never nest
-        conn.commit()
-    # as _mark_lent_hostnames: code writes the columns, so a lock timeout
-    # fails init as an ALTER would
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        added = missing()   # another process may have added them
-        for col in added:
-            conn.execute(f"ALTER TABLE interfaces ADD COLUMN {col} "
-                         f"{REPORTER_COLUMNS[col]}")
-        if added or not marked():
-            conn.execute(
-                "UPDATE interfaces SET "
-                "librenms_seen = CASE WHEN ifindex IS NOT NULL "
-                "  THEN COALESCE(last_seen, 0) END, "
-                "others_seen = CASE WHEN ifindex IS NULL OR ip IS NOT NULL "
-                "  OR ip6 IS NOT NULL THEN COALESCE(last_seen, 0) END "
-                "WHERE librenms_seen IS NULL AND others_seen IS NULL")
-            set_state(conn, REPORTERS_BACKFILLED, "1")
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-
-
-def endpoints_have_lent_mark(conn: sqlite3.Connection) -> bool:
-    return "hostname_lent" in {
-        r[1] for r in conn.execute("PRAGMA table_info(endpoints)")}
-
-
-def _mark_lent_hostnames(conn: sqlite3.Connection) -> None:
-    """Add endpoints.hostname_lent to a database from before it (#215).
-    Names were lent unmarked, so which ones IPAM lent is lost: mark every
-    name on a row IPAM documents with a name, by address or MAC. The next
-    phpIPAM poll lends IPAM's current name to each, and an observer that
-    reports the row's own name takes it back (upsert_endpoint clears the
-    mark). The column and the marks land in one transaction under the
-    write lock, so a request that runs init and never commits, or a second
-    process starting at once, can't leave the column without its marks."""
-    if endpoints_have_lent_mark(conn):
-        return
-    if conn.in_transaction:   # as executescript would: never nest
-        conn.commit()
-    # no deferring on a lock timeout, unlike the re-redaction: code writes
-    # the column, so init fails as an ALTER above it would
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        if endpoints_have_lent_mark(conn):
-            conn.rollback()   # another process finished it first
-            return
-        conn.execute("ALTER TABLE endpoints ADD COLUMN "
-                     "hostname_lent INTEGER NOT NULL DEFAULT 0")
-        conn.execute(
-            "UPDATE endpoints SET hostname_lent = 1 "
-            "WHERE hostname IS NOT NULL AND EXISTS ("
-            "  SELECT 1 FROM ipam_addresses a WHERE a.hostname IS NOT NULL "
-            "  AND (a.ip = endpoints.ip OR a.mac = endpoints.mac))")
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-
-
 # aliases.kind: who wrote the row (#562). Each writer replaces only what
 # it owns: a merge (the identity rule's old name -> new name) or a seed (an
 # aliases setting) replaces any row, and a serial (a chassis serial exactly
@@ -1477,58 +1282,13 @@ ALIAS_MERGE, ALIAS_SEED, ALIAS_SERIAL = "merge", "seed", "serial"
 ALIAS_KINDS = (ALIAS_MERGE, ALIAS_SEED, ALIAS_SERIAL)
 
 
-def _alias_columns(conn: sqlite3.Connection) -> set[str]:
-    return {r[1] for r in conn.execute("PRAGMA table_info(aliases)")}
-
-
-def _mark_alias_kinds(conn: sqlite3.Connection) -> None:
-    """Replace aliases.seeded (#126) with aliases.kind (#562) in a database
-    from before it, in one transaction: a start that stops before the
-    commit leaves the table as it was, and the next one does it all.
-
-    A seeded row becomes a seed. Nothing marked a serial row, but until
-    #548 normalize wrote one for every serial any device reported and
-    rewrote it on every pass, over any other row with that text: a row
-    whose alias is a serial some device reports now is a serial. Every
-    other row is a merge, as it was. A serial row whose serial no device
-    reports any more can't be told from a merge, and stays one.
-
-    SQLite can't drop a column from a database whose schema text predates
-    #159 (see SCHEMA), so the table is rebuilt."""
-    if "kind" in _alias_columns(conn):
-        return
-    if conn.in_transaction:   # as executescript would: never nest
-        conn.commit()
-    # as _mark_lent_hostnames: code writes the column, so a lock timeout
-    # fails init as an ALTER would
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        cols = _alias_columns(conn)
-        if "kind" in cols:   # another process finished it first
-            conn.rollback()
-            return
-        seeded = "seeded = 1" if "seeded" in cols else "0"
-        conn.execute("CREATE TABLE aliases_migrate (alias TEXT PRIMARY KEY, "
-                     "canonical TEXT NOT NULL, "
-                     "kind TEXT NOT NULL DEFAULT 'merge')")
-        conn.execute(
-            "INSERT INTO aliases_migrate (alias, canonical, kind) "
-            f"SELECT alias, canonical, CASE WHEN {seeded} THEN ? "
-            "  WHEN alias IN (SELECT serial FROM devices "
-            "                 WHERE serial IS NOT NULL) THEN ? "
-            "  ELSE ? END FROM aliases",
-            (ALIAS_SEED, ALIAS_SERIAL, ALIAS_MERGE))
-        conn.execute("DROP TABLE aliases")
-        conn.execute("ALTER TABLE aliases_migrate RENAME TO aliases")
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-
-
 # indexes a later one covers (#208): idx_rate_port leads with the same
 # columns as idx_rate_hist, and idx_raw_endpoint_time with the source that
-# idx_raw_source_time led with, so the old ones only cost writes and disk
+# idx_raw_source_time led with, so the old ones only cost writes and disk.
+# This step, _drop_removed_expect, and the rekeying in _reredact_config_revisions
+# are from long before release.FLOOR, but they give up while the database is
+# locked, and the release is recorded all the same: a database from FLOOR can
+# still need them (#441).
 _REPLACED_INDEXES = ("idx_rate_hist", "idx_raw_source_time")
 
 

@@ -61,6 +61,7 @@ FLOOR_MINOR = f"{FLOOR_TAG}.x"
 # with before it (the setup code's row, and the wizard's). A database with
 # nothing else in it is a first start that a peer is still making, or that was
 # cut off: new, not old. tests/test_release.py compares this with db.init.
+# `interfaces_reporters_backfilled` is from a first start of 0.49.0 to 0.51.0.
 BEFORE_RECORD = frozenset({
     "redaction_key", "config_redaction_version", "interfaces_reporters_backfilled",
     "numbers_repaired", "setup_code_hash", "setup_wizard", "installed_at"})
