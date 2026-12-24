@@ -97,7 +97,7 @@ def test_a_crashed_partial_is_removed_when_old_and_kept_when_new(tmp_path):
         f.write_text("x")
     os.utime(old, (1, 1))
     os.utime(other, (1, 1))
-    sb.prune(str(d), 7)
+    sb.sweep(str(d))
     assert not old.exists() and new.exists() and other.exists()
 
 

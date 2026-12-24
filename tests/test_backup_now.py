@@ -14,7 +14,7 @@ import types
 
 import pytest
 
-from patchbay import access, db, premigrate, scheduled_backup as sb, settings_store as store, wizard
+from patchbay import access, db, mcp_token, premigrate, scheduled_backup as sb, settings_store as store, wizard
 from patchbay.config import environment, load_settings
 from tests.test_scheduled_backup import at, folder, names, real_run, set_doc, settings, signed_in  # noqa: F401
 from tests.test_setup_restore import _client as restore_client, _post, new  # noqa: F401
@@ -50,8 +50,10 @@ def test_the_backup_from_setups_last_screen_restores_the_install(client, stack, 
     r = client.post("/backups/now", headers=SAME, data={"next": FINISH})
     assert r.status_code == 303 and r.headers["location"] == f"{FINISH}?backup=done#backups"
     page = card(client.get(FINISH + "?backup=done").text)
+    assert "A backup holds your password, settings" in page and "env file" not in page
     assert "Backup made." in page and "It has your latest settings, devices, and password." in page
     [name] = on_demand(load_settings())
+    assert "your password (hashed)" in client.get("/backups").text
     download = client.get("/backups/download", params={"name": name})
     assert download.status_code == 200
     key = (tmp_path / "patchbay.key").read_bytes()
@@ -162,6 +164,23 @@ def test_a_backup_with_an_earlier_password_isnt_the_latest(settings, caplog, cap
     assert "CANARY" not in said
 
 
+def test_a_backup_with_an_earlier_mcp_token_isnt_the_latest(settings, caplog, capfd):
+    """`patchbay restore` keeps the live MCP token too."""
+    path = settings.db_path
+    with db.connect(path) as c:
+        mcp_token.create(c, "operator")
+    old = sb.take_now(settings)
+    assert held(path, old) == "all"
+    with db.connect(path) as c:
+        mcp_token.create(c, "operator")
+        live = mcp_token.read(c)[0]
+    assert premigrate.run_restore(path, os.path.join(folder(settings), old), False) == 0
+    with db.connect(path) as c:
+        assert mcp_token.read(c)[0] == live
+    assert held(path, old) == "some"
+    assert live not in caplog.text + "".join(capfd.readouterr())
+
+
 def test_sources_from_the_env_file_count_but_arent_your_setup(settings):
     """A new install whose env file has a source: the move into the database can
     come before anyone sets anything up, and before or after a backup."""
@@ -199,7 +218,7 @@ def test_ops_makes_one_and_says_when_and_what(signed_in):
     assert r.headers["location"] == "/ops?backup=done#backups"
     page = card(c.get("/ops?backup=done").text)
     assert "Backup made." in page and "Newest backup: made" in page and 'href="/backups"' in page
-    assert "your password, settings, devices, and history" in page and "key file" in page
+    assert "your settings, devices, and history" in page and "key file" in page
     [name] = on_demand(settings)
     path = os.path.join(folder(settings), name)
     assert (os.stat(path).st_mode & 0o777) == 0o600
@@ -218,6 +237,21 @@ def test_a_made_up_answer_puts_no_words_on_the_page(signed_in):
     page = card(c.get("/ops?backup=<b>pwned</b>").text)
     assert "pwned" not in page
     assert "Backup made." not in card(c.get("/ops?backup=done").text)
+
+
+def test_a_password_in_the_env_file_isnt_called_part_of_the_backup(signed_in):
+    c, settings = signed_in
+    with db.connect(settings.db_path) as conn:
+        store.change(conn, environment(), "operator", lambda d: {**d, "backup_keep": 5})
+    c.post("/backups/now", headers=SAME)
+    page = card(c.get("/ops").text)
+    assert "It has your latest settings and devices." in page
+    assert "A backup holds your settings, devices" in page
+    assert "The password in your env file isn't in it either." in page
+    assert "your password" not in c.get("/backups").text
+    with db.connect(settings.db_path) as conn:
+        store.change(conn, environment(), "operator", lambda d: {**d, "backup_keep": 6})
+    assert "It doesn't have your latest settings or devices." in card(c.get("/ops").text)
 
 
 # --- who may ------------------------------------------------------------------------------
@@ -336,6 +370,20 @@ def test_the_pollers_backup_counts_as_running(signed_in):
         # the schedule never misses its day because of one
         assert sb.take(settings, at(3))["ok"]
     assert c.post("/backups/now", headers=SAME).headers["location"].startswith("/ops?backup=done")
+
+
+def test_a_scheduled_backup_leaves_a_running_ones_files_alone(settings):
+    """A copy that takes more than an hour looks like a crashed run's."""
+    with sb._running(folder(settings)) as got:
+        assert got
+        slow = [f"on-demand-20261212T030000Z.db.partial{end}" for end in ("", "-journal")]
+        for n in slow:
+            open(os.path.join(folder(settings), n), "w").write("x")
+            os.utime(os.path.join(folder(settings), n), (1, 1))
+        assert sb.take(settings, at(5))["ok"]
+        assert set(slow) < set(names(settings))
+    assert sb.take(settings, at(6))["ok"]       # it ended, and these are leftovers
+    assert not set(slow) & set(names(settings))
 
 
 def test_a_full_disk_is_refused_before_it_fills(signed_in, monkeypatch):

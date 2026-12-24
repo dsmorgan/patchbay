@@ -10,7 +10,7 @@ reverse proxy or with <span class="mono">PATCHBAY_TLS=direct</span>.</p>
 {% endif %}
 <p style="max-width: 70ch">A backup is a copy of patchbay's database. It holds your settings, your
 data sources' credentials and your webhook URLs (encrypted with the key file), the key that signs
-sessions, your password (hashed), and the history of your configs. Treat it like a password.</p>
+sessions,{% if password %} your password (hashed),{% endif %} and the history of your configs. Treat it like a password.</p>
 <p style="max-width: 70ch">To restore the credentials, you also need the key file,
 <span class="mono">{{ key_file }}</span>, which is <strong>not</strong> in the backup. Without it a
 restore brings back everything else, and you enter the credentials again. See

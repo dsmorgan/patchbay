@@ -52,7 +52,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from . import access, db, premigrate, readonly, review, settings_store
+from . import access, db, mcp_token, premigrate, readonly, review, settings_store
 
 log = logging.getLogger(__name__)
 
@@ -92,9 +92,9 @@ def listing(directory: str, kind: re.Pattern[str] = _NAME) -> list[str]:
 
 
 def prune(directory: str, keep: int, *, spare: str | None = None,
-          now: float | None = None, kind: re.Pattern[str] = _NAME) -> list[str]:
+          kind: re.Pattern[str] = _NAME) -> list[str]:
     """Remove all but the newest `keep` backups of a `kind`, never `spare` (the
-    one just taken), and what `sweep` removes. 0 keeps every backup. Returns what it removed."""
+    one just taken). 0 keeps every backup. Returns what it removed."""
     gone: list[str] = []
     found = listing(directory, kind)
     if keep > 0:
@@ -105,12 +105,13 @@ def prune(directory: str, keep: int, *, spare: str | None = None,
             with contextlib.suppress(OSError):
                 os.remove(path)
                 gone.append(path)
-    return gone + sweep(directory, now)
+    return gone
 
 
 def sweep(directory: str, now: float | None = None) -> list[str]:
     """Remove each `.partial` of either kind, and its journal, that a crash left
-    more than an hour ago. Returns what it removed."""
+    more than an hour ago. Returns what it removed. Call it only as the one that
+    `_running` lets in: a slow copy can be that old and still run."""
     gone: list[str] = []
     now = time.time() if now is None else now
     with contextlib.suppress(OSError):
@@ -184,19 +185,19 @@ def path_for(directory: str, name: Any) -> str | None:
 def _changes(conn: sqlite3.Connection) -> tuple[tuple, bool]:
     """What tells two states of an install apart: the newest line of the
     settings' history, which every change to the settings, the devices, a
-    credential, or the password writes, and the password's hash, because
-    `patchbay restore` keeps the live password. The line's time counts too: after
+    credential, or the password writes, and the hashes of the password and the MCP
+    token, because `patchbay restore` keeps the live ones. The line's time counts too: after
     a restore, new changes take the numbers of the ones left behind. And whether
     a person made any change: the first start's import and the env file's sources
-    aren't that. The hash is only for comparing: never show or log it."""
+    aren't that. The hashes are only for comparing: never show or log them."""
     newest = conn.execute("SELECT id, ts FROM settings_history WHERE who != ? "
                           "ORDER BY id DESC LIMIT 1", (settings_store.FIRST_START,)).fetchone()
-    password = conn.execute("SELECT value FROM app_state WHERE key = ?",
-                            (access.HASH_KEY,)).fetchone()
+    kept = conn.execute("SELECT key, value FROM app_state WHERE key IN (?, ?) ORDER BY key",
+                        (access.HASH_KEY, mcp_token.HASH_KEY)).fetchall()
     person = conn.execute("SELECT 1 FROM settings_history WHERE who NOT IN (?, ?) LIMIT 1",
                           (settings_store.FIRST_START, settings_store.ENV_FILE)).fetchone()
     # plain tuples: the live connection gives sqlite3.Row, which equals no tuple
-    return (tuple(newest or ()), tuple(password or ())), bool(password or person)
+    return (tuple(newest or ()), tuple(map(tuple, kept))), bool(kept or person)
 
 
 def holds(conn: sqlite3.Connection, directory: str, name: str) -> str | None:
@@ -316,8 +317,10 @@ def take(settings: Any, now: float | None = None) -> dict:
         if _shared(settings, directory):
             raise OSError("the backup folder is inside the snapshot delivery directory, "
                           "which a sync client reads")
-        with _running(directory):       # the schedule doesn't wait for Back up now
+        with _running(directory) as alone:      # the schedule doesn't wait for Back up now
             dest, size = _write(settings, directory, when, PREFIX)
+            if alone:
+                sweep(directory)
         result.update(ok=True, name=os.path.basename(dest), size=size)
     except (OSError, sqlite3.Error) as e:
         result["error"] = f"{type(e).__name__}: {e}"[:300]
