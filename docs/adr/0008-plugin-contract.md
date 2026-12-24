@@ -1,6 +1,6 @@
 # ADR-0008 — The plugin contract
 
-*Status: accepted (2026-12-22), amended (2026-12-23, how you install a plugin: [#660](https://github.com/dsmorgan/patchbay/pull/660)) · Issue: [#645](https://github.com/dsmorgan/patchbay/issues/645)*
+*Status: accepted (2026-12-22), amended (2026-12-23, how you install a plugin: [#660](https://github.com/dsmorgan/patchbay/pull/660)) and (2026-12-24, plugins that read environment variables: [#717](https://github.com/dsmorgan/patchbay/issues/717)) · Issue: [#645](https://github.com/dsmorgan/patchbay/issues/645)*
 
 ## Context
 
@@ -55,13 +55,17 @@ can't forget to.
 
 A plugin declares its settings, and patchbay draws the form, encrypts the
 secrets, and passes the values to `collect`. The rules of
-[ADR-0005](0005-settings.md) apply as they do to a built-in source. A plugin
-that declares settings doesn't read the environment.
+[ADR-0005](0005-settings.md) apply as they do to a built-in source. Every plugin
+declares its settings, if only to say that it has none. patchbay doesn't pass the env
+file's variables to a plugin
+([#717](https://github.com/dsmorgan/patchbay/issues/717)): a credential there is in
+plain text, and patchbay can't mask what it doesn't know about.
 
 ### 5. The contract has a version
 
 A plugin states the version it was written for. patchbay doesn't load one
-that needs a newer version, and says so on **Settings**. Before 1.0 the
+that needs a newer version, or that is older than the oldest version it still takes, and
+says so on **Settings**. Before 1.0 the
 contract can change in a minor release, with a changelog entry. From 1.0,
 minor releases only add to it, and a breaking change waits for the next
 major release.
@@ -105,8 +109,8 @@ data. If one of them needs a core change, the contract isn't done.
   0.49.0 ([#441](https://github.com/dsmorgan/patchbay/issues/441)).
 - Built-in collectors change underneath, and their results must not. The
   fixtures show that.
-- A plugin written for today's contract keeps working as `other`, until it
-  declares a kind.
+- A plugin without a kind works as `other`, until it declares one. One written for a
+  version before 4 needs an update.
 - Adding a kind later is a core change. We accept that, because a new kind
   needs new rules anyway.
 

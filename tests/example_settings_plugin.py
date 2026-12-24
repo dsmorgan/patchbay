@@ -16,7 +16,7 @@ class ExampleIpam:
     name = "example-ipam"
     kind = "ipam"
     title = "Example IPAM"
-    contract_version = 3
+    contract_version = 4
     settings_fields = (
         Address("address", "Address", example="https://ipam.example.net"),
         Secret("token", "API token", help="Create a read-only token in Example IPAM."),

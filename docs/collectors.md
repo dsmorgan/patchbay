@@ -14,15 +14,17 @@ class Collector(Protocol):
     name: str                                              # unique slug
     kind: str                                              # optional: what kind of source it is
     title: str                                             # optional: what the pages call it
-    contract_version: int                                  # optional: the contract it needs
-    settings_fields: tuple                                 # optional: the settings it needs
-    def configured(self, settings) -> bool: ...            # optional with settings_fields
+    contract_version: int                                  # the contract it was written for
+    settings_fields: tuple                                 # the settings it needs, or ()
+    def configured(self, settings) -> bool: ...            # optional
     def collect(self, settings, conn) -> str: ...          # one poll cycle
 ```
 
-- `configured` decides activation. With [declared settings](#declare-your-settings),
-  patchbay decides, and you can leave it out. A deployment that doesn't set yours
-  up never runs your code — absence must be silent, not an error.
+- patchbay polls your source once someone has filled in the [settings that you
+  declare](#declare-your-settings). If you declare none, with
+  `settings_fields = ()`, it polls your source as soon as your plugin is installed. An
+  optional `configured` can still say no, for a reason of its own. It must return
+  `False` then, and not raise.
 - `collect` runs inside a transaction the caller manages: it is committed
   after your return and **rolled back if you raise**. Raise freely on API
   failure — a half-finished collection must never land. Never call
@@ -75,7 +77,8 @@ class ProxmoxCollector:
     name = "proxmox"
     kind = "hypervisor"
     title = "Proxmox VE"
-    contract_version = 2
+    contract_version = 4
+    settings_fields = (Address("address", "Address"), Secret("token", "API token"))
 ```
 
 | `kind` | Built-in sources | What it decides |
@@ -85,7 +88,7 @@ class ProxmoxCollector:
 | `firewall` | OPNsense, pfSense | a network that it reports counts as firewall evidence on the routed view |
 | `hypervisor` | vSphere | its links are [hints](#link-source-tiers); its hardware models win; its hosts get the cluster box on the maps |
 | `ipam` | phpIPAM | a network that it reports counts as documentation on the routed view |
-| `dhcp-dns` | none yet | as `ipam`, one rank lower |
+| `dhcp-dns` | none yet | a network that it reports counts as documentation on the routed view, as an `ipam` source's does. An `ipam` source's record of a network or an address wins, and its VLAN names do too; see [DHCP and DNS servers](#dhcp-and-dns-servers) |
 | `cable` | none yet | its links are [cables that count as real](#link-source-tiers) |
 | `other` | none | the kind of a plugin that sets none |
 
@@ -93,6 +96,13 @@ When records of one device merge, the kinds rank in the table's order: a
 field comes from the strongest source that has it. In one kind, a built-in
 source is first, then plugins by name. Sources of kind `other` are last, the
 freshest record first.
+
+That merge is for records under different names, such as `sw1` and
+`sw1.example.net`. **Two sources that use the same name write one record**, and
+each field has the value of the source that wrote it last. A poll runs the
+`monitoring` sources first, so any other source, which knows its own hardware,
+writes after them. Pass `None` for a field that you don't know, and never a guess: a
+guess would replace what another source read.
 
 patchbay stores the kind and title with each successful poll, in the
 `source_kinds` table. So the pages, snapshots, and a copy of the database
@@ -119,10 +129,15 @@ A plugin may still *write* links with `source="lldp"`; see
 
 ### Contract versions
 
-`contract_version` is the lowest version of this contract that your plugin
-works with. Without it, patchbay assumes 1. If patchbay's own version
-(`collectors.CONTRACT_VERSION`) is lower than your plugin's, the plugin
-doesn't load, and **Settings > Sources** says why.
+`contract_version` is the version of this contract that you wrote your plugin
+for. Without it, patchbay assumes 1. Your plugin doesn't load, and
+**Settings > Sources** says why, in these two cases:
+
+- Your version is higher than patchbay's own (`collectors.CONTRACT_VERSION`). The
+  message asks for a newer patchbay.
+- Your version is lower than the oldest one that patchbay still takes
+  (`collectors.OLDEST_VERSION`, now 4). The message asks for a newer plugin.
+  What the plugin stored before stays.
 
 A plugin whose `kind` isn't in the table above doesn't load either. patchbay
 doesn't treat it as `other`, because its links and records would then rank
@@ -135,6 +150,18 @@ needs an upgrade.
 | 1 | `name`, `configured`, `collect`, and `poll_mode` |
 | 2 | `kind`, `title`, and `contract_version` ([#641](https://github.com/dsmorgan/patchbay/issues/641)), [`db.save_passthroughs`](#pass-throughs) ([#642](https://github.com/dsmorgan/patchbay/issues/642)), and a [helper](#writing-into-the-model) for everything else that a collector stores ([#643](https://github.com/dsmorgan/patchbay/issues/643)) |
 | 3 | `settings_fields`, `settings.values_for`, and `test_connection` ([#644](https://github.com/dsmorgan/patchbay/issues/644)) |
+| 4 | `db.load_state` and `db.save_state`. Requires `settings_fields`, and checks numbers and statuses ([#717](https://github.com/dsmorgan/patchbay/issues/717)) |
+
+To move a plugin from version 3 or earlier to 4:
+
+1. Set `contract_version = 4`.
+1. Declare every setting in [`settings_fields`](#declare-your-settings), and read
+   it with `settings.values_for(self.name)`. patchbay no longer copies a plugin's
+   variables from the env file. If your plugin has no settings, set
+   `settings_fields = ()`.
+1. Map your source's statuses to the ones in [the fields](#the-fields), such as
+   `online` to `up`, and `offline` to `down`. Any other word raises.
+1. Pass `None` for a number that you don't have. `""` and `"auto"` raise.
 
 Until patchbay 1.0, a minor release can change the contract, and the changelog
 says how. From 1.0, a minor release only adds to it.
@@ -171,9 +198,17 @@ are the contract: from 1.0, their arguments only grow. The tables behind them
 aren't part of it, and any release can change them. Don't read the tables
 either.
 
-No helper commits. A wrong type or an unknown field raises `TypeError` or
-`ValueError` before the helper writes anything, and a call that fails leaves
-your rows as they were.
+No helper commits. A call that raises leaves your rows as they were. These raise
+`TypeError` or `ValueError`, with a message that names the field:
+
+- a field that the helper doesn't have
+- a number that isn't one: see [the fields](#the-fields)
+- a status that isn't in the list
+- a list or a dict where text belongs
+
+patchbay doesn't check everything. `db.upsert_device`, `db.upsert_interface`, and
+`db.upsert_endpoint` store an address, a MAC, or a role as you pass it. One that
+patchbay can't read matches nothing.
 
 - `source` is your collector's own name. During a poll, any other name raises.
 - A VLAN number is from 1 to 4095.
@@ -198,6 +233,67 @@ These upsert by natural key, so repeated polls converge:
 | `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | raw API payload for debugging; kept for an hour, and the newest of each `(source, endpoint)` for up to 7 days |
 | `db.record_rates(conn, device, iface, in_bps=…, out_bps=…, in_errors=…, …)` | appends one sample | a port's rates for the load view and the port canaries; see [Reporting port rates](#reporting-port-rates) |
 
+#### The fields
+
+Every field is optional, and `None` means that you don't know it. A number can also
+be text that spells one, such as `"1000"`. `True`, `False`, NaN, infinity, an empty
+text, and a text with a unit raise `TypeError`.
+
+`db.upsert_device`, and `db.upsert_vm` without `role` and `parent`:
+
+| Field | Value |
+|---|---|
+| `status` | `up`, `down`, or `unknown`. Only `down` raises the device-down alert |
+| `role` | see [Device roles](#device-roles) |
+| `parent` | the name of the device that a VM runs on |
+| `mgmt_ip` | the management address, without a prefix |
+| `vendor`, `model`, `os`, `serial` | text |
+| `temperature` | number: degrees Celsius |
+| `cpus` | number: cores |
+| `mem_bytes` | number: bytes |
+
+`db.upsert_interface`, which also takes `source` and `reports_rates`:
+
+| Field | Value |
+|---|---|
+| `oper_status` | `up`, `down`, `unknown`, `testing`, `dormant`, `notPresent`, or `lowerLayerDown`. patchbay treats `lowerLayerDown` as down |
+| `admin_status` | `up`, `down`, `unknown`, or `testing` |
+| `speed_bps`, `last_speed_bps`, `rated_speed_bps` | number: bits per second |
+| `in_bps`, `out_bps` | number: the current rate, in bits per second |
+| `last_change` | number: epoch seconds |
+| `ifindex` | number: SNMP's index of the port |
+| `mac`, `description` | text |
+| `ip`, `ip6` | an address, with or without a prefix |
+
+If your source reports current rates, pass `reports_rates=True`. A rate of `None` then
+clears the stored one. Without it, `None` keeps the last rate.
+
+`db.upsert_endpoint`:
+
+| Field | Value |
+|---|---|
+| `ip` | an address |
+| `hostname` | text |
+| `device`, `interface` | where it is: a switch and its port, or an access point and its wireless network |
+| `vlan` | number |
+
+#### Port names
+
+patchbay tells what a port is from its name, in any case (`port_kind` in
+`src/patchbay/ports.py`). For example, only a physical port can be a spare one:
+
+| A name such as | Is |
+|---|---|
+| `lag 1`, `po1`, `port-channel1`, `trk1`, `lg1` | a link aggregation |
+| `vlan10`, `vl10`, `ve 10`, or any name that ends in a dot and a number, such as `em0.20` | a VLAN interface |
+| `vmk0`, `vswif0`, `Network adapter 1` | a hypervisor's own, or a VM's adapter |
+| `lo`, `loopback0`, `cpu`, `enc0`, `pflog0`, `pfsync0`, `gif0`, `gre0`, `wg0`, `ovpns1`, `tun0`, `tap0` | virtual |
+| anything else | physical |
+
+Use the names that the device itself uses. If one of them reads as another kind, such as a
+physical port that ends in `.1`, write it with another separator, and the same way in
+every call.
+
 ### Replace what you reported
 
 Each of these replaces everything that your source reported before with `rows`,
@@ -215,7 +311,7 @@ so pass the full list on every poll, in one call:
 | `db.save_routes(conn, source=…, rows=…, unread=…)` | dict: `device`, `destination`; optional `gateway`, `interface`, `proto`, `flags` | a router's routes. A `default` destination needs its `proto`, `ipv4` or `ipv6` |
 | `db.save_tunnels(conn, device=…, source=…, type_=…, rows=…)` | dict: `name`; optional `peer`, `interface`, `status`, `last_handshake`, `detail`, `allowed_ips` | the VPN tunnels of one type on one device: `wireguard`, `openvpn`, `ipsec`, or `vpn`. Never pass key material |
 | `db.save_subnets(conn, source=…, rows=…)` | dict: `cidr`; optional `description`, `vlan` | the networks you know. The source whose [kind](#what-kind-of-source-it-is) ranks higher owns a shared one, and yours then only fills in what it leaves out |
-| `db.save_ipam_addresses(conn, source=…, rows=…)` | dict: `ip`; optional `hostname`, `mac`, `subnet`, `description`, `state` | an address manager's records, which drift compares with the network. `state` is `offline`, `used`, `reserved`, or `dhcp` |
+| `db.save_ipam_addresses(conn, source=…, rows=…)` | dict: `ip`; optional `hostname`, `mac`, `subnet`, `description`, `state` | an address manager's records, which drift compares with the network. `state` is `offline`, `used`, `reserved`, or `dhcp`. An `ipam` source's record of an address wins over any other source's, and is then the whole record: yours fills in nothing. See [DHCP and DNS servers](#dhcp-and-dns-servers) |
 | `db.save_passthroughs(conn, source=…, rows=…)` | `(device, interface, device, interface)` | the two ports of gear that no switch can see; see [Pass-throughs](#pass-throughs) |
 
 These remove what your source no longer lists. `keep` is what it lists now:
@@ -260,7 +356,11 @@ If your source can answer with an empty list when it fails, pass `rows or None`.
 one apart. Their rows stay, and everyone else's are replaced. Pass a list: `None`
 raises, because it could mean no device or all of them.
 
-**When two sources report the same thing.** The first one keeps the row until
+**When two sources report the same thing.** For a network or an address, the
+source whose [kind](#what-kind-of-source-it-is) ranks higher has the row, whichever
+came first. For an address, `ipam` ranks above every other kind. A network that two sources of one
+kind report goes to a built-in source, or else to the first by name. patchbay learns a new source's kind when its first poll ends, so this
+holds from the second one. Otherwise, the first one keeps the row until
 it drops it, and the next poll of the other one then writes it. A source that
 someone removed or renamed no longer holds its rows: the next source that
 reports one takes it over. So your poll never deletes or changes another
@@ -275,6 +375,27 @@ goes only when no device, port, or adapter has it.
 
 Link `source` values decide which row wins a port and how the map draws it.
 If your collector reports links, see [Link source tiers](#link-source-tiers).
+
+### Keep something for the next poll
+
+To turn a counter into a rate, you need the last poll's value. Each source can
+keep one JSON value:
+
+```python
+last = db.load_state(conn, source=self.name)        # None the first time
+db.save_state(conn, source=self.name, value={"at": now, "received": totals})
+```
+
+- Store the time with the counters. Report no rate after a restart or a long
+  gap; see [Reporting port rates](#reporting-port-rates).
+  `ExampleCounters` in `tests/example_plugins.py` does this.
+- The value is part of the poll. If `collect` raises, the earlier one stays.
+- A dict's keys must be text. A value of more than 1,000,000 characters of JSON raises
+  `ValueError`.
+- `None` removes the value. It also goes at the first poll after your plugin is
+  removed or turned off, so don't count on it to be there. A plugin that only fails to
+  load keeps it.
+- Don't keep a password or a token in it: patchbay doesn't encrypt it.
 
 ### MAC tables
 
@@ -393,6 +514,9 @@ db.save_config(conn, source=NAME, device="fw1", document=config,
   a change.
 - `secrets=["pin", …]` adds field names that are secrets in your source. It never
   turns a rule off.
+- **What patchbay recognizes can change in any release**, also after 1.0. The rules here
+  aren't part of the contract. If you know of a secret, remove it or name its field
+  in `secrets`, even if patchbay hides it today.
 - **What nothing names stays readable.** Remove it before the call, or name its
   field in `secrets`. Examples:
   - a password under the key `note`
@@ -524,6 +648,33 @@ with the address holder's reported hostname, taken from its current
 sightings in the same kind order, and compares no hostname when the holder
 reported none. The endpoint row's `hostname` stays the display name, so a
 controller's alias can still name the device on pages and in `find`.
+
+## DHCP and DNS servers
+
+A source of kind `dhcp-dns` writes what it has like this. `ExampleDhcp` in
+`tests/example_plugins.py` does all of it:
+
+| It has | Write |
+|---|---|
+| an active lease | `db.upsert_endpoint` with the MAC, address, and client's name; a `lease` [sighting](#address-sightings); and an address row with only `ip` and `"state": "dhcp"` |
+| a reservation | a `static` sighting, and an address row with `"state": "reserved"`, the name, and the MAC |
+| a DNS record for an address | an address row with `"state": "used"` and the name |
+| a DHCP range | its network, with `db.save_subnets` |
+
+The address rows are for `db.save_ipam_addresses`. **Drift** compares them with the
+network:
+
+- **Without a row for each lease, every dynamic client shows as missing from IPAM.** Leave
+  the name and the MAC out of that row. The client chooses its name, and the
+  address goes to another client later, so either would show as a conflict.
+- Pass one row for each address: its reservation, or else its DNS record, or else its
+  lease. If several names have one address, choose one.
+- A DNS record or a reservation that nothing answers at shows as documented but not
+  seen, as it does for an address manager. A lease doesn't.
+- When someone also runs an address manager, its record of an address wins, and your
+  sightings still count as what's live. So drift shows where the two differ.
+- Don't write a DNS record as a sighting or an endpoint: it doesn't say that a device is
+  there.
 
 ## Further addresses
 
@@ -770,8 +921,15 @@ only drops the label.
 
 ## Configuration
 
-Core settings arrive as the `settings` dataclass, which has each built-in source's
-address and credential, whether they're in the database or the env file.
+Of the `settings` that patchbay passes to your methods, three things are part of the
+contract:
+
+- `settings.values_for(self.name)`: the values of your settings
+- `settings.verify_for(self.name)`: your source's certificate check, for a client that
+  `poll_client` doesn't make
+- `settings.config_keep`: what to pass to `db.save_config` as `keep`
+
+Everything else in it is patchbay's own, and any release can change it.
 
 ### Declare your settings
 
@@ -785,7 +943,7 @@ from patchbay.plugin_settings import Address, Secret, Switch
 class AcmeCollector:
     name = "acme"
     title = "Acme IPAM"
-    contract_version = 3
+    contract_version = 4
     settings_fields = (
         Address("address", "Address", example="https://acme.example.net"),
         Secret("token", "API token", help="Create a read-only token in Acme."),
@@ -857,12 +1015,8 @@ fields:
 | turns a `Text` into a `Secret` | patchbay encrypts the value, and removes it as text from the settings and their history |
 | turns a `Secret` into a `Text` | the field is empty. The old secret stays encrypted, and is never shown |
 
-A plugin that declares nothing reads its own environment variables, in `configured()`
-and `collect()`, from `os.environ`. Document them in your package's README, and keep the
-naming convention: `<SOURCE>_URL`, `<SOURCE>_TOKEN`, …. patchbay copies the env file's
-variables into `os.environ`, except those of the built-in sources and
-[those that change how programs run](configuration.md#variables-for-plugins-and-libraries),
-such as `PATH`.
+Don't read settings from environment variables. patchbay doesn't pass the env file's to a
+plugin, and it can't show, encrypt, or mask a value that it doesn't know about.
 
 For an install that is managed from files, the operator names a variable for each secret
 under `secret_env` in [the settings file](configuration.md#plugins-in-the-settings-file).
@@ -909,10 +1063,10 @@ the log and on **Ops**. patchbay masks the secrets that you declare in
 credential out of it: an HTTP library's own message can have the whole URL, with a
 token in its query.
 
-patchbay also doesn't load a plugin that has no `collect` method, or no `configured`
-and no declared settings, takes a [name it can't
-have](#names-you-cant-use), sets a `kind` that isn't in the table, or
-[needs a newer contract](#contract-versions). **Settings > Sources** lists each
+patchbay also doesn't load a plugin that has no `collect` method or no
+`settings_fields`, takes a [name it can't
+have](#names-you-cant-use), sets a `kind` that isn't in the table, or was written for
+[a newer contract, or one that's too old](#contract-versions). **Settings > Sources** lists each
 plugin with its entry point, whether it loaded and is polled, and, for one that
 didn't load, why. If your module calls `register()` for more collectors than the one that
 the entry point names, each has its own settings and **Test connection**.
@@ -948,6 +1102,20 @@ HTTP layer stubbed. Assert on the resulting model rows, not on internals.
 only what this file describes and hold no SQL. To check
 fetch-then-write, have the stub assert `not conn.in_transaction` on every
 request, as `test_collectors_fetch_before_they_write` does.
+
+To make an empty database for a test, let patchbay create its tables:
+
+```python
+from patchbay import db
+
+with db.connect(str(tmp_path / "patchbay.db")) as conn:
+    db.init(conn)
+    collector.collect(settings, conn)
+```
+
+Here, `settings` can be any object that has what your plugin uses of `values_for`,
+`verify_for`, and `config_keep`. Only a test may read the tables, to check the result, and it
+can need a change with any release.
 
 Outside this repository, the [starter plugin's
 tests](../examples/starter-plugin/tests/test_starter.py) show a way that uses

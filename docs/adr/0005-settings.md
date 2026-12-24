@@ -99,7 +99,10 @@ the earlier release brings back the settings from before the upgrade.
   credential and webhook URL again. Everything else still works.
 - **Third-party collectors keep reading their own environment variables.**
   The collector contract doesn't change. Showing their settings in the UI is
-  a later decision.
+  a later decision. *Superseded by [ADR-0008](0008-plugin-contract.md): a plugin
+  declares its settings, and since
+  [#717](https://github.com/dsmorgan/patchbay/issues/717) can't read them from the
+  env file.*
 - patchbay stays read-only toward the network. These settings change only
   patchbay.
 

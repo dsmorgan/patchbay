@@ -484,7 +484,7 @@ class UnifiCollector:
                     in_bps = _bps(rates, "rx_bytes-r", live)
                     out_bps = _bps(rates, "tx_bytes-r", live)
                     db.upsert_interface(
-                        conn, device_id=sw_id, name=port_name, reports_rates=True,
+                        conn, device_id=sw_id, name=port_name, source=NAME, reports_rates=True,
                         oper_status=("up" if port.get("up") else "down")
                                     if says or live and "up" in port else None,
                         admin_status=("up" if port.get("enable") else "down")
@@ -557,14 +557,14 @@ class UnifiCollector:
             ap_in = _bps(uplink, "rx_bytes-r", live)
             ap_out = _bps(uplink, "tx_bytes-r", live)
             db.upsert_interface(
-                conn, device_id=dev_id, reports_rates=True,
+                conn, device_id=dev_id, source=NAME, reports_rates=True,
                 name=iface_name,
                 # the MAC is identity (it's how switch FDB inference finds
                 # this AP); status and speed are liveness, gated like the
                 # switch ports above
                 oper_status=("up" if uplink.get("up") else
                              ("down" if uplink else None)) if live else None,
-                speed_bps=((uplink.get("speed") or 0) * 1_000_000 or None)
+                speed_bps=(_number(uplink.get("speed")) * 1_000_000 or None)
                           if live else None,
                 in_bps=ap_in, out_bps=ap_out,
                 mac=d.get("mac"),
@@ -573,7 +573,7 @@ class UnifiCollector:
             if not live or _due(prev_sampled, err_ts,
                                 json.dumps([dev_name, iface_name]), seen_sampled):
                 _sample(conn, dev_name, iface_name, ap_in, ap_out,
-                        speed_bps=(uplink.get("speed") or 0) * 1_000_000)
+                        speed_bps=_number(uplink.get("speed")) * 1_000_000)
             # Physical link to the upstream switch via LLDP-discovered
             # port. Buffered like the switch uplinks so a renamed port
             # on the upstream switch resolves to its stored name.

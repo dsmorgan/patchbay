@@ -104,7 +104,7 @@
   <p class="help">You install these collectors as separate packages.
     {%- if sources.plugins | selectattr("declares") | list %} You set one up here, like any other source.{% endif %}
     {%- if sources.plugins | rejectattr("error") | rejectattr("declares") | list %} One that isn't in the form
-    reads its own environment variables, as its documentation says.{% endif %}</p>
+    needs no settings.{% endif %}</p>
   {% endif %}
   {% if sources.rows %}
     {% set notes = sources.rows | selectattr("note") | list %}

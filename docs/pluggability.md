@@ -101,7 +101,7 @@ itself ([collectors/\_\_init\_\_.py](../src/patchbay/collectors/__init__.py)):
 ```python
 class Collector(Protocol):
     name: str
-    # optional: kind, title, contract_version, settings_fields
+    # a plugin also has: contract_version, settings_fields; optional: kind, title
     def configured(self, settings: Settings) -> bool: ...
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
         """Run one poll cycle; returns a short human-readable summary."""
@@ -112,7 +112,7 @@ class Collector(Protocol):
 Core goes by the kind, never by a source's name, so a plugin ranks in a merge, wins or
 yields a port, and looks on the maps as a built-in source of its kind does
 ([ADR-0008](adr/0008-plugin-contract.md)). `contract_version` keeps a plugin that needs a
-newer patchbay from loading.
+newer patchbay, or that is too old for this one, from loading.
 
 `available()` returns only collectors whose source is set up, on the Settings page or in
 the env file —

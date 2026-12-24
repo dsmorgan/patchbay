@@ -306,7 +306,7 @@ class VsphereCollector:
             # stale ones.
             for pnic in pnics:
                 db.upsert_interface(
-                    conn, device_id=dev_id, name=pnic.device, mac=pnic.mac,
+                    conn, device_id=dev_id, name=pnic.device, source=NAME, mac=pnic.mac,
                     speed_bps=(pnic.linkSpeed.speedMb * 1_000_000
                                if live and pnic.linkSpeed else None),
                     oper_status=(("up" if pnic.linkSpeed else "down")
@@ -320,7 +320,7 @@ class VsphereCollector:
             # hint genuinely lapses between polls).
             for vnic in vnics:
                 db.upsert_interface(
-                    conn, device_id=dev_id, name=vnic.device,
+                    conn, device_id=dev_id, name=vnic.device, source=NAME,
                     mac=(vnic.spec.mac if vnic.spec else None),
                     ip=(vnic.spec.ip.ipAddress
                         if vnic.spec and vnic.spec.ip else None),
@@ -463,7 +463,7 @@ class VsphereCollector:
                         d.backing.deviceName)
                 if vm_id is not None:
                     db.upsert_interface(
-                        conn, device_id=vm_id, name=label,
+                        conn, device_id=vm_id, name=label, source=NAME,
                         mac=d.macAddress,
                         oper_status=("up" if d.connectable
                                      and d.connectable.connected else "down"),

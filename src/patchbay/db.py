@@ -806,8 +806,15 @@ def record_rates(conn: sqlite3.Connection, device: str, iface: str, *,
     written as current. `speed_bps` is the port's physical speed this poll,
     never a provisioned rate: a figure the port can't have carried at that
     speed is stored as None (plausible_rates). Returns False, writing
-    nothing, when every figure is None. `ts` defaults to now. Never
+    nothing, when every figure is None. `ts` defaults to now. A figure that
+    isn't a number raises TypeError. Never
     commits: the caller owns the transaction, like every collector write."""
+    lenient = _lenient(None)
+    in_bps, out_bps, in_errors, out_errors, in_discards, out_discards, speed_bps, ts = (
+        _number(f"record_rates: {what}", v, lenient) for what, v in (
+            ("in_bps", in_bps), ("out_bps", out_bps), ("in_errors", in_errors),
+            ("out_errors", out_errors), ("in_discards", in_discards),
+            ("out_discards", out_discards), ("speed_bps", speed_bps), ("ts", ts)))
     vals = plausible_rates(speed_bps, in_bps, out_bps, in_errors, out_errors,
                            in_discards, out_discards)
     if all(v is None for v in vals):
@@ -927,8 +934,13 @@ def record_boot(conn: sqlite3.Connection, device: str, source: str, *,
     since) and changes nothing but `seen_at`. The first report of a device,
     and one with no usable figure, record no event; a missing figure leaves
     the stored one alone. Returns the boot time to use (epoch seconds),
-    None without a figure. Never commits: the caller owns the
-    transaction."""
+    None without a figure. What a plugin passes that isn't a number raises
+    TypeError. Never commits: the caller owns the transaction."""
+    _own(source)
+    if not _lenient(source):
+        uptime_s, booted_at, as_of, ts = (
+            _number(f"record_boot: {what}", v) for what, v in (
+                ("uptime_s", uptime_s), ("booted_at", booted_at), ("as_of", as_of), ("ts", ts)))
     ts = now() if ts is None else ts
     ref = str(device if ref is None else ref)
     prev = conn.execute(
@@ -1181,6 +1193,8 @@ def init(conn: sqlite3.Connection) -> None:
     _drop_removed_expect(conn)
     _drop_replaced_indexes(conn)
     _name_row_sources(conn, came_from)
+    if came_from not in (None, release.__version__):
+        _repair_at_upgrade(conn)
     _reredact_config_revisions(conn)
     upgrade_notes.on_migrated(conn, came_from)
     release.record(conn)   # last: only a database that migrated has a record (#324)
@@ -1239,6 +1253,24 @@ def _name_row_sources(conn: sqlite3.Connection, came_from: str | None) -> None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN source TEXT")
         for table, writer in FIRST_WRITERS.items():
             conn.execute(f"UPDATE {table} SET source = ? WHERE source IS NULL", (writer,))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _repair_at_upgrade(conn: sqlite3.Connection) -> None:
+    """repair_numbers in a transaction of its own, before the pages read. If
+    another process is writing, the next poll does it (alerting.run)."""
+    if conn.in_transaction:   # as executescript would: never nest
+        conn.commit()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as e:
+        log.warning("repair of stored numbers deferred: %s", e)
+        return
+    try:
+        repair_numbers(conn)
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -1954,9 +1986,12 @@ BROKEN_SOURCES = "broken_sources"
 
 def save_configured_sources(conn: sqlite3.Connection, names: Iterable[str],
                             broken: Iterable[str] = ()) -> None:
-    """Record the poll's configured sources, and the broken ones. Never commits."""
-    set_state(conn, CONFIGURED_SOURCES, json.dumps(sorted(names)))
-    set_state(conn, BROKEN_SOURCES, json.dumps(sorted(broken)))
+    """Record the poll's configured sources, and the broken ones. What any other
+    source kept for its next poll (save_state) goes. Never commits."""
+    names, broken = sorted(names), sorted(broken)
+    set_state(conn, CONFIGURED_SOURCES, json.dumps(names))
+    set_state(conn, BROKEN_SOURCES, json.dumps(broken))
+    _drop_states(conn, {*names, *broken})
 
 
 def saved_configured_sources(conn: sqlite3.Connection) -> list[str] | None:
@@ -2107,6 +2142,108 @@ ENDPOINT_FIELDS = ("ip", "hostname", "device", "interface", "vlan")
 SUBNET_FIELDS = ("description", "vlan")
 
 
+# Their fields that are numbers, and the other tables' columns that are (#717).
+# SQLite stores any text in a number's column, and a page or a rule that then
+# counts with it fails for every source.
+_DEVICE_NUMBERS = ("temperature", "cpus", "mem_bytes")
+_INTERFACE_NUMBERS = ("ifindex", "speed_bps", "last_change", "in_bps", "out_bps",
+                      "last_speed_bps", "rated_speed_bps")
+_NUMBER_COLUMNS = {
+    "devices": _DEVICE_NUMBERS, "interfaces": (*_INTERFACE_NUMBERS, "last_speed_at"),
+    "endpoints": ("vlan",), "subnets": ("vlan",), "tunnels": ("last_handshake",),
+    "rate_history": ("in_bps", "out_bps", *RATE_COUNTERS)}
+
+# What a device's and a port's status can be. A port's are SNMP's words
+# (ifOperStatus and ifAdminStatus)
+DEVICE_STATUSES = ("up", "down", "unknown")
+OPER_STATUSES = ("up", "down", "unknown", "testing", "dormant", "notPresent", "lowerLayerDown")
+ADMIN_STATUSES = ("up", "down", "unknown", "testing")
+# more words for a device, from the built-in sources alone, because core has
+# rules for each: LibreNMS's paused device, vCenter's two for a host that it
+# can't reach, and what UniFi says of a device that is neither up nor down
+_BUILT_IN_STATUSES = (*DEVICE_STATUSES, "disabled", "notResponding", "disconnected",
+                      "upgrading", "provisioning", "heartbeat_missed")
+
+# a number as text, as SQLite's own columns take it
+_NUMERIC = re.compile(r"\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*", re.ASCII)
+
+
+def _lenient(source: str | None) -> bool:
+    """Whether a built-in source writes. What a device answers mustn't fail its
+    poll: a value that isn't what it should be counts as unknown there."""
+    from . import source_kinds
+
+    return (source or _WRITER.get()) in source_kinds.built_in()
+
+
+def _number(what: str, value: Any, lenient: bool = False) -> int | float | None:
+    """A number, or None for unknown. Text that spells one counts. A bool
+    doesn't: as a speed or a rate, it's a mistake."""
+    n = value
+    if isinstance(value, str) and len(value) <= 40 and _NUMERIC.fullmatch(value):
+        n = float(value) if re.search("[.eE]", value) else int(value)
+    if n is None:
+        return None
+    if isinstance(n, bool) or not isinstance(n, (int, float)) \
+            or isinstance(n, float) and not math.isfinite(n):
+        if lenient:
+            return None
+        raise TypeError(f"{what} must be a number, or None if it's unknown, not {value!r:.40}")
+    if isinstance(n, float):
+        return int(n) if n.is_integer() and abs(n) < 2 ** 63 else n
+    if lenient and not -2 ** 63 <= n < 2 ** 63:
+        return None
+    return _storable(what, n)
+
+
+def _status(what: str, value: Any, words: tuple[str, ...], lenient: bool = False) -> str | None:
+    """One of `words`, or None for no opinion."""
+    if value is None or isinstance(value, str) and value in words:
+        return value
+    if lenient:
+        said = str(value).lower()
+        return next((w for w in words if w.lower() == said), "unknown")
+    raise ValueError(f"{what} must be one of {', '.join(words)}, or None, not {value!r:.40}")
+
+
+def _values(helper: str, fields: Mapping[str, Any], numbers: tuple[str, ...],
+            lenient: bool) -> dict[str, Any]:
+    """The fields of an upsert helper, checked, before it writes any."""
+    out = {}
+    for f, v in fields.items():
+        what = f"{helper}: {f}"
+        if f in numbers:
+            v = _number(what, v, lenient)
+        elif f == "status":
+            v = _status(what, v, _BUILT_IN_STATUSES if lenient else DEVICE_STATUSES, lenient)
+        elif f == "oper_status":
+            v = _status(what, v, OPER_STATUSES, lenient)
+        elif f == "admin_status":
+            v = _status(what, v, ADMIN_STATUSES, lenient)
+        else:
+            v = _text(what, v)
+        out[f] = v
+    return out
+
+
+def repair_numbers(conn: sqlite3.Connection) -> int:
+    """Take out what an earlier release let a plugin store where a number
+    belongs (#717): text, or infinity. A rate stays for 7 days, and a device
+    whose plugin fails now for good. init calls it at an upgrade, and alerting
+    on each poll. Returns the number of rows. Never commits."""
+    n = 0
+    for table, columns in _NUMBER_COLUMNS.items():
+        # 9e999 is infinity, and SQLite sorts text and blobs after every number
+        bad = {c: f"({c} >= 9e999 OR {c} <= -9e999)" for c in columns}
+        where = " OR ".join(bad.values())
+        if conn.execute(f"SELECT 1 FROM {table} WHERE {where} LIMIT 1").fetchone():
+            n += conn.execute(
+                f"UPDATE {table} SET "
+                + ", ".join(f"{c} = CASE WHEN {b} THEN NULL ELSE {c} END" for c, b in bad.items())
+                + f" WHERE {where}").rowcount
+    return n
+
+
 def _known(helper: str, fields: Mapping[str, Any], known: tuple[str, ...], *also: str) -> None:
     for f in fields:
         if f not in known and f not in also:
@@ -2115,9 +2252,11 @@ def _known(helper: str, fields: Mapping[str, Any], known: tuple[str, ...], *also
 
 def upsert_device(conn: sqlite3.Connection, *, name: str, source: str, **fields: Any) -> int:
     """Insert or update a device, and return its id. `fields` are
-    DEVICE_FIELDS; one passed as None leaves the stored value alone."""
+    DEVICE_FIELDS; one passed as None leaves the stored value alone. `status`
+    is one of DEVICE_STATUSES."""
     _own(source)
     _known("upsert_device", fields, DEVICE_FIELDS)
+    fields = _values("upsert_device", fields, _DEVICE_NUMBERS, _lenient(source))
     fields = {k: v for k, v in fields.items() if v is not None}
     if "role" in fields:
         if source not in ("inference", "declared"):     # normalize's own, after its choices
@@ -2151,12 +2290,16 @@ def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
     `reports_rates` is for a collector that reports current rates (LibreNMS,
     UniFi): an in_bps or out_bps it passes as None means "no rate this
     poll" and is stored as NULL, so the last poll's rate isn't kept as
-    current (#561). `fields` are INTERFACE_FIELDS. Other sources leave rates they don't report alone, so
+    current (#561). Other sources leave rates they don't report alone, so
     they never clear what another source wrote. A port such a source
-    reports down has no current rate."""
+    reports down has no current rate. `fields` are INTERFACE_FIELDS;
+    `oper_status` is one of OPER_STATUSES,
+    and `admin_status` one of ADMIN_STATUSES."""
     if source is not None:
         _own(source)
     _known("upsert_interface", fields, INTERFACE_FIELDS, "librenms_seen")
+    fields = _values("upsert_interface", fields, (*_INTERFACE_NUMBERS, "librenms_seen"),
+                     _lenient(source))
     unknown = ({k for k in ("in_bps", "out_bps") if fields.get(k) is None}
                if reports_rates else set())
     if reports_rates and str(fields.get("oper_status") or "").lower() in (
@@ -2249,6 +2392,7 @@ def upsert_subnet(conn: sqlite3.Connection, *, cidr: str, source: str, **fields:
     """Insert or update a network. `fields` are SUBNET_FIELDS."""
     _own(source)
     _known("upsert_subnet", fields, SUBNET_FIELDS)
+    fields = _values("upsert_subnet", fields, ("vlan",), _lenient(source))
     fields = {k: v for k, v in fields.items() if v is not None}
     cols = ["cidr", "source", "last_seen", *fields]
     vals = [cidr, source, now(), *fields.values()]
@@ -2268,6 +2412,7 @@ def upsert_endpoint(conn: sqlite3.Connection, *, mac: str, source: str, **fields
     ENDPOINT_FIELDS."""
     _own(source)
     _known("upsert_endpoint", fields, ENDPOINT_FIELDS)
+    fields = _values("upsert_endpoint", fields, ("vlan",), _lenient(source))
     fields = {k: v for k, v in fields.items() if v is not None}
     seen = (source, _padded_mac(mac))
     if "device" in fields:
@@ -2905,7 +3050,9 @@ def save_tunnels(conn: sqlite3.Connection, *, device: str, source: str,
     listed = _dicts("rows", rows, ("name",), fields)
     if listed is None:
         return
-    found = {t["name"]: [_text(f, t.get(f)) for f in fields] for t in listed}
+    lenient = _lenient(source)
+    found = {t["name"]: [_number(f, t.get(f), lenient) if f == "last_handshake"
+                         else _text(f, t.get(f)) for f in fields] for t in listed}
     _name("device", device)
     with _whole(conn):
         names = sorted(_stored_names(conn, [device]))
@@ -2971,12 +3118,18 @@ def save_ipam_addresses(conn: sqlite3.Connection, *, source: str,
     """Replace the address book of `source`, an address manager: the addresses
     that it documents, which patchbay compares with the ones it sees. A row has
     `ip`, and optionally `hostname`, `mac`, `subnet` (the network's CIDR),
-    `description`, and `state`, one of IPAM_STATES. When two address managers
-    document one address, the first keeps it until it drops it or is gone.
+    `description`, and `state`, one of IPAM_STATES. When two sources document
+    one address, an address manager's record wins over any other source's, and
+    then the kinds' own order decides (source_kinds.KINDS), whichever came
+    first. Of two of one kind, the first keeps it until it drops it or is gone.
+    Nothing is mixed: the record is one source's, or drift would say that the
+    address manager documents a name that a DNS server has.
 
     A documented name is lent to each client that no other source names. It's
     only a name: this never says that a client is there. None keeps the book,
     and an empty list empties it. Never commits."""
+    from . import source_kinds
+
     # phpIPAM's own ids are for the links into its pages, and not for a plugin
     _source(source)
     ids = ("ipam_id", "ipam_subnet_id", "ipam_section_id")
@@ -2994,13 +3147,23 @@ def save_ipam_addresses(conn: sqlite3.Connection, *, source: str,
         found[ip] = {"ip": ip, **{f: _text(f, r.get(f)) or None for f in text},
                      "mac": _documented_mac(mac) if isinstance(mac, str) else mac,
                      "subnet_cidr": subnet and _network("subnet", subnet, source),
-                     "last_seen": now(), **{f: _text(f, r.get(f)) for f in ids}}
+                     "last_seen": now(), **{f: _number(f, r.get(f), _lenient(source)) for f in ids}}
     # with the rows of an address manager that is gone: nobody updates them, and
     # this book takes its place. NULL is a row from before the column
     with _whole(conn):
         others = _gone_sources(conn, source)
         conn.execute("DELETE FROM ipam_addresses WHERE source IS NULL OR "
                      f"source IN ({','.join('?' * (1 + len(others)))})", (source, *others))
+        kinds = source_kinds.read(conn)
+
+        def rank(name: str) -> tuple[bool, int]:
+            kind = kinds.kind(name)
+            return kind != source_kinds.IPAM, source_kinds.KINDS.index(kind)
+
+        weaker = [r[0] for r in conn.execute("SELECT DISTINCT source FROM ipam_addresses")
+                  if rank(source) < rank(r[0])]
+        conn.executemany("DELETE FROM ipam_addresses WHERE ip = ? AND source = ?",
+                         [(ip, other) for other in weaker for ip in found])
         _replace(conn, "ipam_addresses", ("ip",), source, found.values())
         _lend_hostnames(conn)
     return len(found)
@@ -3327,6 +3490,8 @@ def upsert_vm(conn: sqlite3.Connection, *, name: str, source: str, host: str | N
     _source(source)
     _known("upsert_vm", fields, tuple(f for f in DEVICE_FIELDS if f not in (
         "role", "parent", "status")))
+    checked = _values("upsert_vm", {"status": status, **fields}, _DEVICE_NUMBERS, _lenient(source))
+    status = checked["status"]
     uncover_roles(conn)     # a VM with a chosen role is still this source's VM
     for n in dict.fromkeys((name, canonical_name(name))):
         found = conn.execute("SELECT name, role FROM devices WHERE name = ?", (n,)).fetchone()
@@ -3341,6 +3506,66 @@ def upsert_vm(conn: sqlite3.Connection, *, name: str, source: str, host: str | N
         return None
     return upsert_device(conn, name=name, source=source, role="vm", parent=host,
                          status=status, **fields)
+
+
+# --- what a source keeps from one poll to the next (#717) ----------------------
+
+# app_state: a source's own value is under this and its name, which no key of
+# patchbay's starts with (tests/test_contract_values.py)
+SOURCE_STATE = "source_state:"
+STATE_MAX = 1_000_000       # bytes of JSON: about 10,000 ports with six counters
+
+
+def load_state(conn: sqlite3.Connection, *, source: str) -> Any:
+    """What `source` saved with save_state at its last good poll, or None."""
+    _source(source)
+    try:
+        return json.loads(get_state(conn, SOURCE_STATE + source) or "null")
+    except (ValueError, RecursionError):
+        return None
+
+
+def save_state(conn: sqlite3.Connection, *, source: str, value: Any) -> None:
+    """Keep one JSON value for `source` until its next poll, in place of the
+    last one: the counters that a rate needs, for example. A poll that fails
+    keeps the earlier value, since it's in the poll's transaction. None removes
+    it, and so does the first poll after the source is removed or turned off.
+    A dict's keys must be text, because JSON would turn a number into text and
+    the next poll wouldn't find it. A value over STATE_MAX raises ValueError.
+    Never commits."""
+    _source(source)
+    if value is None:
+        conn.execute("DELETE FROM app_state WHERE key = ?", (SOURCE_STATE + source,))
+        return
+    try:
+        text = json.dumps(value, allow_nan=False, separators=(",", ":"))
+    except TypeError as e:
+        raise TypeError(f"value must be JSON: {e}") from None
+    except (ValueError, RecursionError):
+        raise ValueError("value must be JSON: it holds NaN or infinity, itself, or too many "
+                         "levels") from None
+    todo = [value]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, dict):
+            if bad := [k for k in v if not isinstance(k, str)]:
+                raise TypeError(f"value's keys must be text, not {bad[0]!r:.40}")
+            todo += v.values()
+        elif isinstance(v, (list, tuple)):
+            todo += v
+    if len(text) > STATE_MAX:
+        raise ValueError(f"value is {len(text):,} bytes as JSON, and the limit is {STATE_MAX:,}")
+    set_state(conn, SOURCE_STATE + source, text)
+
+
+def _drop_states(conn: sqlite3.Connection, keep: Iterable[str]) -> None:
+    """Remove what sources that aren't in `keep` saved. By the sources that
+    this poll found, as _gone_sources has it: a broken plugin isn't gone."""
+    keep = {SOURCE_STATE + name for name in keep}
+    conn.executemany("DELETE FROM app_state WHERE key = ?", [
+        (key,) for (key,) in conn.execute(
+            "SELECT key FROM app_state WHERE substr(key, 1, ?) = ?",
+            (len(SOURCE_STATE), SOURCE_STATE)).fetchall() if key not in keep])
 
 
 # --- for the built-in collectors alone ----------------------------------------
@@ -3536,6 +3761,7 @@ def _scrub_payload(obj: Any) -> Any:
 
 
 def save_raw(conn: sqlite3.Connection, *, source: str, endpoint: str, payload: Any) -> None:
+    _own(source)
     conn.execute(
         "INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) VALUES (?, ?, ?, ?)",
         (source, endpoint, now(), json.dumps(_scrub_payload(payload))),

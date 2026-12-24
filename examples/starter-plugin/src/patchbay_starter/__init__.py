@@ -18,7 +18,7 @@ class StarterCollector:
     name = "starter"
     kind = "controller"
     title = "Starter controller"
-    contract_version = 3
+    contract_version = 4
     settings_fields = (
         Address("address", "Address", example="http://starter-server:8000"),
         Secret("token", "API token", help="Use a token that can only read."),

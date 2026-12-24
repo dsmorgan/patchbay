@@ -16,13 +16,12 @@ HOST_NIC = "02:00:00:00:21:01"
 
 
 class Plugin:
-    """What the examples share. A real plugin reads its settings in
-    `configured`, and its source over the network before the first write."""
+    """What the examples share. A real plugin declares its settings
+    (example_settings_plugin.py), and reads its source over the network before
+    the first write."""
     name = ""
-    contract_version = 2
-
-    def configured(self, settings) -> bool:
-        return True
+    contract_version = 4
+    settings_fields = ()
 
 
 class ExampleController(Plugin):
@@ -153,16 +152,70 @@ class ExampleCable(Plugin):
         return "1 pair"
 
 
-class ExampleOld:
-    """A plugin from before kinds: a name and the two methods, no more."""
-    name = "example-old"
+class ExampleDhcp(Plugin):
+    """A DHCP and DNS server: its leases, reservations, DNS records, and ranges."""
+    name = "example-dhcp"
+    kind = "dhcp-dns"
+    title = "Example DHCP"
+    # (MAC, address, the name that the client sent)
+    leases = (("02:00:00:00:30:01", "198.51.100.40", "phone"),)
+    # (MAC, address, the name that someone typed)
+    reservations = (("02:00:00:00:30:02", "198.51.100.10", "printer"),)
+    # (name, address)
+    records = (("nas", "198.51.100.11"), ("printer", "198.51.100.10"))
 
-    def configured(self, settings) -> bool:
-        return True
+    def collect(self, settings, conn: sqlite3.Connection) -> str:
+        db.save_subnets(conn, source=self.name, rows=[
+            {"cidr": "198.51.100.0/24", "description": "users"}])
+        for mac, ip, name in self.leases:
+            db.upsert_endpoint(conn, mac=mac, source=self.name, ip=ip, hostname=name)
+        db.save_sightings(conn, source=self.name, kind="lease", rows=self.leases)
+        db.save_sightings(conn, source=self.name, kind="static", rows=self.reservations)
+        # one row per address: a reservation, or else a DNS record, or else a
+        # lease, which says only that the address is handed out
+        book = {ip: {"ip": ip, "state": "dhcp"} for _, ip, _ in self.leases}
+        book |= {ip: {"ip": ip, "state": "used", "hostname": name} for name, ip in self.records}
+        book |= {ip: {"ip": ip, "state": "reserved", "hostname": name, "mac": mac}
+                 for mac, ip, name in self.reservations}
+        db.save_ipam_addresses(conn, source=self.name, rows=list(book.values()))
+        return f"{len(self.leases)} leases, {len(book)} addresses"
+
+
+class ExampleCounters(Plugin):
+    """A switch that reports totals, which two polls turn into rates."""
+    name = "example-counters"
+    kind = "monitoring"
+    title = "Example Counters"
+
+    def read(self) -> tuple[float, dict[str, int]]:
+        """When the source read its counters, and the bytes that each port
+        received since the switch started."""
+        return 1_800_000_000.0, {"p1": 0}
+
+    def collect(self, settings, conn: sqlite3.Connection) -> str:
+        at, received = self.read()
+        last = db.load_state(conn, source=self.name) or {"at": 0, "received": {}}
+        seconds = at - last["at"]
+        sw = db.upsert_device(conn, name="sw2", source=self.name, role="switch", status="up")
+        for port, total in received.items():
+            before = last["received"].get(port)
+            # no rate at the first poll, after a restart, or after a long gap
+            known = before is not None and total >= before and 0 < seconds <= 900
+            rate = round((total - before) * 8 / seconds) if known else None
+            db.upsert_interface(conn, device_id=sw, name=port, source=self.name,
+                                oper_status="up", in_bps=rate, reports_rates=True)
+            db.record_rates(conn, "sw2", port, in_bps=rate)
+        db.save_state(conn, source=self.name, value={"at": at, "received": received})
+        return f"{len(received)} ports"
+
+
+class ExampleOther(Plugin):
+    """A plugin that sets no kind and no title."""
+    name = "example-other"
 
     def collect(self, settings, conn: sqlite3.Connection) -> str:
         db.upsert_device(conn, name="box1", source=self.name, role="switch", status="up",
-                         vendor="Old", model="Old 1")
+                         vendor="Other", model="Other 1")
         db.upsert_link(conn, a_device="box1", a_interface="p1",
                        b_device="sw1", b_interface="1/0/6", source=self.name)
         return "1 device"
