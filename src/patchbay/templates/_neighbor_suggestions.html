@@ -7,8 +7,8 @@
 {% set nb = neighbor_list %}
 <section class="set" id="neighbors" aria-labelledby="h-neighbors">
   <h3 id="h-neighbors">Discovered neighbors{% if nb.shown %} <b>{{ nb.shown | length }}</b>{% endif %}</h3>
-  <p class="help">Devices that your switches hear over LLDP or CDP and that patchbay doesn't know yet, also on
-    the <a href="/topology">Topology map</a>.{% if dv.editable %} Open one to monitor it or to dismiss it.{% endif %}</p>
+  <p class="help">Devices that your switches hear over LLDP or CDP and that patchbay doesn't know yet. The
+    <a href="/topology">Topology map</a> shows them too, except one that is only behind another device.{% if dv.editable %} Open one to monitor it or to dismiss it.{% endif %}</p>
   {% if dv.replaced %}
   {% call box("Read-only: your LibreNMS source replaces the stack's monitoring engine", "neighborslocked", "--line") %}
     <p>patchbay adds devices only to the engine that the stack file runs. Add these to your own
@@ -31,13 +31,14 @@
   {% if nb.shown %}
   <div class="nbs" role="list" aria-label="Discovered neighbors">
   {% for n in nb.shown %}
-  {% set line %}<span class="mono nm">{{ n.name }}{% if n.kind != "name" %} <span class="tag">{{ n.kind }}</span>{% endif %}{% if n.same %} <span class="tag warn">possible duplicate</span>{% endif %}</span>
+  {% set line %}<span class="mono nm">{{ n.name }}{% if n.kind != "name" %} <span class="tag">{{ n.kind }}</span>{% endif %}{% if n.same or n.second_of %} <span class="tag warn">possible duplicate</span>{% endif %}</span>
       <span class="on">{% for s in n.seen[:nb.max_seen] %}{{ s.device }} <span class="mono">{{ s.port }}</span>{% if s.behind %} (behind {{ s.behind }}){% endif %}{{ ", " if not loop.last }}{% endfor %}{% if n.seen | length > nb.max_seen %}, and {{ n.seen | length - nb.max_seen }} more{% endif %}</span>
       <span class="muted pf" title="{{ n.platform or '' }}">{{ n.platform or "" }}{% if n.protocol %} <span class="tag">{{ n.protocol }}</span>{% endif %}</span>{% endset %}
   {# the id is inside the details: a link to it, as the Topology panel has, opens them #}
-  <div role="listitem">{% if dv.editable or n.same or n.esxi %}<details class="nb"><summary>{{ line }}</summary>
+  <div role="listitem">{% if dv.editable or n.same or n.second_of or n.esxi %}<details class="nb"><summary>{{ line }}</summary>
     <div class="nbadd" id="neighbor-{{ n.key }}">{% else %}<div class="nb line" id="neighbor-{{ n.key }}">{{ line }}</div>{% endif %}
       {% if n.same %}<p class="sub">May be the same device as {{ n.same | join(", ") }}: heard on the same port. If they are one device, add only one.</p>{% endif %}
+      {% if n.second_of %}<p class="sub">May be {{ n.second_of }} itself under another name: heard on the same port, and their far-end ports don't differ. If so, there is nothing to add.</p>{% endif %}
       {% if n.esxi and not nb.esxi_covered %}<p class="sub">A VMware ESXi host. Also add the <a href="{{ wizard_base ~ '/finish' if next else settings_url('sources') }}">vSphere data source</a>, which reads its VMs and their network cards.</p>{% endif %}
       {% if dv.editable %}
       {% if dv.usable %}
@@ -60,7 +61,7 @@
         <input type="hidden" name="key" value="{{ n.key }}"><input type="hidden" name="name" value="{{ n.name }}">{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
         {% if not dv.usable %}<button type="submit" class="lk del" aria-label="Dismiss {{ n.name }}">Dismiss</button>{% endif %}</form>
       {% endif %}
-    {% if dv.editable or n.same or n.esxi %}</div></details>{% endif %}</div>
+    {% if dv.editable or n.same or n.second_of or n.esxi %}</div></details>{% endif %}</div>
   {% endfor %}
   </div>
   {% if dv.editable and not dv.usable %}
@@ -69,7 +70,7 @@
   {% elif nb.empty == "unread" %}<p class="none">None yet: patchbay hasn't read a switch.</p>
   {% elif nb.empty == "silent" and dv.managed and not dv.devices %}<p class="none">None. The list comes from switches that patchbay reads over SNMP, and there are none.</p>
   {% elif nb.empty == "silent" %}<p class="none">None yet: no switch has reported a neighbor. If this stays, turn on LLDP or CDP on your switches.</p>
-  {% else %}<p class="none">None: every neighbor that a switch hears is a device that patchbay knows.</p>{% endif %}
+  {% else %}<p class="none">None: every neighbor that a switch hears is a device that patchbay knows, or was heard through one.</p>{% endif %}
   {% if nb.dismissed or nb.forgotten %}
   <details class="dismissed"><summary>Dismissed ({{ (nb.dismissed | length) + (nb.forgotten | length) }})</summary>
     <ul>
