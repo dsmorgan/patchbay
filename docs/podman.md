@@ -34,7 +34,8 @@ drop-ins and the rootful install.
 
    ```sh
    mkdir -p ~/.config/containers/systemd
-   curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/patchbay-quadlet.tar.gz
+   rm -f patchbay-quadlet.tar.gz && \
+   curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/patchbay-quadlet.tar.gz && \
    tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz
    ```
 
@@ -177,10 +178,10 @@ can, including every source's credential
    theirs. With Podman 5.0 and later, use a drop-in for each:
 
    ```sh
-   cd ~/.config/containers/systemd
    for unit in patchbay patchbay-poller; do
-     mkdir -p $unit.container.d
-     printf '[Container]\nImage=localhost/patchbay-plugins:%s\n' "$VERSION" > $unit.container.d/plugins.conf
+     dropin=~/.config/containers/systemd/$unit.container.d
+     mkdir -p $dropin
+     printf '[Container]\nImage=localhost/patchbay-plugins:%s\n' "$VERSION" > $dropin/plugins.conf
    done
    ```
 
@@ -197,9 +198,9 @@ can, including every source's credential
    systemctl --user restart patchbay
    ```
 
-The drop-ins pin patchbay to that release. At each [upgrade](#upgrade), after
-you replace the units and before you start the stack, repeat the build and the
-drop-ins with the new version. Otherwise the two units stay on the old release. To
+The drop-ins pin patchbay to that release. At each [upgrade](#upgrade), repeat
+the build and the drop-ins with the new version after the download and before
+you stop the stack. Otherwise the two units stay on the old release. To
 [go back](#go-back), build on the earlier release and set the drop-ins to it.
 
 ### Keep a volume in a host folder
@@ -262,23 +263,30 @@ see [Rotate the engine's credentials](deployment.md#rotate-the-engines-credentia
    release between yours and the new one. If yours is older than 0.49.0,
    [upgrade to 0.49.x first](deployment.md#a-database-from-before-0490).
 
-1. Download the new bundle. Set `VERSION` to the release to install, such as
-   `VERSION=1.2.3`. If the download fails, stop here:
+1. Download the new bundle, and check that it unpacks. Set `VERSION` to the
+   release to install, such as `VERSION=1.2.3`:
 
    ```sh
    VERSION=X.Y.Z
-   curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v$VERSION/patchbay-quadlet.tar.gz
+   rm -f patchbay-quadlet.tar.gz && \
+   curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v$VERSION/patchbay-quadlet.tar.gz && \
+   tar -tzf patchbay-quadlet.tar.gz > /dev/null
    ```
+
+1. If you [installed a plugin](#install-a-plugin), build its image on the new
+   release and set the units to it now, while the stack still runs: repeat the
+   build and the image steps there, in the same shell, which keeps `VERSION`.
 
 1. Stop the stack, replace the units, and start it. Stop it before you remove
    the old files: a unit that the new release dropped would otherwise keep
-   running.
+   running. If a step fails, the ones after it don't run.
 
    ```sh
-   systemctl --user stop patchbay
-   rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network
-   tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz
-   systemctl --user daemon-reload
+   tar -tzf patchbay-quadlet.tar.gz > /dev/null && \
+   systemctl --user stop patchbay && \
+   rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network && \
+   tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz && \
+   systemctl --user daemon-reload && \
    systemctl --user start patchbay
    ```
 

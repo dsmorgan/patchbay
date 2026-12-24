@@ -543,10 +543,13 @@ def test_ops_shows_the_docker_steps_when_the_container_is_not_podman(settings, c
 
 
 def test_the_podman_steps_remove_the_old_units_before_extracting():
-    steps = stack.refresh_podman().splitlines()
-    assert [s.split()[0] for s in steps] == ["curl", "systemctl", "rm", "tar", "systemctl", "systemctl"]
+    block = stack.refresh_podman()
+    steps = block.split(" && \\\n")
+    assert block.count("\n") == len(steps) - 1     # one chain: a failed step stops the rest
+    assert [s.split()[0] for s in steps] == ["rm", "curl", "tar", "systemctl", "rm", "tar",
+                                             "systemctl", "systemctl"]
     # a unit that a release drops stops only while its file is still there (#515)
-    assert steps[1] == "systemctl --user stop patchbay" and steps[-1] == "systemctl --user start patchbay"
+    assert steps[3] == "systemctl --user stop patchbay" and steps[-1] == "systemctl --user start patchbay"
     assert stack.under_podman({"container": "podman"}) and not stack.under_podman({})
 
 
@@ -746,6 +749,15 @@ def test_every_image_names_the_release_except_the_database_and_cache():
         [f"{PATCHBAY_IMAGE}-config-backup:{TAG}"]
     assert _unit("patchbay-monitor-db.container")["Container"]["Image"] == [f"docker.io/library/{_pinned('monitor-db')}"]
     assert _unit("patchbay-monitor-cache.container")["Container"]["Image"] == [f"docker.io/library/{_pinned('monitor-cache')}"]
+
+
+def test_both_monitoring_services_carry_the_engines_health_check():
+    """Podman ignores the image's own HEALTHCHECK (#515)."""
+    services = gen.load_yaml(FULL.read_text())["services"]
+    for name in ("monitor", "monitor-poller"):
+        assert services[name]["healthcheck"]["test"] == ["CMD", "/usr/local/bin/healthcheck"]
+        unit = _unit(f"patchbay-{name}.container")["Container"]
+        assert unit["HealthCmd"] == ["/usr/local/bin/healthcheck"]
 
 
 def test_one_unit_starts_stops_and_restarts_the_stack():
