@@ -37,6 +37,11 @@ Volume=patchbay-requests.volume:/run/patchbay/requests
 Network=patchbay-engines.network:alias=monitor
 Network=patchbay-default.network:alias=monitor,alias=librenms
 AddCapability=NET_RAW
+HealthCmd=/usr/local/bin/healthcheck
+HealthInterval=30s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=60s
 
 [Service]
 Restart=always

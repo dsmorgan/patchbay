@@ -281,7 +281,7 @@ stop_stack() {
     until_ok 120 "every container of the stack to stop" sh -c '[ -z "$(podman ps -q --filter name=patchbay)" ]'
 }
 
-# the monitoring engine has no health check under Podman: its web service answers
+# the previous release's monitoring unit has no health check: ask its web service
 monitor_answers() {
     until_ok 600 "the monitoring engine's web service" \
         px patchbay-monitor curl -fsS -o /dev/null http://localhost:8000/login
@@ -388,10 +388,12 @@ if [ -n "$old_bundle" ]; then
     hand_written_oxidized
     engines_before
 
-    step "upgrade: the new bundle goes over it, and patchbay restarts"
-    # a later release can drop a unit, so the old ones go first (#344)
+    step "upgrade: stop, put the new bundle over it, and start, as the guide does"
+    # a later release can drop a unit, so the stack stops and the old ones go
+    # first (#344, #515)
+    stop_stack
     install_bundle "$new_bundle" 1
-    sctl restart patchbay
+    sctl start patchbay
     stack_up
     monitor_answers
 
@@ -748,6 +750,10 @@ podman healthcheck run patchbay-poller || fail "podman healthcheck run patchbay-
 # podman ps shows it once the first timed check has run
 until_ok 300 "podman to report patchbay healthy" is_healthy patchbay
 until_ok 300 "podman to report the poller healthy" is_healthy patchbay-poller
+# the engine's upstream check, which the units spell out too (#515)
+for c in patchbay-monitor patchbay-monitor-poller; do
+    until_ok 600 "podman to report $c healthy" is_healthy "$c"
+done
 
 step "a requests folder that belongs to root: a restart of the monitoring engine gives it back to patchbay (#671)"
 podman unshare chown 0:0 "$(podman volume inspect --format '{{.Mountpoint}}' patchbay-requests)"
@@ -820,9 +826,10 @@ networks_made() { podman network inspect --format '{{.Name}} {{.Created}}' patch
 made=$(networks_made)
 signed_in || fail "the password doesn't sign in after a restore"
 
-step "refresh the units, as the guide does: remove the old ones, extract, daemon-reload, restart"
+step "refresh the units, as the guide does: stop, remove the old ones, extract, daemon-reload, start"
+stop_stack
 install_bundle "$new_bundle" 1
-sctl restart patchbay || { sctl status patchbay --no-pager || true; fail "systemctl restart patchbay failed after the refresh"; }
+sctl start patchbay || { sctl status patchbay --no-pager || true; fail "systemctl start patchbay failed after the refresh"; }
 stack_up
 [ "$(networks_made)" = "$made" ] || fail "a restart replaced a network that existed: $(networks_made), was $made"
 signed_in || fail "the password doesn't sign in after the refresh"
