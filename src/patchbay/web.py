@@ -53,7 +53,8 @@ from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settin
 from .place import device_label, unmanaged_label
 from .timefmt import local_time, local_zone
 from .words import counted, role_label
-from .normalize import Aliases, no_vlan_ports, resolve_declarations, unmanaged_feeds
+from .normalize import (Aliases, no_vlan_ports, resolve_declarations, stored_name_resolver,
+                        unmanaged_feeds)
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
@@ -677,6 +678,10 @@ def dashboard(request: Request):
         # orphan_vms is a parent that isn't a hypervisor on this page, so a
         # guest never silently disappears.
         others = other_devices(conn)
+        # up only because an SNMP error is an answer to LibreNMS (#695)
+        named = stored_name_resolver(conn)
+        silent = {named(r["hostname"]) for r in (managed_devices.engine_devices(conn) or {}).values()
+                  if r.get("hostname") and managed_devices.gave_nothing(r)}
         hyp_names = {h["name"] for h in hypervisors}
         vms_by_host: dict[str, list] = {}
         orphan_vms: list = []
@@ -747,7 +752,7 @@ def dashboard(request: Request):
                 "setup": wizard.pending(conn),
             }
         return templates.TemplateResponse(request, "dashboard.html", {
-            "gateways": gateways, "fabric": fabric, "aps": aps,
+            "gateways": gateways, "fabric": fabric, "aps": aps, "silent": silent,
             "hypervisors": hypervisors, "vms_by_host": vms_by_host,
             "orphan_vms": orphan_vms, "others": others,
             # every address of each guest, behind its "+N" (#579)
@@ -3987,6 +3992,17 @@ SNMP_USES = {"v2c": (), "noAuthNoPriv": ("user", "level"),
              "authPriv": ("user", "level", "auth_protocol", "privacy_protocol")}
 
 
+# what an add form keeps while you add a credential for it (#695): the device, and the
+# credential that it had, `again`. No secret
+AGAIN = ("again", "name", "address", "note", "login", "model")
+
+
+def _add_again(device: Mapping[str, str]) -> dict[str, str]:
+    """The form that adds a device again, from what it was. Adding it is another
+    request, through every check of an add."""
+    return device_form.settle({**device, "host": device["address"]}).form
+
+
 @app.post("/settings/devices/credential")
 def devices_credential_add(request: Request, _: None = Depends(_device_editor),
                            f: dict[str, str] = Depends(_rule_form)):
@@ -3998,12 +4014,20 @@ def devices_credential_add(request: Request, _: None = Depends(_device_editor),
              if k in ("name", "version", "user", "level", "auth_protocol", "privacy_protocol",
                       "note")}
 
+    # the add form that was beside this one, for a device to add again (#695)
+    device = {k: f.get(f"add_{k}", "").strip() for k in AGAIN} if f.get("add_again") else None
+    fix = f.get("for", "").strip()      # a device whose credential this is to replace
+
     def refused(why: str, at: str = "", **view) -> Response:
         error = f"Nothing was saved. {why}"
-        shown = {} if _in_setup(back) else _refill({}, ())      # setup's screen has it all
-        if _in_setup(back) or shown:
+        typed["for"] = fix
+        if device:
+            view |= _refill_device(_add_again(device), back)
+        shown = {} if device or _in_setup(back) else _refill({}, ())      # setup's screen has it all
+        if _in_setup(back) or shown or view.get("typed"):
             view["snmp_typed"] = {**typed, "at": at, "why": error}
-        return _device_page(request, 400, part="snmp", heading="SNMP credential not added",
+        part = "switch" if device and back == wizard.path("neighbors") else "snmp"
+        return _device_page(request, 400, part=part, heading="SNMP credential not added",
                             back=back, error=error, **shown, **view)
 
     uses = SNMP_USES.get("v2c" if typed.get("version") == "v2c" else typed.get("level", ""), ())
@@ -4031,6 +4055,12 @@ def devices_credential_add(request: Request, _: None = Depends(_device_editor),
 
     if why := _device_change(request, edit, {entry["name"]: secret}):
         return refused(why, snmp_same=entry["name"])
+    if device:
+        return _device_page(request, part="switch", heading="Add it again", back=back,
+                            said=f"Saved the SNMP credential {entry['name']}.",
+                            **_refill_device(_add_again({**device, "snmp": entry["name"]}), back))
+    if fix and not back:        # back to what it is for, which says the next step
+        return _see(settings_nav.url("devices"))
     return Response(status_code=303, headers={"Location": f"{back}?saved=snmp#devices" if back
                                               else settings_nav.url("snmp_credentials")})
 
@@ -4318,8 +4348,11 @@ def _refill_device(f: dict[str, str], back: str | None, at: str = "", why: str =
         view.setdefault("fix", _new_secret_boxes(f["new_secret"]))
         view["fix_again"] = any(f.get(k) for k in NEW_SECRET.values())
     shown = _refill(f, ("host", "name", "address", "snmp", "note", "pick", "neighbor",
-                       "neighbor_name",
+                       "neighbor_name", "again",
                        *device_form.MARKERS, *LOGIN_FIELDS), next=back, **view)
+    if shown:       # adding again a device that gave nothing (#695): the credential that it had
+        shown["again"] = next((c for c in shown["dv"]["credentials"]
+                               if c["name"] == f.get("again")), None)
     # an error goes beside its field (#683), if the form shows that one
     if shown and at and (at not in NEW_SECRET.values() or shown.get("fix")) and (
             at != "snmp" or len(shown["dv"]["usable"]) > 1):
@@ -4580,8 +4613,11 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         # the screen says what was added, and the next step is on it
         return _see(f"{back}?{urlencode({'added': entry['name']})}"
                     f"#{'devices' if back == wizard.path('device') else 'neighbors'}")
-    nothing = managed_devices.likely_cause(credential) if managed_devices.gave_nothing(found) \
-        else ""
+    nothing = None
+    if managed_devices.gave_nothing(found):
+        rows = _refill({}, ()).get("dv", {}).get("devices", ())
+        nothing = next((d for d in rows if d["name"] == entry["name"] and d["nothing"]),
+                       {**entry, "nothing": {"cause": managed_devices.likely_cause(credential)}})
     said = "" if nothing else (f"Added {entry['name']} at {entry['address']} to the monitoring "
                                "engine, which monitors it by that address.")
     if wants and not unsaved:
@@ -4589,7 +4625,7 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
                  "Settings > Devices says how its first backup went.")
     return _device_page(request, part="switch", back=back, said=said.strip(),
                         heading="Added, without details" if nothing else "Device added",
-                        found=None if nothing else found, nothing={**entry, "nothing": nothing} if nothing else None,
+                        found=None if nothing else found, nothing=nothing,
                         error=f"Its config backup login wasn't saved: {unsaved} Give it one "
                               "on Settings, under Devices." if unsaved else None)
 
@@ -4616,8 +4652,10 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
     if device is None:
         return _device_page(request, 409, heading="Device not deleted", back=back,
                             error="That device isn't on the list anymore.")
+    login = next((e for e in doc.get("device_logins", ()) if e["device"] == name), None)
     if f.get("confirmed") != "yes":
         return _device_page(request, heading=f"Delete {name}?", confirm=device, back=back, again=again,
+                            login=login["login"] if login else None,
                             deletes=managed_devices.DELETES)
 
     def edit(doc: dict) -> dict:
@@ -4642,20 +4680,21 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
             f"Deleted {name} from patchbay. The monitoring engine didn't have it.")
     if not again:
         return _device_page(request, heading="Device deleted", back=back, said=said)
-    # only the form: adding it is another request, through every check of an add
-    login = next((e for e in doc.get("device_logins", ()) if e["device"] == name), {})
-    form = device_form.settle({"host": device["address"], "name": name,
-                               "address": device["address"], "note": device.get("note", ""),
-                               "login": login.get("login", ""), "model": login.get("model", "")}).form
-    credential = next((e for e in doc.get("snmp_credentials", ())
-                       if e["name"] == device.get("snmp")), {})
-    if credential.get("version") == "v2c":      # another community may be all that it needs
-        form |= {"snmp": credential["name"], "new_secret": credential["name"]}
-    return _device_page(request, part="switch", heading="Add it again", back=back,
-                        said=f"{said} Check the SNMP credential, and add the device again.",
-                        **_refill_device(form, back, snmp_in_use=any(
-                            d.get("snmp") == form.get("snmp") for d in doc["devices"]
-                            if d["name"] != name)))
+    form = {"again": device.get("snmp", ""), "name": name, "address": device["address"],
+            "note": device.get("note", "")}
+    if login:
+        said += (f" The config backup login {login['login']} is still saved: give it to the device "
+                 "again.")
+        form |= {"login": login["login"], "model": login["model"]}
+    form = _add_again(form)
+    view = _refill_device(form, back)
+    if was := view.get("again"):
+        fits = was["higher"] if was["higher"] else [was["name"]]
+        view["typed"]["snmp"] = fits[0] if len(fits) == 1 else ""
+        if not was["v3"]:       # another community may be all that it needs
+            view["fix"] = _new_secret_boxes(was["name"])
+            view["snmp_in_use"] = bool(was["used"])
+    return _device_page(request, part="switch", heading="Add it again", back=back, said=said, **view)
 
 
 def _devices_back(name: str, said: str) -> Response:

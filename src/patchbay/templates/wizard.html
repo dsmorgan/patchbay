@@ -92,7 +92,8 @@ here, and everything on these screens is on Settings too.</p>
     out of exports.</p>
   {% endif %}
   {% if dv.editable %}
-  {% set adder_open = not dv.credentials %}
+  {% set adder_open = not dv.credentials or request.query_params.get("credential") == "new" or (again and again.add_first) %}
+  {% set want_v3 = request.query_params.get("credential") == "new" %}
   {% include "_snmp_credential_form.html" %}
   {% endif %}
   </div>
@@ -108,7 +109,7 @@ here, and everything on these screens is on Settings too.</p>
       <td class="wrap" data-l="In the engine">{% if d.missing or d.late %}{{ chipped(d.engine) }}{% else %}{{ d.engine }}{% endif %}</td></tr>
     {% endfor %}</tbody>
   </table></div>
-  {% for d in dv.devices if d.nothing and dv.editable %}{{ gave_nothing(d, "#step-snmp", next) }}{% endfor %}
+  {% for d in dv.devices if d.nothing and dv.editable %}{{ gave_nothing(d, next) }}{% endfor %}
   {% endif %}
   {{ told("switch") }}
   {% if dv.editable and dv.usable %}
@@ -186,7 +187,7 @@ here, and everything on these screens is on Settings too.</p>
 <p class="help">patchbay lists these once the monitoring engine has read your switch and patchbay has
   polled it: usually within {{ poll_minutes + 10 }} minutes of the add. You don't have to wait for the list:
   go on, and come back to it from Settings.</p>
-{% if added and added.nothing %}{{ gave_nothing(added, wizard_base ~ "/device#step-snmp", next) }}
+{% if added and added.nothing %}{{ gave_nothing(added, next) }}
 {% elif added %}
 <p role="status" class="said answer">Added {{ added.name }} at {{ added.address }}. The monitoring engine checked it over SNMP, and reads it from now on.
   {% if added.name not in logins.by_device %}<a href="{{ wizard_base }}/device#logins">Give it a config backup login</a> if you want one.{% endif %}</p>
@@ -194,9 +195,10 @@ here, and everything on these screens is on Settings too.</p>
 {% if part == "switch" %}
 <section class="set" id="adding" aria-labelledby="h-adding">
   <h3 id="h-adding">{% if typed and typed.neighbor_name %}Add {{ typed.neighbor_name }}{% else %}Add a device{% endif %}</h3>
-  {% if error and not (typed or {}).at %}<p role="alert" class="warn answer">{{ error | code }}{% if adopt_later %} <a href="{{ settings_url('devices') }}">Open Devices</a>{% endif %}</p>{% endif %}
+  {% if error and not (snmp_typed or typed or {}).at %}<p role="alert" class="warn answer">{{ error | code }}{% if adopt_later %} <a href="{{ settings_url('devices') }}">Open Devices</a>{% endif %}</p>{% endif %}
   {% if said %}<p role="status" class="said answer">{{ said }}</p>{% endif %}
-  {% if typed %}{% set setup = true %}{% include "_device_add_form.html" %}{% endif %}
+  {% if typed %}{% set setup = true %}{% include "_device_add_form.html" %}
+  {% if again %}{% set adder_open = again.add_first %}{% include "_snmp_credential_form.html" %}{% endif %}{% endif %}
 </section>
 {% endif %}
 {% if poll_result == "done" %}

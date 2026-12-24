@@ -29,7 +29,7 @@ import json
 import logging
 import re
 import sqlite3
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 import httpx
@@ -147,22 +147,25 @@ def gave_nothing(row: Mapping[str, Any]) -> bool:
             and name_key(row.get("sysName")) in ("", name_key(row.get("hostname"))))
 
 
-def likely_cause(credential: Mapping[str, Any] | None) -> str:
+def likely_cause(credential: Mapping[str, Any]) -> str:
     """Why a device with this SNMP credential may tell the engine nothing."""
-    if credential is None:
-        return "Check its SNMP credential."
     name, level = credential["name"], credential.get("level")
     if credential["version"] == "v2c":
         return (f"The likely cause is the community of the SNMP credential {name}, which may read "
-                "too little. Let it read everything on the device, or delete the device here and "
-                "add it again with another community.")
+                "too little.")
     if level != "authPriv":
         return (f"The likely cause is the level of the SNMP credential {name}, {level}: a device "
-                "that requires a higher one, such as authPriv, answers only with an error. Add an "
-                "SNMP credential with the level that the device requires, and then delete the "
-                "device here and add it again with that one.")
+                "that requires a higher one, such as authPriv, answers only with an error.")
     return (f"The likely cause is what the user {credential['user']} of the SNMP credential {name} "
             "may read, which can be too little: on the device, check the user's group and its view.")
+
+
+def _higher(credential: Mapping[str, Any], others: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The SNMPv3 credentials with a higher level than this one's."""
+    if credential["version"] == "v2c":
+        return []
+    levels = store.SNMP_LEVELS[:store.SNMP_LEVELS.index(credential["level"])]
+    return [e["name"] for e in others if e.get("level") in levels]
 
 
 def _no_answer(e: httpx.HTTPError) -> str:
@@ -574,7 +577,15 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                     "needs": bool(store.snmp_parts(e)),
                     "parts": [(p, PART_LABELS[p]) for p in store.snmp_parts(e)], "used": used.get(e["name"], 0)}
                    for e in doc.get("snmp_credentials", ())]
-    rows, by_name = [], {e["name"]: e for e in doc.get("snmp_credentials", ())}
+    # what to do about a device that gave nothing (#695), by its credential: the likely cause,
+    # those with a higher level, and whether the level is the cause and there is none yet
+    usable = [c["name"] for c in credentials if c["saved"] or not c["needs"]]
+    for c, e in zip(credentials, doc.get("snmp_credentials", ())):
+        c["cause"], c["v3"] = likely_cause(e), e["version"] == "v3"
+        c["higher"] = _higher(e, (o for o in doc["snmp_credentials"] if o["name"] in usable))
+        c["add_first"] = c["v3"] and e["level"] != "authPriv" and not c["higher"]
+    by_name = {c["name"]: c for c in credentials}
+    rows = []
     since, now = store.paused_since(conn), db.now()
     done = {name_key(k): e["done"] for k, e in _refusals(conn, BUSY_KEY).items()
             if isinstance(e.get("done"), (int, float))}
@@ -617,8 +628,8 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         rows.append({**d, "engine": engine, "late": late, "missing": there is None and "snmp" in d
                      and name_key(d["name"]) not in new,
                      "paused": paused, "mismatch": mismatch,
-                     # why it may have told the engine nothing (#695), or empty
-                     "nothing": likely_cause(by_name.get(d.get("snmp"))) if nothing else "",
+                     # it told the engine nothing (#695): its credential's row
+                     "nothing": by_name.get(d.get("snmp"), {}) | {"yes": True} if nothing else None,
                      "since": since.get(("devices", d["name"])) if paused else None})
     editable = managed(settings) and signed_in
     # a LibreNMS source that you typed takes the stack's engine's place (#539)
@@ -629,7 +640,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     return {"managed": managed(settings), "replaced": replaced, "starting": starting, "signed_in": signed_in,
             "editable": editable,
             "credentials": credentials, "devices": rows,
-            "usable": [c["name"] for c in credentials if c["saved"] or not c["needs"]],
+            "usable": usable,
             "versions": store.SNMP_VERSIONS, "levels": store.SNMP_LEVELS,
             "auth": store.SNMP_AUTH, "privacy": store.SNMP_PRIVACY, "deletes": DELETES}
 

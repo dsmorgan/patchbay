@@ -489,20 +489,88 @@ def test_a_device_that_gives_no_name_and_no_type_isnt_a_success(client, stack, m
         assert steps_done(page) == [1] and "needs a look" in step(page, 2)[1]
         assert "Your first switch done" not in said
     assert "gave no system name and no type" in text(client.get("/settings/devices").text)
+    assert "up to about an hour" in said
     # it is corrected from there: the deletion asks first, and the form comes back filled in
     r = send(client, page, "/settings/devices/remove")
     assert r.status_code == 200 and "Delete sw1.example.net?" in r.text and stack.devices
     stack.nothing = False
-    v3_credential(client, name="better")
     r = send(client, r.text, "/settings/devices/remove")
     assert r.status_code == 200 and not stack.devices and "Deleted sw1.example.net" in text(r.text)
+    # it says what it had, also after a lookup, and takes another credential beside it
+    for page in (r.text, client.post("/settings/devices/add", headers=SAME, data=next(
+            f for f in forms(r.text, "/settings/devices/add")).filled(("do", "lookup"))).text):
+        assert "Last time, with core: SNMP v3, user monitor, noAuthNoPriv, the device gave" in text(page)
+        assert "The likely cause is the level of the SNMP credential core" in text(page)
+        assert re.search(r'<option value="core" selected>core: SNMP v3[^<]*noAuthNoPriv', page)
+        assert '<details class="adder" id="add-snmp" open>' in page and '<option value="v3" selected>' in page
+    new = {"name": "better", "version": "v3", "user": "monitor", "level": "authPriv",
+           "auth_password": AUTH_PW, "privacy_password": "short"}
+    r = send(client, r.text, "/settings/devices/credential", **new)
+    assert r.status_code == 400 and wrong(r.text)[0] == "privacy_password" and AUTH_PW not in r.text
+    r = send(client, r.text, "/settings/devices/credential", **new | {"privacy_password": PRIV_PW})
+    assert r.status_code == 200 and "Saved the SNMP credential better." in text(r.text)
+    assert PRIV_PW not in r.text and re.search(r'<option value="better" selected>', r.text)
     sent = len(stack.posts())
-    r = send(client, r.text, "/settings/devices/add", snmp="better")
+    r = send(client, r.text, "/settings/devices/add")
     assert len(stack.posts()) == sent + 1 and stack.posts()[-1]["authlevel"] == "authPriv"
     assert (stack.posts()[-1]["hostname"], stack.posts()[-1]["overwrite_ip"]) == (
         DEVICE["name"], DEVICE["address"])
     page = client.get(r.headers["location"]).text if back else r.text
     assert "gave no system name" not in text(page) + text(client.get("/settings/devices").text)
+
+
+def test_the_next_step_is_another_credential_until_one_would_fit(client, stack, monkeypatch):
+    v3_credential(client, level="noAuthNoPriv")
+    credential(client)          # a v2c one has no level that could fit
+    says_nothing(monkeypatch, stack)
+    add(client, **{**DEVICE, "snmp": "core"})
+    main = r'<a class="go" href="([^"]+)">Add an SNMP credential</a>'
+    setup, settings = client.get(SWITCH).text, client.get("/settings/devices").text
+    for page in (setup, settings):
+        assert re.search(main, page) and '<button type="submit" class="lk">Delete it and add' in page
+        form = client.get(re.search(main, page)[1].partition("#")[0]).text
+        assert '<details class="adder" id="add-snmp" open>' in form
+        assert '<option value="v3" selected>' in form
+    # from Settings, the save leads back to the device, which says the next step
+    r = send(client, form, "/settings/devices/credential", name="better", user="monitor",
+             auth_password=AUTH_PW, privacy_password=PRIV_PW)
+    assert r.status_code == 303 and r.headers["location"].startswith("/settings/devices")
+    page = client.get(r.headers["location"]).text
+    assert not re.search(main, page) and "add it again with better." in text(page)
+    assert '<button type="submit" class="go">Delete it and add' in page
+    r = client.post("/settings/devices/remove", headers=SAME, data={
+        "name": DEVICE["name"], "again": "yes", "confirmed": "yes"})
+    assert re.search(r'<option value="better" selected>', r.text)
+
+
+def test_a_deletion_says_what_happens_to_the_backup_login(client, stack):
+    added(client)
+    assert "config backup login" not in text(client.post(
+        "/settings/devices/remove", headers=SAME, data={"name": DEVICE["name"]}).text)
+    r = client.post("/settings/devices/login", headers=SAME, data={
+        "device": DEVICE["name"], "login": login_view.NEW, "login_name": "backup",
+        "login_user": "ro", "password": LOGIN_PW, "model": "ios", "next": SWITCH})
+    assert r.status_code == 303, text(r.text)
+    ask = {"name": DEVICE["name"], "again": "yes", "next": SWITCH}
+    r = client.post("/settings/devices/remove", headers=SAME, data=ask)
+    assert "The device also loses its config backup login, backup" in text(r.text)
+    assert "The login itself stays saved" in text(r.text)
+    r = client.post("/settings/devices/remove", headers=SAME, data={**ask, "confirmed": "yes"})
+    assert "The config backup login backup is still saved: give it to the device again." in text(r.text)
+    assert LOGIN_PW not in r.text
+
+
+def test_the_overview_says_that_a_device_gives_no_details(client, stack, monkeypatch):
+    with db.connect(stack.path) as c:
+        for name in ("sw1", "nas1"):
+            db.upsert_device(c, name=name, source="librenms", status="up")
+        db.save_raw(c, source="librenms", endpoint="devices", payload=[
+            {"hostname": "sw1", "sysName": "sw1", "os": "generic"},
+            {"hostname": "nas1", "sysName": "nas1", "os": "dsm"}])
+        c.commit()
+    page = client.get("/").text
+    assert text(page).count("but it gives no details over SNMP") == 1
+    assert "but it gives no details" in page.split("/device/sw1")[1].split("</tr>")[0]
 
 
 def test_a_community_that_reads_too_little_is_corrected_on_the_same_form(client, stack, monkeypatch):
