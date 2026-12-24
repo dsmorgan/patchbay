@@ -33,14 +33,20 @@ def resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
 def same_box(conn: sqlite3.Connection) -> Callable[[str], str | None]:
     """A function that gives the other record of a device that already has a role:
     one box under two names, such as a firewall that its own source calls by its
-    address. With a role on both, it's on the map, and alerts, twice."""
+    address. With a role on both, it's on the map, and alerts, twice. Two devices
+    that one source lists at one address are two boxes behind a port forward."""
     from .normalize import NETWORK_ROLES
 
     shown = db.stated_at(conn, guessed=True)
-    roles = dict(conn.execute("SELECT name, role FROM devices"))
-    address = dict(conn.execute("SELECT name, mgmt_ip FROM devices"))
-    return lambda name: min((n for n in db.shown_elsewhere(shown, address.get(name), {name})
-                             if roles[n] in NETWORK_ROLES), default=None)
+    rows = {r[0]: r for r in conn.execute("SELECT name, role, mgmt_ip, source FROM devices")}
+
+    def other(name: str) -> str | None:
+        if name not in rows:
+            return None
+        _, _, address, source = rows[name]
+        return min((n for n in db.shown_elsewhere(shown, address, {name})
+                    if rows[n][1] in NETWORK_ROLES and rows[n][3] != source), default=None)
+    return other
 
 
 def doubled(conn: sqlite3.Connection) -> Callable[[str], str | None]:

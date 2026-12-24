@@ -1111,6 +1111,7 @@ ALLOWED = {
     "config_view.py:unread_nodes": _BACKUP,
     "db.py:SCHEMA": "the fdb table's default, from when only LibreNMS wrote it",
     "db.py:init": "the fdb table's default, in a migration",
+    "db.py:stated_at": "only LibreNMS's roles are worked out, not stated (#681)",
     "db.py:upsert_interface": _PORTS,
     "debug_proxy.py:ROUTES": _ENGINE,
     "device_view.py:BACKED_UP_SOURCES": _BACKUP,

@@ -671,6 +671,7 @@ class Known:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
         self._resolve = declared_name_resolver(conn)
+        self._role_of = chosen_roles.resolver(conn)
         self.doubled = chosen_roles.doubled(conn)
         self._ids = {r[0]: r[1] for r in conn.execute("SELECT name, id FROM devices")}
         self._hosts: dict[str, str] = {}
@@ -689,9 +690,10 @@ class Known:
             "SELECT vid FROM port_vlans WHERE device = ? AND interface = ? "
             f"AND source NOT IN ({marks(made)})", (device, port, *made))}
 
-    def own_name(self, name: str) -> str | None:
-        """The name patchbay has for what someone calls `name`, or None."""
-        own = self._resolve(name)
+    def own_name(self, name: str, *, role: bool = False) -> str | None:
+        """The name patchbay has for what someone calls `name`, or None. `role`:
+        in a device role, which finds its device its own way."""
+        own = (self._role_of if role else self._resolve)(name)
         if own in self._ids:
             return own
         return next((n for n in (own, canonical_name(own), canonical_name(name))
@@ -762,7 +764,7 @@ def lookup(conn: sqlite3.Connection, name: str) -> dict[str, Any]:
 # --- the page ------------------------------------------------------------------------
 
 def _cell(kind: Text, value: Any, known: Known, networks: dict[str, str],
-          own_name: bool) -> dict[str, Any]:
+          own_name: bool, role: bool = False) -> dict[str, Any]:
     """One field of an entry: its text, and a note on a name that patchbay
     doesn't know. That is no mistake by itself: people declare what patchbay
     can't discover."""
@@ -781,7 +783,7 @@ def _cell(kind: Text, value: Any, known: Known, networks: dict[str, str],
             return {**cell, "tag": "port not discovered"}
         return cell
     if isinstance(kind, Device) and not isinstance(kind, OtherName):
-        own = known.own_name(value)
+        own = known.own_name(value, role=role)
         if own and own != value and own_name:
             return {"text": value, "tag": f"patchbay calls it {own}", "warn": True}
         return {"text": value, **({} if own else {"tag": "not discovered"})}
@@ -860,7 +862,8 @@ def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
         ordered, entries = store.SETTINGS[name].ordered, doc.get(name, [])
         rows = []
         for rid, e in zip(row_ids(name, entries), entries):
-            cells = [_cell(f.input, e.get(k), known, networks, t.own_name)
+            cells = [_cell(f.input, e.get(k), known, networks, t.own_name,
+                           role=name == "device_roles")
                      for k, f in t.fields.items()]
             if name == "internet" and "port" not in e and (landed or e is not entries[0]):
                 cells[1] = {"text": "", "tag": "not on the map: add its port", "warn": True}

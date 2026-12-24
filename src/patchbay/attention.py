@@ -1174,9 +1174,12 @@ def _chosen_role_missing(conn, settings, checked: list[str],
     except store.DeclarationReadError:
         return []
     entries = doc.get("device_roles", [])
+    # one that waits for something on Settings has no device to bring
+    due = {*(configured_sources(settings) if settings is not None else ())} \
+        - set(db.waiting_sources(conn))
     if not entries or not fresh or any(f.stale for f in fresh.values()) \
-            or set(configured_sources(settings) if settings is not None else ()) - set(fresh) \
-            or not db.last_poll_was_complete(conn) or stack_health.awaited(conn, doc, settings):
+            or due - set(fresh) or not db.last_poll_was_complete(conn) \
+            or stack_health.awaited(conn, doc, settings):
         return []
     checked.append("every chosen role has a device")
     names, resolve = {r[0] for r in conn.execute("SELECT name FROM devices")}, \
