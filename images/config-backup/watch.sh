@@ -16,7 +16,9 @@
 #   device list and keeps each device's last backup time. The list is the
 #   one that Oxidized reads (`reads`): with patchbay's config, the engine's
 #   copy of router.db, which holds the devices with a recorded SSH host key
-#   (hostkeys.rb, #425).
+#   (hostkeys.rb, #425). A device whose login, model, or address changed
+#   leaves that copy for a moment and comes back, so Oxidized tries it at
+#   once (#682): it would keep the last run of a device that stayed.
 #
 # It never reads a password into a log line, never writes either file, and
 # sends nothing over the network.

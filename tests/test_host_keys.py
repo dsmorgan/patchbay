@@ -769,6 +769,16 @@ def _ask_again(folder):
     path.write_text(json.dumps(doc))
 
 
+def _hold_over(folder):
+    """The seconds that a device whose line changed stays out, gone by."""
+    path = folder / "hostkeys" / "state.json"
+    doc = json.loads(path.read_text())
+    for info in doc["devices"].values():
+        if "listed" in info:
+            info["listed"] -= 15
+    path.write_text(json.dumps(doc))
+
+
 @needs_ruby
 def test_a_request_that_expects_a_key_records_only_that_one(tmp_path):
     """#460: the key that Oxidized refused, which the operator confirmed, is
@@ -1329,6 +1339,8 @@ def test_a_symlink_at_a_temporary_name_is_removed_not_followed(tmp_path):
     for name in ("known_hosts.tmp.1", "router.db.tmp.2", "state.json.tmp.3"):
         (folder / "hostkeys" / name).symlink_to(target)
     (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u2", SECRET, "nil")))
+    run()
+    _hold_over(folder)      # a changed line stays out for a moment (#682)
     run()
     assert target.read_text() == "someone else's file\n"
     assert sorted(p.name for p in (folder / "hostkeys").iterdir()) == [

@@ -56,8 +56,21 @@
 #   name no key to forget (`keys` empty): it then only sets what to record.
 #   The engine of an earlier release ignores `expect`, and skips a request
 #   with no keys.
+# - When a device's line changes (its address, model, user, password, or
+#   enable password), it leaves the device out of hostkeys/router.db for HOLD
+#   seconds, then puts the new line in (#682). Oxidized keeps a device's last
+#   run through a reload, a failed one too, and would try it again only at its
+#   next round. A device that left its list and came back has no last run, so
+#   Oxidized tries it at once. One change makes one try: the engine compares
+#   the lines, never how a run went, so a login that the device refuses again
+#   waits for the next round, as any other.
+#   Oxidized tries no other device, with one exception of its own, at any
+#   reload of its list: it forgets a run in progress, so it tries that device
+#   once more when the run ends.
 # - It says how each device stands in hostkeys/state.json, which patchbay
-#   reads.
+#   reads. A device's `listed` is when the engine last put it, or its changed
+#   line, in Oxidized's list: a run that ended before it says nothing about
+#   the login that the device has now. `held` marks one that stays out.
 #
 # The folder hostkeys/ is the engine's user's, mode 2750, so patchbay's
 # group reads known_hosts and state.json (mode 0640). Its copy of the list
@@ -105,6 +118,10 @@ class PatchbayHostKeys
   FETCH_MAX = 20      # seconds for one key exchange
   EXPECT_MAX = 20     # ...and for all the other key types of a device that expects one (#460)
   EVERY = 10          # seconds between passes
+  # seconds that a device whose line changed stays out of Oxidized's list
+  # (#682): more than the watcher (watch.sh) takes to see it gone, on a slow
+  # host too
+  HOLD = 15
   BATCH = 64          # devices asked at once
   # devices asked in one pass: BATCH at once, each within FETCH_MAX seconds,
   # or FETCH_MAX + EXPECT_MAX for one that expects a key, so a pass ends
@@ -621,6 +638,8 @@ class PatchbayHostKeys
     models = known_models(state, now)
     listed, odd = sort_out(devices, models)
     lines = known_lines
+    @copy = keyed_lines
+    @listing = {}
     seen = state['devices'].is_a?(Hash) ? state['devices'] : {}
     forgotten = state['forgotten'].is_a?(Hash) ? state['forgotten'] : {}
     tried = {}
@@ -744,19 +763,57 @@ class PatchbayHostKeys
     kept
   end
 
+  # name => its line in the engine's copy of the list, as the last pass left
+  # it: what Oxidized has of each device
+  def keyed_lines
+    text = read_file(@keyed, LIST_MAX, own: true).to_s
+    text.split("\n").reject { |l| l.empty? || l.start_with?('#') }.to_h { |l| [l.split("\t", 2).first, l] }
+  rescue SystemCallError, Refused
+    {}
+  end
+
+  # When the engine put the device NAME, with this LINE, in Oxidized's list,
+  # and whether the device stays out of it for now, as its line changed under
+  # HOLD seconds ago (#682): [epoch or nil, held]. HAS: the engine has its
+  # host key, so it can be in the list. INFO: the device in the last
+  # state.json: `listed`, and `held` while its line stays out.
+  # A pass saves twice: the second time, a line that is the same as the first
+  # time keeps its answer.
+  def listing(name, line, has, info, now)
+    prior, at, held = @listing[name]
+    return [at, held] if prior == line && (held || @copy.key?(name))
+
+    info = info.is_a?(Hash) ? info : {}
+    was, out = prior ? [at, held] : [info['listed'], info['held'] == true]
+    at, held = if @copy.key?(name) && @copy[name] != line
+                 say "the login, model, or address of #{name} changed: Oxidized tries it again"
+                 [now, true]
+               elsif @copy.key?(name) then [was, false]
+               elsif out && was.is_a?(Integer) && (0...HOLD).cover?(now - was) then [was, true]
+               else [has ? now : nil, false]
+               end
+    @listing[name] = [line, at, held]
+    [at, held]
+  end
+
   def save(listed, odd, models, lines, seen, tried, forgotten, mounted, now)
     keys = index(lines)
+    held = []
     since = {}
     seen.each do |name, info|
       since[[name, info['address']]] = info['since'] if info.is_a?(Hash) && info['since'].is_a?(Integer)
     end
     devices_state = {}
-    listed.each do |name, address, _|
+    listed.each do |name, address, line|
       has = keys.key?(host(address))
       entry = { 'address' => address, 'state' => has ? 'recorded' : 'waiting' }
       prior = seen[name].is_a?(Hash) && seen[name]['state'] == 'recorded' && seen[name]['address'] == address
       entry['since'] = (prior && since[[name, address]]) || now if has
       entry['tried'] = tried[[name, address]] if tried[[name, address]]
+      at, hold = listing(name, line, has, seen[name], now)
+      entry['listed'] = at if at.is_a?(Integer)
+      entry['held'] = true if hold
+      held << name if hold
       # the key that the device presented and the engine declined, while a
       # request still expects another (#460)
       want = @expected && @expected[host(address)]
@@ -773,10 +830,11 @@ class PatchbayHostKeys
     end
 
     write(@known, lines.map { |l| "#{l}\n" }.join, 0o640)
-    keyed = listed.select { |_, a, _| keys.key?(host(a)) }
+    keyed = listed.select { |n, a, _| keys.key?(host(a)) && !held.include?(n) }
     head = "#{MARK}\n# The config backup engine writes this copy of router.db: the devices whose SSH\n" \
            "# host key it has recorded. Oxidized reads it.\n"
     write(@keyed, head + keyed.map { |_, _, l| "#{l}\n" }.join, 0o400)
+    @copy = keyed.to_h { |n, _, l| [n, l] }
     doc = { 'format' => 1, 'requests' => mounted, 'devices' => devices_state, 'forgotten' => forgotten,
             'models' => models }
     doc['local_models'] = @checked if @checked

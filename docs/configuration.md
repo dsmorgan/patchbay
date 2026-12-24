@@ -1232,8 +1232,43 @@ change. The list has each device's name, address, model, user name, and
 password, so Oxidized connects by address and keeps backing up while DNS is
 down. The config names no secret. Both files are mode 0440 in the engine's
 group, so only the engine's user and patchbay can read them. The engine picks
-up a change by itself within a few seconds. While the list has no device, the
+up a change by itself within a few seconds, and tries each device whose login,
+model, or address changed again within a minute or so. While the list has no device, the
 engine stops Oxidized and waits, instead of restarting it in a loop.
+
+##### When a backup fails
+
+**Configs**, **Settings** > **Devices**, **Ops**, and setup say why a device has
+no good backup, with a link to what to fix. A device says **backing up** only
+once its last backup succeeded, and **waiting for its first backup** before its
+first try.
+
+| What it says | What to check |
+|---|---|
+| The device refused the login | The login's user name and password, and that the device accepts a password over SSH: some take only a key, or only the keyboard-interactive method. |
+| The engine signed in, and then the device stopped answering | The enable password, then the model. Oxidized can't tell a refused enable password from a wrong model or a slow device. |
+| The engine signed in, but didn't recognize the device's prompt | The model. |
+| The engine has no such model | The model. |
+| The device refused the connection on port 22, or the engine couldn't reach it | That the device is on, that SSH is on, and the address. |
+| The device didn't answer in time | The same, and any firewall between them. |
+| Its SSH host key changed | The new key, under [SSH host keys](#ssh-host-keys). |
+| The device closed the connection | Its limit on sessions, then the login: the device didn't say which. |
+
+For any other error, patchbay says that it doesn't know the reason, and names the
+kind of error. The engine's log has more. For an Oxidized that you run yourself,
+patchbay knows only that a run failed.
+
+When you correct a login, a model, or an address, the engine tries only the
+devices that the change affects, once, without a restart. A login that a device
+refuses is tried again only at the engine's hourly round, after your next
+change, or when Oxidized starts, which tries every device once. So a switch that
+locks an account after a few refused logins is less likely to lock this one.
+
+There's one exception: a device that Oxidized is backing up at the moment that
+the list changes. Oxidized loses track of that run, and backs the device up once
+more after it.
+
+##### Which files patchbay writes
 
 patchbay writes these files only for the engine that the stack runs, and only
 files that it wrote itself: each starts with the line

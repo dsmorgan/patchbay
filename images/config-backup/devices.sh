@@ -132,10 +132,16 @@ usable_here() {
     fi
 }
 
+# held_here: hostkeys.rb keeps a device whose line changed out of the engine's
+# copy for now (#682), as state.json says (pretty-printed: one key to a line)
+held_here() { plain "$state" && grep -q -E '^ +"held": true,?$' "$state" 2>/dev/null; }
+
 why() { as_engine why_here; }
 why_here() {
     if early_here; then
         echo "is patchbay's, and the config beside it is from an earlier patchbay, which doesn't have Oxidized check SSH host keys: the engine waits until patchbay writes its config again, at its next poll"
+    elif [ "$(reads_here)" = "$keyed" ] && owned_here "$list" && held_here; then
+        echo "has no device for Oxidized right now: the login, model, or address of a device changed, so the engine keeps it out of Oxidized's list for about 20 seconds, then has Oxidized try it again"
     elif [ "$(reads_here)" = "$keyed" ] && owned_here "$list"; then
         echo "has no device whose SSH host key the engine has recorded yet, with a model that Oxidized has: the engine asks each device for its key on port 22, and backs it up once it has one"
     elif [ ! -e "$list" ]; then echo "does not exist"

@@ -16,8 +16,10 @@ the listener served from the folder that the two share instead:
   separated by tabs: the format (1), the name, the run's status, when it
   ended (epoch seconds), and the model's name in Oxidized. Since #425, two
   more: the error's class, such as Net::SSH::HostKeyMismatch, and the SSH
-  host key fingerprint that the error names. A reader takes the first five
-  of a line with more, as the format allows.
+  host key fingerprint that the error names. Since #682, one more: a word
+  for what the error's text says when its class doesn't, `login` for too many
+  refused logins. A reader takes the first five of a line with more, as the
+  format allows.
 - the versions and the config text: Oxidized's git repository,
   `repo/configs.git`, where the config that patchbay writes keeps it.
 
@@ -86,6 +88,7 @@ INFLATE_BUDGET = 2                               # all that one read inflates: t
 _CHUNK = 65536
 _OID = re.compile(r"[0-9a-f]{40}")
 _ERROR = re.compile(r"[A-Za-z0-9_:]{1,128}")          # a Ruby class name, as the hook keeps it
+HINTS = ("login",)                               # the words that the hook writes (#682)
 _FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")  # OpenSSH's form of a key's SHA-256
 
 
@@ -170,6 +173,7 @@ class Run(NamedTuple):
     model: str
     error: str = ""             # the error's class, "" without one (#425)
     presented: str = ""         # the host key fingerprint that the error names (#425)
+    hint: str = ""              # "login": the text says too many refused logins (#682)
 
 
 def _status(folder: int) -> dict[str, Run]:
@@ -192,11 +196,12 @@ def _status(folder: int) -> dict[str, Run]:
             if len(fields) < 5 or fields[0] != STATUS_FORMAT or fields[1] != entry:
                 continue
             _, name, status, end, model = fields[:5]
-            error, presented = (fields[5:7] + ["", ""])[:2]
+            error, presented, hint = (fields[5:8] + ["", "", ""])[:3]
             ok = end.isascii() and end.isdigit() and len(end) <= 11
             out[name] = Run(status or "never", int(end) if ok else None, model,
                             error if _ERROR.fullmatch(error) else "",
-                            presented if _FINGERPRINT.fullmatch(presented) else "")
+                            presented if _FINGERPRINT.fullmatch(presented) else "",
+                            hint if hint in HINTS else "")
     finally:
         os.close(sub)
     return out

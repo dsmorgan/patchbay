@@ -2194,7 +2194,8 @@ def test_configs_lists_a_device_once_when_two_methods_back_it_up(
     row = fw[0]
     assert "firewall API" in row and "config.xml" in row
     assert "config backup engine" in row and "OpnSense" in row
-    assert "(success)" in row and "(no_connection)" in row
+    assert "(success)" in row and "(no_connection)" not in row
+    assert "couldn&#39;t connect or sign in" in row       # in words (#682)
     assert row.index("firewall API") < row.index("config backup engine")
     assert 'href="/configs/fw1"' in row
     assert 'href="/configs/fw1.example.net"' in row

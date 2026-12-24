@@ -26,11 +26,13 @@ folder, written by the engine:
   SHA-256 fingerprint, as `ssh-keygen -l` writes it.
 - `hostkeys/state.json`: `{"format": 1, "requests": <bool>, "devices":
   {<name>: {"address": ..., "state": "recorded" | "waiting" |
-  "unknown_model", "since": <epoch>, "tried": <epoch>, "model": ...,
+  "unknown_model", "since": <epoch>, "tried": <epoch>, "listed": <epoch>, "model": ...,
   "refused": <fingerprint>, "expect": <fingerprint>}}, "forgotten": {<nonce>:
   {"name": ..., "at": <epoch>, "types": [...]}}, "models": [...]}`.
   `refused` (#460): the key that the device presented, which the engine
   declined because a forget request expects another one, `expect`.
+  `listed` (#682): when the engine last put the device, or its changed login,
+  model, or address, in Oxidized's list, which has Oxidized try it at once.
   `requests` says whether the engine sees its requests volume, and `models`
   lists the models that its Oxidized has (images/config-backup/models.rb,
   and each model/<name>.rb of the engine's folder that Oxidized's loader
@@ -148,6 +150,7 @@ class Device:
     model: str = ""
     was: tuple[str, ...] = ()
     expect: str = ""
+    listed: int | None = None       # when the engine gave Oxidized the line it has now (#682)
 
     @property
     def confirm(self) -> str:
@@ -403,8 +406,9 @@ def read(settings: Any, configs_dir: str | None = None,
         keys = tuple(known.get(_host(address), ()))
         info = devices.get(name) if isinstance(devices.get(name), dict) else {}
         since, tried = _int(info.get("since")), _int(info.get("tried"))
+        listed = _int(info.get("listed"))
         if info.get("address") != address:
-            since = tried = None        # what the engine said was about another address
+            since = tried = listed = None        # what the engine said was about another address
         run = runs.get(name)
         odd = ((models is not None and model not in models)
                or (info.get("state") == "unknown_model" and info.get("model") == model
@@ -433,7 +437,7 @@ def read(settings: Any, configs_dir: str | None = None,
             st = "unknown"
         out.append(Device(name, address, st, keys, since, tried, presented,
                           model if MODEL.fullmatch(model) else "", was,
-                          declined[1] if st == "refused" else ""))
+                          declined[1] if st == "refused" else "", listed))
     return View(tuple(out), state.get("requests") is True, writable, bool(state), problems,
                 models=models,
                 forgotten=frozenset(n for n in forgotten if isinstance(n, str)))

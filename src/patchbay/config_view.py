@@ -574,6 +574,22 @@ def backup_dot(status: str | None) -> str:
             else "down" if status in ("no_connection", "fail") else "unknown")
 
 
+# the same for a device of the managed engine (backup_state.State.state, #682)
+STATE_DOT = {"ok": "up", "first": "unknown", "again": "unknown", "waiting": "down",
+             "failed": "down"}
+
+
+def failure(status: str | None) -> str | None:
+    """A failed run in words (#682), for an Oxidized whose web API says only
+    its status, or None for one that didn't fail."""
+    from . import backup_state
+
+    if status not in ("no_connection", "timelimit", "fail"):
+        return None
+    why = backup_state.reason(status)
+    return f"{why.short[:1].upper()}{why.short[1:]}. {why.more}".rstrip()
+
+
 _DOT_RANK = {"up": 0, "unknown": 1, "down": 2}
 
 
@@ -598,8 +614,10 @@ def device_rows(nodes: list[dict], canon: set[str]) -> list[dict]:
             "node": n["name"] if n["name"] != label else None,
             "model": n.get("model"), "time": n.get("time"),
             "status": n.get("status"), "page": n["page"],
-            "unread": n.get("unread"),
-            "dot": backup_dot(n.get("status"))})
+            "unread": n.get("unread"), "state": n.get("state"),
+            "failed": None if n.get("held") or n.get("state") else failure(n.get("status")),
+            "dot": (STATE_DOT[n["state"].state] if n.get("state")
+                    else backup_dot(n.get("status")))})
     out = list(rows.values())
     for row in out:
         row["backups"].sort(key=lambda b: not b["api"])    # stable: API first

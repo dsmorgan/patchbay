@@ -275,11 +275,14 @@ def _config_backup(conn: sqlite3.Connection, settings, report: Report) -> None:
     # read one from (#425): the engine sends neither one a login. The
     # fingerprints that patchbay expected are recorded here, and a key that
     # changed without a forget request warns (#460)
-    from . import host_keys
+    from . import backup_state, host_keys
     lines: list[str] = []
     try:
         view = host_keys.read(settings, conn=conn)
         lines = host_keys.warnings(view)
+        # and each device whose login or model someone has to fix (#682)
+        lines += backup_state.warnings(
+            backup_state.read(conn, environment(), settings, view) if view else None)
         host_keys.record(conn, view)
     except sqlite3.Error as e:
         _rollback(conn)

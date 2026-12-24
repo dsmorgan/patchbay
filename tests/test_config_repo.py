@@ -902,6 +902,9 @@ def test_the_configs_pages_show_the_same_from_the_repository_and_the_api(
     config_view.forget_ox_names()
     config_view.forget_ox_texts()
     assert cb.reads_repo(load_settings())
+    # the managed engine's files also say why a run failed, and where to fix
+    # it (#682, tests/test_backup_state.py); the rest is the same
+    monkeypatch.setattr(web.backup_state, "read", lambda *a, **k: None)
     from_repo = _pages(client)
     assert from_repo.keys() == from_api.keys()
     for p in from_api:
