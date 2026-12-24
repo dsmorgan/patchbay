@@ -36,7 +36,7 @@
   {% else %}
   {% set good = c.state == "ok" and not c.nothing and not typed %}
   {% if good %}<details class="adder"><summary class="go">Edit the controller</summary>{% endif %}
-  <form method="post" action="/settings/source/controller" class="devform edbox" id="controller-form" autocomplete="off" data-was='{{ (row.inputs if row else {}) | tojson }}'>
+  <form method="post" action="/settings/source/controller" class="devform edbox" id="controller-form" autocomplete="off" data-was='{{ (dict(row.inputs, user=typed.user or "") if saved and row and typed else row.inputs if row else {}) | tojson }}'{{ " data-saved" if saved }}>
     <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="rid" value="{{ row.id if row else '' }}">
     {% if not row %}<p class="hint first">On the controller or console, make an account for patchbay: a local one, not a ui.com
       account, with <b>View Only</b> access to the Network application and without two-step sign-in.</p>{% endif %}
@@ -98,6 +98,7 @@ document.addEventListener("submit", async e => {
   if (!fresh) return;
   if (secret) {
     fresh.elements.password.value = secret;
+    if ("saved" in fresh.dataset) fresh.savedPassword = secret;     // it was just saved, so it isn't a change
     fresh.querySelector("[data-retype]")?.remove();
   }
   (fresh.querySelector("[autofocus]") ?? fresh.querySelector(`button[value=${go}]`)).focus();

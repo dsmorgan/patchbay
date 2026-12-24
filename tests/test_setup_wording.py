@@ -2,6 +2,8 @@
 wording that was wrong (#700). Every name, address, and secret is invented."""
 
 import dataclasses
+import html
+import json
 import re
 import socket
 import ssl
@@ -69,6 +71,21 @@ def test_a_test_of_an_unchanged_controller_asks_nothing(client, stack, unifi):
     r = send(client, client.get(CONTROLLER).text, "test")
     assert "Connected." in r.text and "isn't saved" not in text(r.text)
     assert "unsaved" not in forms(r.text, CONTROLLER)[0].fields
+
+
+def test_a_save_that_cannot_be_read_says_what_it_saved(client, stack, unifi):
+    """The form's script compares with data-was, so what was just saved isn't called a change."""
+    secret = "wrongCANARY"
+    answer(client, "controller")
+    page = client.get(CONTROLLER).text
+    tested = send(client, page, "test", address=unifi.url, user=USER, password=secret).text
+    assert "data-was='{}'" in tested and "data-saved" not in tested.split("<script")[0]
+    r = send(client, page, address=unifi.url, user=USER, password=secret)
+    assert "Saved, but patchbay couldn" in r.text and secret not in r.text
+    tag = re.search(r"<form [^>]*id=\"controller-form\"[^>]*>", r.text)[0]
+    was = json.loads(html.unescape(re.search(r"data-was='([^']*)'", tag)[1]))
+    assert was["user"] == USER and was["address"] == unifi.url and "password" not in was
+    assert tag.endswith(" data-saved>")
 
 
 def test_add_it_again_keeps_the_hostname_or_address_that_you_changed(client, stack, monkeypatch):

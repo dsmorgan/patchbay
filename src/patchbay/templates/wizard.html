@@ -323,7 +323,7 @@ here, and everything on these screens is on Settings too.</p>
 (() => {
   const changed = form => {
     if (form.id !== "controller-form") return window.patchbayDirty?.(form);     // _settings_script.html's
-    const was = JSON.parse(form.dataset.was);
+    const was = {password: form.savedPassword, ...JSON.parse(form.dataset.was)};
     return [...form.elements].some(i => i.name && !["hidden", "submit"].includes(i.type)
       && i.value !== (was[i.name] ?? ""));
   };
