@@ -2463,21 +2463,65 @@ def save_sightings(conn: sqlite3.Connection, *, source: str, kind: str,
 # nic_addresses kinds (#579): how the source knows the address
 ADDRESS_KINDS = ("guest", "client", "ndp", "lease")
 
+# Address scopes are shared by the address lists, drift, and the Settings
+# filters. Ranges follow RFC 1918 (IPv4 private), RFC 3927 (IPv4 link-local),
+# RFC 4291 (IPv6 link-local and global unicast), and RFC 4193 (IPv6 unique
+# local); the IANA IPv4/IPv6 Special-Purpose Address Registries are the
+# reference for ranges that are neither ordinary unicast nor one of these.
+ADDRESS_SCOPES: tuple[tuple[str, str], ...] = (
+    ("ipv4-private", "IPv4 private"),
+    ("ipv4-link-local", "IPv4 link-local"),
+    ("ipv4-public", "IPv4 public"),
+    ("ipv6-link-local", "IPv6 link-local"),
+    ("ipv6-ula", "IPv6 unique local"),
+    ("ipv6-global", "IPv6 global"),
+)
+ADDRESS_SCOPE_IDS = tuple(key for key, _ in ADDRESS_SCOPES)
+ADDRESS_SCOPE_LABELS: dict[str, str] = dict(ADDRESS_SCOPES)
+DEFAULT_DRIFT_SCOPES = tuple(
+    key for key in ADDRESS_SCOPE_IDS if "link-local" not in key)
+_V4_PRIVATE = tuple(ipaddress.ip_network(cidr) for cidr in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+_V6_ULA = ipaddress.ip_network("fc00::/7")
+
+
+def _parsed_address(raw: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    text = str(raw or "").strip().split("/", 1)[0].split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
 
 def shown_address(raw: Any) -> str | None:
     """An address worth listing, in its compressed form without a prefix
     or an IPv6 zone; None for one that doesn't parse, or that names no
-    host: link-local (fe80::/10, 169.254.0.0/16), loopback, unspecified,
-    or multicast. A link-local address is on every IPv6 interface and
-    reaches nothing beyond its link, so the lists leave them out."""
-    text = str(raw or "").strip().split("/", 1)[0].split("%", 1)[0]
-    try:
-        a = ipaddress.ip_address(text)
-    except ValueError:
-        return None
-    if a.is_link_local or a.is_loopback or a.is_unspecified or a.is_multicast:
+    host: loopback, unspecified, or multicast. Link-local addresses are
+    kept and labelled by `address_scope`, so a Settings filter can choose
+    whether the lists show them."""
+    a = _parsed_address(raw)
+    if a is None or a.is_loopback or a.is_unspecified or a.is_multicast:
         return None
     return str(a)
+
+
+def address_scope(raw: Any) -> str | None:
+    """The address scope id for an address, or None when it isn't one that
+    the lists consider (invalid, loopback, unspecified, or multicast)."""
+    a = _parsed_address(raw)
+    if a is None or a.is_loopback or a.is_unspecified or a.is_multicast:
+        return None
+    if a.version == 4:
+        if a.is_link_local:
+            return "ipv4-link-local"
+        if any(a in net for net in _V4_PRIVATE):
+            return "ipv4-private"
+        return "ipv4-public"
+    if a.is_link_local:
+        return "ipv6-link-local"
+    if a in _V6_ULA:
+        return "ipv6-ula"
+    return "ipv6-global"
 
 
 def _padded_mac(raw: Any) -> str:

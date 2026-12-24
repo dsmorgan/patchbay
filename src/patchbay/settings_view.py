@@ -25,7 +25,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Mapping
 
-from . import chosen_roles, settings_store as store
+from . import chosen_roles, db, settings_store as store
 from .attention import human_speed
 from .device_view import seen_stale
 from .link_sources import marks
@@ -217,6 +217,24 @@ class Choice(Text):
         return t[""]
 
 
+class Scopes(Text):
+    """A set of address scopes: one checkbox per scope. The default is the
+    list stored while the setting is unset."""
+    parts = db.ADDRESS_SCOPE_IDS
+
+    def __init__(self, default: tuple[str, ...]) -> None:
+        self.default = tuple(default)
+        self.options = db.ADDRESS_SCOPES
+
+    def fill(self, v):
+        chosen = set(self.default if v is None else v)
+        return {scope: "on" if scope in chosen else "" for scope in self.parts}
+
+    def read(self, t):
+        chosen = [scope for scope in self.parts if t[scope] == "on"]
+        return None if tuple(chosen) == self.default else chosen
+
+
 class Clock(Text):
     def fill(self, v):
         return {"": (v or "").zfill(5) if v else ""}      # "3:30" is a valid setting
@@ -406,6 +424,17 @@ SINGLES: dict[str, Single] = {
         "missing privilege for it.", Flag(default=True), "on",
         label="Query Dnsmasq leases",
         docs="configuration.md#opnsense-api-user-privileges"),
+    "address_scopes": Single(
+        "Show address scopes",
+        "Which address scopes the address lists show on device, client, and guest pages, "
+        "search, snapshots, and MCP. Every scope is shown by default.",
+        Scopes(db.ADDRESS_SCOPE_IDS), "all", docs="configuration.md#address-scopes"),
+    "address_drift_scopes": Single(
+        "Judge these address scopes in drift",
+        "Which address scopes count in drift and address holders. Link-local addresses "
+        "stay out of drift by default because they only reach the local link.",
+        Scopes(db.DEFAULT_DRIFT_SCOPES), "all except link-local",
+        docs="configuration.md#address-scopes"),
     "backup_schedule": Single(
         "Back up the database every day",
         "The poller backs up the database once a day into the backups folder in the data "
@@ -461,6 +490,7 @@ SINGLES: dict[str, Single] = {
 
 # the anchor and heading of each block of one-value settings
 GROUPS = (
+    ("addresses", "Address lists", ("address_scopes", "address_drift_scopes")),
     ("polling", "Polling", ("poll_interval", "librenms_discards", "librenms_pin_ips")),
     ("updates", "Updates", ("update_check",)),
     ("backups", "Backups", ("backup_schedule", "backup_at", "backup_keep")),

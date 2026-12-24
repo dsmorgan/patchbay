@@ -20,6 +20,7 @@ import json
 import math
 import re
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -667,7 +668,8 @@ def _addr_of(value: str | None):
 SIGHTING_CURRENT_S = STALE_MIN * 60
 
 
-def address_holders(conn: sqlite3.Connection) -> dict[str, dict]:
+def address_holders(conn: sqlite3.Connection,
+                    scopes: Iterable[str] | None = None) -> dict[str, dict]:
     """Who holds each observed address, as drift judges it: ip -> {mac,
     hostname, reported_hostname, last_seen, device, interface, source}.
 
@@ -688,17 +690,24 @@ def address_holders(conn: sqlite3.Connection) -> dict[str, dict]:
     current sightings of the address (#205), which drift compares with
     IPAM's: an active lease's, then a static mapping's, then the wireless
     controller's DHCP hostname field (db.save_sightings records no other);
-    None when it has none."""
+    None when it has none. With `scopes`, only addresses whose
+    `db.address_scope` is in it are considered."""
+    allowed = None if scopes is None else set(scopes)
+
+    def keep(ip: str | None) -> bool:
+        return ip is not None and (allowed is None or db.address_scope(ip) in allowed)
+
     ranks = {k: i for i, k in enumerate(db.SIGHTING_KINDS)}
     bare = len(ranks)
     eps = {r["mac"]: r for r in conn.execute("SELECT * FROM endpoints")}
     cands: dict[str, list[tuple]] = {}
     for r in conn.execute("SELECT * FROM address_sightings"):
-        cands.setdefault(r["ip"], []).append(
-            (ranks.get(r["kind"], bare), r["last_seen"] or 0, r["mac"], r["source"], 0,
-             r["hostname"]))
+        if keep(r["ip"]):
+            cands.setdefault(r["ip"], []).append(
+                (ranks.get(r["kind"], bare), r["last_seen"] or 0, r["mac"], r["source"], 0,
+                 r["hostname"]))
     for r in eps.values():
-        if r["ip"]:
+        if keep(r["ip"]):
             cands.setdefault(r["ip"], []).append(
                 (bare, r["last_seen"] or 0, r["mac"], r["source"], r["id"], None))
 
@@ -889,7 +898,7 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
         return best[1] if best else None
 
     ipam = {r["ip"]: r for r in conn.execute("SELECT * FROM ipam_addresses")}
-    observed = address_holders(conn)
+    observed = address_holders(conn, getattr(settings, "address_drift_scopes", None))
     # addresses an up device holds itself (#185): its management address
     # and its interfaces'. A firewall never sees its own addresses in ARP,
     # so without these a documented gateway address always reads unseen.

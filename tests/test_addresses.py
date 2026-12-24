@@ -32,13 +32,31 @@ def _rows(conn):
     ("192.0.2.5/24", "192.0.2.5"),
     ("2001:DB8:0:0::5", "2001:db8::5"),
     ("2001:db8::5/64", "2001:db8::5"),
-    ("fe80::5%eth0", None),            # link-local, on every IPv6 interface
-    ("169.254.10.5", None),
+    ("fe80::5%eth0", "fe80::5"),        # link-local, listed with its scope
+    ("169.254.10.5", "169.254.10.5"),
     ("::1", None), ("127.0.0.1", None), ("::", None), ("ff02::1", None),
     ("", None), (None, None), ("not an address", None),
 ])
 def test_shown_address(raw, shown):
     assert pdb.shown_address(raw) == shown
+
+
+@pytest.mark.parametrize("raw, scope", [
+    ("10.0.0.1", "ipv4-private"),
+    ("172.16.5.1", "ipv4-private"),
+    ("192.168.5.1", "ipv4-private"),
+    ("169.254.10.5", "ipv4-link-local"),
+    ("192.0.2.5", "ipv4-public"),
+    ("100.64.0.1", "ipv4-public"),       # shared address space, not RFC 1918
+    ("fe80::5", "ipv6-link-local"),
+    ("fc00::1", "ipv6-ula"),
+    ("fd12:3456::1", "ipv6-ula"),
+    ("2001:db8::1", "ipv6-global"),
+    ("::1", None), ("127.0.0.1", None), ("::", None), ("ff02::1", None),
+    ("not an address", None),
+])
+def test_address_scope(raw, scope):
+    assert pdb.address_scope(raw) == scope
 
 
 def test_save_addresses_normalizes_and_refreshes_per_mac(conn):
@@ -48,10 +66,11 @@ def test_save_addresses_normalizes_and_refreshes_per_mac(conn):
         (VM, "fe80::21%eth0", "Network adapter 1"),
         ("", "192.0.2.99"),
         ("02:00:00:00:0f:22", "198.51.100.22")])
-    assert n == 3
+    assert n == 4
     assert _rows(conn) == [
         (VM, "192.0.2.21", "guest", "vsphere", "Network adapter 1"),
         (VM, "2001:db8::21", "guest", "vsphere", "Network adapter 1"),
+        (VM, "fe80::21", "guest", "vsphere", "Network adapter 1"),
         ("02:00:00:00:0f:22", "198.51.100.22", "guest", "vsphere", None)]
     # another source's rows for the MAC are its own
     pdb.save_addresses(conn, source="opnsense", how="ndp", rows=[(VM, "2001:db8::21")])
@@ -124,22 +143,54 @@ def test_book_lists_every_source_of_each_address(conn):
     # each address says when a source last reported it
     assert all(isinstance(a.pop("last_seen"), float) for a in got)
     assert got == [
-        {"ip": "192.0.2.21", "family": "IPv4", "nic": "Network adapter 1", "shown": True,
+        {"ip": "192.0.2.21", "family": "IPv4", "scope": "ipv4-public",
+         "scope_label": "IPv4 public", "nic": "Network adapter 1", "shown": True,
          "sources": ["opnsense lease", "vsphere guest"]},
-        {"ip": "198.51.100.22", "family": "IPv4", "nic": "Network adapter 2",
+        {"ip": "198.51.100.22", "family": "IPv4", "scope": "ipv4-public",
+         "scope_label": "IPv4 public", "nic": "Network adapter 2",
          "shown": False, "sources": ["phpipam"]},
-        {"ip": "2001:db8::21", "family": "IPv6", "nic": "Network adapter 1",
+        {"ip": "2001:db8::21", "family": "IPv6", "scope": "ipv6-global",
+         "scope_label": "IPv6 global", "nic": "Network adapter 1",
          "shown": False, "sources": ["opnsense ndp", "vsphere guest"]},
-        {"ip": "2001:db8::22", "family": "IPv6", "nic": "Network adapter 2",
+        {"ip": "2001:db8::22", "family": "IPv6", "scope": "ipv6-global",
+         "scope_label": "IPv6 global", "nic": "Network adapter 2",
          "shown": False, "sources": ["opnsense ndp"]}]
     # by MAC, as the client lists read it, in any spelling
     assert [a["ip"] for a in book.for_mac("0200.0000.0f21", "192.0.2.21")] == [
         "192.0.2.21", "2001:db8::21"]
     # an address that the row shows and no source lists joins it
     assert book.for_mac("02:00:00:00:0f:99", "192.0.2.99", "unifi") == [
-        {"ip": "192.0.2.99", "family": "IPv4", "nic": None, "shown": True,
+        {"ip": "192.0.2.99", "family": "IPv4", "scope": "ipv4-public",
+         "scope_label": "IPv4 public", "nic": None, "shown": True,
          "sources": ["unifi"], "last_seen": None}]
     assert book.for_mac(None) == []
+
+
+def test_book_filters_by_scope_and_link_local_is_listable(conn):
+    pdb.save_addresses(conn, source="opnsense", how="ndp", rows=[
+        (VM, "fe80::21"), (VM, "2001:db8::21")])
+    assert [a["ip"] for a in addresses.Book(conn).for_mac(VM)] == [
+        "2001:db8::21", "fe80::21"]
+    assert [a["ip"] for a in addresses.Book(conn, ["ipv6-global"]).for_mac(VM)] == [
+        "2001:db8::21"]
+    assert [a["scope"] for a in addresses.Book(conn).for_mac(VM)] == [
+        "ipv6-global", "ipv6-link-local"]
+
+
+def test_drift_scopes_leave_link_local_out_by_default(conn):
+    from patchbay import attention
+    pdb.save_sightings(conn, source="opnsense", kind="lease", rows=[
+        (VM, "192.0.2.21"), (VM, "fe80::21")])
+    assert set(attention.address_holders(conn)) == {"192.0.2.21", "fe80::21"}
+    assert set(attention.address_holders(conn, pdb.DEFAULT_DRIFT_SCOPES)) == {"192.0.2.21"}
+    default = type("S", (), {"ipam_url": None,
+                             "address_drift_scopes": pdb.DEFAULT_DRIFT_SCOPES})()
+    report = attention.drift_report(conn, default)
+    assert "fe80::21" not in {e["ip"] for e in (*report["undocumented"], *report["external"])}
+    forced = type("S", (), {"ipam_url": None,
+                            "address_drift_scopes": pdb.ADDRESS_SCOPE_IDS})()
+    report = attention.drift_report(conn, forced)
+    assert "fe80::21" in {e["ip"] for e in (*report["undocumented"], *report["external"])}
 
 
 def test_a_sighted_address_is_listed_only_under_its_holder(conn):

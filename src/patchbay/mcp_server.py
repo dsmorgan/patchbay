@@ -186,6 +186,12 @@ UNMANAGED_LAST_SEEN = "Null for an unmanaged switch whose status is unknown"
 class Address(BaseModel):
     ip: str
     family: Literal["IPv4", "IPv6"]
+    scope: Literal["ipv4-private", "ipv4-link-local", "ipv4-public",
+                   "ipv6-link-local", "ipv6-ula", "ipv6-global"] = Field(
+        description="The address scope: IPv4 private (RFC 1918), link-local "
+                    "(RFC 3927), or public; IPv6 link-local (RFC 4291), unique "
+                    "local (RFC 4193), or global (RFC 4291). The Settings "
+                    "address scopes filters choose which scopes are listed or judged")
     sources: list[str] = Field(
         description="Who reports it, each as source and kind: vsphere guest "
                     "(the VM's guest tools), unifi client, opnsense ndp, "
@@ -207,8 +213,9 @@ ADDRESSES = ("Every IPv4 and IPv6 address that a source reports for its MACs, "
              "addresses from the controller, and the firewall's ARP, NDP, and "
              "DHCP rows. A sighted or leased address is listed under the MAC "
              "that holds it as drift judges. Listed, never judged: drift and "
-             "placement don't read the others. Link-local addresses are left "
-             f"out; at most {find_mod.FIND_LIMIT}, and truncated says when a list stopped")
+             "placement don't read the others. Loopback, unspecified, and "
+             "multicast addresses are left out; Scopes follow the address "
+             "scope settings; at most {find_mod.FIND_LIMIT}, and truncated says when a list stopped")
 ADDRESSES_FIND = (ADDRESSES + ". Only the first endpoint entry of a MAC carries "
                   "its list; the MAC's other entries have an empty one")
 
@@ -773,6 +780,8 @@ def _port_vlans(vp: dict | None) -> PortVlans | None:
 
 
 def _addresses(items: list[dict], flags: dict) -> list[dict]:
+    # scope_label is carried for the page's HTML; MCP answers with the ids
+    items = [{k: v for k, v in a.items() if k != "scope_label"} for a in items]
     """An `addresses.listed` list as the answer gives it: each address's
     newest sighting as UTC text, at most FIND_LIMIT of them."""
     return [{**a, "last_seen": iso_utc(a["last_seen"])}
@@ -837,12 +846,14 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
                  "truncated": False}
     with _read_only(settings) as conn:
         page = device_view.device_page(conn, name, settings.capacities,
-                                       show_all=show_all)
+                                       show_all=show_all,
+                                       address_scopes=settings.address_scopes)
         if page is None:
             canonical = device_view.alias_target(conn, name)
             if canonical:
                 page = device_view.device_page(conn, canonical, settings.capacities,
-                                               show_all=show_all)
+                                               show_all=show_all,
+                                               address_scopes=settings.address_scopes)
         if page is not None and port is not None:
             # a named port's error and discard history, read while the
             # connection is open
