@@ -249,6 +249,34 @@ def test_the_longest_sign_in_form_still_signs_in(clean_env, fresh_login_queue):
     assert r.status_code == 303 and r.headers["location"] == nxt
 
 
+def _dropped_post(path, headers=()):
+    """POST PATH with a form that stops partway: the connection drops."""
+    import asyncio
+
+    from patchbay import web
+    messages = iter([{"type": "http.request", "body": b"password=ri", "more_body": True},
+                     {"type": "http.disconnect"}])
+
+    async def receive():
+        return next(messages)
+
+    async def send(message):
+        pass
+    scope = {"type": "http", "http_version": "1.1", "method": "POST", "scheme": "http",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "server": ("testserver", 80), "client": ("192.0.2.1", 40000),
+             "headers": [(b"host", b"testserver"), (b"content-length", b"40"),
+                         (b"content-type", b"application/x-www-form-urlencoded"), *headers]}
+    asyncio.run(web.app(scope, receive, send))
+
+
+def test_a_dropped_sign_in_form_takes_no_turn(clean_env, fresh_login_queue):
+    """#701: or dropped forms would leave a right password "busy"."""
+    _password_client(clean_env, "right password")
+    _dropped_post("/login")
+    assert auth._login_next_slot == 0.0
+
+
 def test_password_rotation_ends_sessions(clean_env):
     c = _client(clean_env, PATCHBAY_AUTH="password",
                 PATCHBAY_PASSWORD_HASH=auth.hash_password("old"))

@@ -666,11 +666,9 @@ async def _bounded(request: Request, limit: int) -> bytes | None:
 
 
 async def _read_form(request: Request) -> dict[str, str] | None:
-    """The sign-in or setup form, or None for one over AUTH_FORM_MAX."""
-    try:
-        body = await _bounded(request, AUTH_FORM_MAX)
-    except ClientDisconnect:    # a closed tab: the empty form, which changes nothing
-        return {}
+    """The sign-in or setup form, or None for one over AUTH_FORM_MAX. Raises
+    ClientDisconnect for one that doesn't all arrive."""
+    body = await _bounded(request, AUTH_FORM_MAX)
     if body is None:
         return None
     # a body that isn't UTF-8 is a wrong password, not a server error
@@ -877,7 +875,10 @@ def build_router(templates, get_settings) -> APIRouter:
             return Response("setup is already done", status_code=403)
         if not same_site(request):
             return Response("The request doesn't say where it came from.", status_code=403)
-        form = await _read_form(request)
+        try:
+            form = await _read_form(request)
+        except ClientDisconnect:    # a closed tab: no turn at the brake
+            return Response(status_code=400)
         if form is None:
             return setup_response(request, 413, error=FORM_TOO_LARGE)
         # the brake that sign-in has: an attempt waits for its turn, and a
@@ -942,7 +943,10 @@ def build_router(templates, get_settings) -> APIRouter:
             return Response("password login not enabled", status_code=403)
         # one tiny urlencoded form — parse it directly rather than pulling in
         # python-multipart for starlette's form() machinery
-        form = await _read_form(request)
+        try:
+            form = await _read_form(request)
+        except ClientDisconnect:    # a closed tab: no turn at the brake
+            return Response(status_code=400)
         if form is None:
             return login_response(request, settings, "/", FORM_TOO_LARGE, status=413)
         nxt = quote(safe_next(form.get("next") or "/"))
