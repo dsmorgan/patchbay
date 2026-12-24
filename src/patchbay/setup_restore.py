@@ -112,10 +112,6 @@ DISCARD_ATONCE = 8
 PREFIX = ".setup-restore-"          # the upload's name in the data directory
 SUFFIXES = ("", "-journal", "-wal", "-shm")
 SQLITE_MAGIC = b"SQLite format 3\x00"
-# the restore step's state about the engine that the backup's install had
-# (devices.STATE_KEY and devices.BUSY_KEY; this module mustn't import devices,
-# tests/test_read_only.py): a refusal by that engine says nothing about this one
-ENGINE_STATE = ("devices_restore", "devices_busy")
 
 log = logging.getLogger(__name__)
 
@@ -446,8 +442,7 @@ def _stage(path: str, owner: str, live_code: str,
         conn.execute("PRAGMA trusted_schema = OFF")     # before db.init reads or migrates it
         db.init(conn)
         conn.execute("BEGIN IMMEDIATE")
-        keys = (db.POLL_LEASE, *ENGINE_STATE)
-        conn.execute(f"DELETE FROM app_state WHERE key IN ({','.join('?' * len(keys))})", keys)
+        db.note_restored(conn)      # a refusal by the old engine says nothing about this one
         db.set_state(conn, db.POLL_LEASE, json.dumps(
             {"owner": owner, "until": db.now() + db.POLL_LEASE_TTL}))
         db.set_state(conn, MARK_KEY, owner)
@@ -613,7 +608,6 @@ def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner:
             conn.execute("DELETE FROM app_state WHERE key = ?", (MARK_KEY,))
             # the backup has its devices and settings: no setup wizard (#358)
             wizard.clear(conn)
-            db.note_restored(conn)
             conn.commit()
     # again on its own, in case the step above couldn't write
     try:

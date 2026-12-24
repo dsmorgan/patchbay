@@ -25,9 +25,10 @@ poll at or after `backup_at` (default 03:00, the poller's local time, which
 is the container's `TZ`: patchbay has no time zone setting of its own), and
 once more an hour after a failure, until one succeeds. The web process takes
 one only when someone selects **Back up now** (`take_now`), with the schedule on or
-off; that never counts as the day's scheduled backup. A new install has the schedule on. An upgraded
-install gets a review item on **Ops** ("Turn on scheduled backups?") and
-takes none until you choose; the choice sets `backup_schedule`.
+off; that never counts as the day's scheduled backup. The schedule is on unless
+someone turned it off. Before #715, an upgraded install took none until someone
+answered a review item on **Ops**; `upgrade_notes.on_migrated` closes one that is
+still open.
 
 A backup failure never fails a poll: it is stored, logged as one line, and
 shown on **Settings** and **Ops**.
@@ -52,11 +53,11 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from . import access, db, mcp_token, premigrate, readonly, review, settings_store
+from . import access, db, mcp_token, premigrate, readonly, settings_store, upgrade_notes
 
 log = logging.getLogger(__name__)
 
-CHOICE = "scheduled_backups"        # the review item's behavior name
+CHOICE = upgrade_notes.BACKUP_CHOICE    # the review item's behavior name
 STATE_KEY = "scheduled_backup"      # {"day", "at", "ok", "name", "size", "error"}
 PREFIX = "scheduled-"
 DEFAULT_AT = "03:00"
@@ -66,7 +67,7 @@ PARTIAL_AGE_S = 3600.0              # a .partial this old is a crashed run's
 
 ON_DEMAND = "on-demand-"
 KEEP_ON_DEMAND = 5
-SPARE = 64 * 1024 ** 2              # free space that Back up now leaves
+SPARE = 64 * 1024 ** 2              # free space that a backup leaves
 
 _NAME = re.compile(r"scheduled-(?P<at>\d{8}T\d{6}Z)\.db\Z")
 _ON_DEMAND = re.compile(r"on-demand-(?P<at>\d{8}T\d{6}Z)\.db\Z")
@@ -248,11 +249,9 @@ def clock(settings: Any) -> tuple[int, int]:
     return tuple(int(x) for x in DEFAULT_AT.split(":"))     # type: ignore[return-value]
 
 
-def mode(conn: sqlite3.Connection, settings: Any) -> str:
-    """`on`, `off`, or `waiting` (an upgraded install that hasn't chosen)."""
-    if not settings.backup_schedule:
-        return "off"
-    return "waiting" if review.waiting(conn, CHOICE) else "on"
+def mode(settings: Any) -> str:
+    """`on` or `off`."""
+    return "on" if settings.backup_schedule else "off"
 
 
 def due(stored: dict, settings: Any, now: float | None = None) -> bool:
@@ -297,6 +296,11 @@ def _shared(settings: Any, directory: str) -> bool:
     return any(_inside(directory, d) for d in config.private_from(settings))
 
 
+def _has_room(settings: Any, directory: str) -> bool:
+    """Whether a backup fits: a full disk would stop the poller's writes too."""
+    return shutil.disk_usage(directory).free >= os.path.getsize(settings.db_path) + SPARE
+
+
 def _write(settings: Any, directory: str, when: float, prefix: str) -> tuple[str, int]:
     """One backup of the database into the folder: its path and size."""
     dest = os.path.join(directory, backup_name(when, prefix))
@@ -320,6 +324,9 @@ def take(settings: Any, now: float | None = None) -> dict:
         with _running(directory) as alone:      # the schedule doesn't wait for Back up now
             if alone:       # first: a leftover that fills the disk would fail every backup
                 sweep(directory)
+            if not _has_room(settings, directory):
+                raise OSError("the disk that holds the data folder is full, or almost full, "
+                              "so patchbay skipped this backup. Free some space")
             dest, size = _write(settings, directory, when, PREFIX)
         result.update(ok=True, name=os.path.basename(dest), size=size)
     except (OSError, sqlite3.Error) as e:
@@ -375,8 +382,7 @@ def take_now(settings: Any, now: float | None = None) -> str:
                 raise Refused("running")
             os.makedirs(directory, mode=0o700, exist_ok=True)
             sweep(directory)        # first: a leftover can be as large as the database
-            # a full disk would stop the poller's writes too
-            if shutil.disk_usage(directory).free < os.path.getsize(settings.db_path) + SPARE:
+            if not _has_room(settings, directory):
                 raise Refused("full")
             dest, _ = _write(settings, directory, time.time() if now is None else now, ON_DEMAND)
         name = os.path.basename(dest)
@@ -398,7 +404,7 @@ def run(settings: Any, now: float | None = None) -> list[str]:
             return []
         when = time.time() if now is None else now
         with db.connect(settings.db_path) as conn:
-            if mode(conn, settings) != "on":
+            if mode(settings) != "on":
                 return []
             # claim the day first, under the write lock: an overlapping poller
             # sees the claim and waits, and a failed save of the result leaves
@@ -430,7 +436,7 @@ def view(conn: sqlite3.Connection, settings: Any, now: float | None = None) -> d
     now = time.time() if now is None else now
     stored = state(conn)
     at = stored.get("at")
-    return {"mode": mode(conn, settings), "at": "%02d:%02d" % clock(settings),
+    return {"mode": mode(settings), "at": "%02d:%02d" % clock(settings),
             "keep": settings.backup_keep, "tried": at is not None,
             "ok": stored.get("ok", False), "name": stored.get("name"),
             "size": stored.get("size"), "error": stored.get("error"),

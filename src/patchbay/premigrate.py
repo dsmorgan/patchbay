@@ -33,21 +33,12 @@ and syncs it to disk; it removes the marker once the migration has
 committed. A start that finds the marker restores the named backup first,
 whatever it would do next, so a database that a migration left half done is
 never backed up, migrated further, or used. Then it goes on as usual, and an
-upgrade reuses that backup. Two cases don't restore: a database that records
-the marker's release finished its migration, and the marker just goes; a
-database that a release from before the marker used after the migration was
-cut off stops the start, for the operator to choose (#371). Two signs say so:
-a poll that finished well after the migration began, and, for any write at
-all, the file times. While the holder works it beats every `BEAT` seconds,
-touching the lock file and, once written, the marker (it names `"beat":
-true`), so the marker's modification time is when the migration last lived.
-A database or -wal modified `WRITTEN_AFTER` seconds past that was written by
-another process, such as the web service of an older release, which writes
-settings without ever polling. A marker without `"beat"` (0.35.0) has no such
-time, and only the poll check applies. The check can't see a write made while
-the migration still ran, or within `WRITTEN_AFTER` of its death. `restore`
-removes the marker too, so a backup that `patchbay restore` (#328) puts back is
-never replaced at the next start.
+upgrade reuses that backup. A marker always means that, because every release
+from `release.FLOOR` on knows it and none uses the database before (#715). One
+case has nothing to restore: a database that records the marker's release
+finished its migration, and the marker just goes. `restore` removes the marker
+too, so a backup that `patchbay restore` (#328) puts back is never replaced at
+the next start.
 
 The web service and the poller start together. They share one lock, an
 `flock` on `.migrate.lock` in the data directory, which works across
@@ -92,6 +83,7 @@ keys stay stable:
 
     <data dir>/backups/pre-upgrade-<from>-to-<to>-<YYYYmmddTHHMMSSZ>.db
     <database>.migrating    {"backup": "<that file name>", "to": "<to>", "at": <epoch>, ...}
+                            (no `"beat"`: 0.50.0 and earlier compare such a marker's time)
     <database>.restored     {"backup": "<that file name>", "sha256": "<digest>"}
 
 A `.restored` note with `"signin_kept"` set to anything but false (#382)
@@ -105,7 +97,9 @@ database from before the record; `<to>` is the release that took the backup;
 the time is UTC. Use `newest(directory, recorded)` to find the one to
 restore, and `restore(backup, database)` to put it back. Only files with this
 name are ever removed: after a success, the oldest beyond `KEEP`; after a
-failure, the oldest beyond `KEEP` of the same `<from>` and `<to>`. The
+failure, the oldest beyond `KEEP` of the same `<from>` and `<to>`. The newest
+one from before a minor upgrade stays beside those, or a few patch releases
+would push out the way back to the minor before (#715). The
 `unrecorded` ones count apart, up to `KEEP_UNRECORDED`, so a record that is
 damaged again and again never costs an upgrade its backup. A backup that
 `patchbay backup` or a schedule wrote never matches.
@@ -135,24 +129,18 @@ except ImportError:     # Windows: a development run, never the image
 
 from . import access, db, mcp_token, readonly, release, wizard
 
-KEEP = 3
+KEEP = 3                    # and the newest from before a minor upgrade (`prune`)
 KEEP_UNRECORDED = 2         # of the backups taken for a damaged release record
 LOCK_WAIT = 120.0           # seconds a waiting start tolerates no sign of life from the holder
 LOCK_CEILING = 3600.0       # seconds a waiting start waits in all, however alive the holder looks
 BEAT = 2.0                  # seconds between the holder's heartbeats (#372)
 WAIT_LOG = 30.0             # seconds between a waiting start's log lines
-# a database or -wal written this long after the marker's last heartbeat was
-# written by someone else: the migrating process beat at least every BEAT
-WRITTEN_AFTER = 10.0
 LOCK_NAME = ".migrate.lock"
 IN_USE_NAME = ".in-use.lock"    # held shared by a running web service or poller
 BACKUP_DIR = "backups"
 PREFIX = "pre-upgrade-"
 MARKER_SUFFIX = readonly.MARKER_SUFFIX
 RESTORED_SUFFIX = ".restored"   # which backup a restore left, and its digest
-# a poll that finished this long after the migration started was not one an
-# older release's poller had under way at the upgrade: the database was used
-USED_AFTER = 300.0
 _NAME = re.compile(r"^pre-upgrade-(?P<frm>[^/\\]+?)-to-(?P<to>[^/\\]+?)-"
                    r"(?P<at>\d{8}T\d{6}Z)\.db$")
 _BUSY = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES}
@@ -233,13 +221,38 @@ def _passed_over(backup: str) -> str | None:
     return None
 
 
+def _before_minor(backup: str) -> bool:
+    """Whether this pre-upgrade backup is from before a minor (or major)
+    upgrade, not one between patch releases. One with no release isn't."""
+    m = _NAME.match(os.path.basename(backup))
+    frm, to = release.parse(m["frm"]), release.parse(m["to"])
+    return bool(frm and to and frm[:2] != to[:2])
+
+
+def _named(directory: str) -> set[str]:
+    """The backups in `directory` that a marker or a `.restored` note names: a
+    start or a restore still needs them. Every database in the data directory
+    shares the folder, so this reads each one's."""
+    data = os.path.dirname(os.path.abspath(directory))
+    found = set()
+    for note in os.listdir(data):
+        if note.endswith((MARKER_SUFFIX, RESTORED_SUFFIX)):
+            # one that can't be read names nothing, and _recover says so
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                with open(os.path.join(data, note), encoding="utf-8") as f:
+                    found.add(os.path.join(directory, json.load(f)["backup"]))
+    return found
+
+
 def prune(directory: str, *, spare: str | None = None,
           pair: tuple[str, str] | None = None) -> list[str]:
     """Remove all but the newest `KEEP` pre-upgrade backups, and all but the
     newest `KEEP_UNRECORDED` of the `unrecorded` ones; never `spare` (the one
-    just taken, whatever a wrong clock put in its name), and with `pair`, only
-    among those of that (from, to). Returns what it removed."""
+    just taken, whatever a wrong clock put in its name), the newest from before
+    a minor upgrade, or one that a marker or a restore's note names; and with
+    `pair`, only among those of that (from, to). Returns what it removed."""
     found = listing(directory)
+    stay = _named(directory) | {next((p for p in found if _before_minor(p)), None)}
     if pair is not None:
         found = [p for p in found
                  if (m := _NAME.match(os.path.basename(p))) and (m["frm"], m["to"]) == pair]
@@ -250,6 +263,8 @@ def prune(directory: str, *, spare: str | None = None,
             kind.remove(spare)
             keep -= 1
         for path in kind[keep:]:
+            if path in stay:
+                continue
             try:
                 os.remove(path)
                 gone.append(path)
@@ -377,8 +392,7 @@ def _stage(backup_path: str, staging: str, db_path: str) -> Restored:
     backup's there, so the copy into the database carries both in one
     transaction. A file, not memory: a database can be larger than the
     memory a container has. The copy comes first: it is the step that needs
-    disk space, and reading the live database may roll back a hot journal,
-    which a later start's foreign-write check would see as a write. Raises
+    disk space, and reading the live database may roll back a hot journal. Raises
     Unchanged; the database's pages are untouched either way."""
     _drop_staging(staging)      # what a restore cut off here left
     try:
@@ -566,23 +580,20 @@ def _unlock(fd: int) -> None:
 
 
 class _Beat:
-    """The holder's heartbeat (#372, #371): touches the lock file, and the
-    marker once `marker` is set, every `BEAT` seconds, from a thread. SQLite
+    """The holder's heartbeat (#372): touches the lock file every `BEAT`
+    seconds, from a thread, for the starts that wait. SQLite
     releases the GIL while it works, so the beat goes on through a long
     backup or a long statement, and stops with the process."""
 
     def __init__(self, lock: str):
         self.lock = lock
-        self.marker: str | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="premigrate-beat",
                                         daemon=True)
 
     def touch(self) -> None:
-        for path in (self.lock, self.marker):
-            if path:
-                with contextlib.suppress(OSError):  # a marker already removed
-                    os.utime(path)
+        with contextlib.suppress(OSError):
+            os.utime(self.lock)
 
     def _run(self) -> None:
         while not self._stop.wait(BEAT):
@@ -724,9 +735,9 @@ def prepare(path: str, what: str, *, create: bool = True,
     # A new database takes the lock too: a peer that starts mid-creation must
     # not mistake a half-built schema for an old database.
     try:
-        with _locked(directory, what, wait) as beat:
+        with _locked(directory, what, wait):
             if os.path.exists(marker_path(path)):   # still there under the lock
-                code = _recover(path, what, beat)
+                code = _recover(path, what)
                 if code is not None:
                     return code
             start = release.assess(path)    # a peer may have migrated meanwhile
@@ -760,7 +771,7 @@ def prepare(path: str, what: str, *, create: bool = True,
                 return None
             if not (start.is_upgrade or start.damaged):
                 return None
-            return _backup_and_migrate(path, what, start, beat)
+            return _backup_and_migrate(path, what, start)
     except LockTimeout as e:
         if unreadable:      # that is the problem, not the lock to look again
             return _fail(what, f"{start.refusal} patchbay couldn't look again: {e}.")
@@ -783,43 +794,13 @@ def _read_marker(path: str) -> tuple[dict | None, str | None]:
     return info, None
 
 
-def _state(path: str, *, recovering: bool = False) -> tuple[str | None, float | None]:
-    """The release the database records and when its last poll finished."""
+def _state(path: str, *, recovering: bool = False) -> str | None:
+    """The release the database records."""
     with contextlib.closing(readonly.connect(path, 30, recovering=recovering)) as conn:
-        conn.row_factory = sqlite3.Row
-        recorded = release.recorded_release(conn)
-        try:
-            polled = db.last_poll_ts(conn)
-        except sqlite3.OperationalError:    # no app_state table
-            polled = None
-    return recorded, polled
+        return release.recorded_release(conn)
 
 
-def _written_since(path: str, info: dict) -> float | None:
-    """When another process wrote the database after the migration that
-    wrote the marker was cut off, or None. The migrating process beat the
-    marker's modification time every `BEAT` seconds until it died, so a
-    database or -wal modified later than that, past the slack, was written by
-    someone else (#371). A marker with no `beat` (0.35.0) says nothing."""
-    if info.get("beat") is not True:
-        return None
-    try:
-        last = os.stat(marker_path(path)).st_mtime
-    except OSError:
-        return None
-    real = os.path.realpath(path)
-    newest = None
-    for name in (real, real + "-wal"):
-        try:
-            when = os.stat(name).st_mtime
-        except OSError:
-            continue
-        if when > last + WRITTEN_AFTER and (newest is None or when > newest):
-            newest = when
-    return newest
-
-
-def _recover(path: str, what: str, beat: _Beat) -> int | None:
+def _recover(path: str, what: str) -> int | None:
     """A migration was cut off: put back the backup that its marker names.
     Returns None to go on, or the exit status. Under the lock."""
     marker = marker_path(path)
@@ -840,21 +821,11 @@ def _recover(path: str, what: str, beat: _Beat) -> int | None:
             f"changed. Restore a backup of your own, or remove {marker} to start "
             f"on the database as it is."))
     backup = os.path.join(backup_dir(path), info["backup"])
-    # Before the read: it rolls back a write that was cut off (readonly.py),
-    # which dates the database now. The heartbeat dates the marker with it, or
-    # a kill right after would make the next start take that for someone's write.
-    written = _written_since(path, info)
-    if written is None:
-        beat.marker = marker
-        beat.touch()
     try:
-        recorded, polled = _state(path, recovering=True)
+        recorded = _state(path, recovering=True)
     except sqlite3.Error as e:
-        recorded, polled = None, None   # restore: that is what it's for
+        recorded = None     # restore: that is what it's for
         _info(what, f"can't read the database ({e})")
-    if written is None:
-        beat.touch()
-        beat.marker = None
     finished = release.parse(recorded or "")
     goal = release.parse(str(info.get("to") or ""))
     if finished and goal and finished >= goal:
@@ -866,14 +837,6 @@ def _recover(path: str, what: str, beat: _Beat) -> int | None:
             return _fail(what, f"can't remove {marker}: {e}")
         _info(what, f"{cut} after it finished; removed {marker}")
         return None
-    if written is not None:
-        when = datetime.fromtimestamp(written, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        return _fail(what, (
-            f"{cut}, and a release that doesn't know {marker} has written to the "
-            f"database since (at {when}), perhaps only settings from its web "
-            f"service. Nothing was changed. To go back to the database as it was "
-            f"before that upgrade, restore {backup}, and lose those writes; to "
-            f"keep the database as it is now, remove {marker}. Then start again."))
     taken = release.assess(backup)      # the database itself couldn't be judged
     if taken.too_old:
         from .config import environment
@@ -884,28 +847,12 @@ def _recover(path: str, what: str, beat: _Beat) -> int | None:
             f"{release.FLOOR_MINOR}: its start puts that backup back and upgrades it. Let it "
             f"poll once, then install {release.__version__} again. "
             f"{run_earlier(environment(), release.FLOOR_TAG)}"))
-    began = info.get("at")
-    if (isinstance(began, (int, float)) and polled is not None
-            and polled > began + USED_AFTER):
-        when = datetime.fromtimestamp(polled, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        return _fail(what, (
-            f"{cut}, and a release that doesn't know {marker} has polled with it "
-            f"since (last at {when}). Nothing was changed. To go back to the "
-            f"database as it was before that upgrade, restore {backup}; to keep "
-            f"the database as it is now, remove {marker}. Then start again."))
-    # the restore rewrites the database, so keep dating the marker while it
-    # runs: a kill partway leaves a marker as new as the pages, and the next
-    # start restores again instead of taking the rewrite for someone's write
-    beat.marker = marker
-    beat.touch()
     try:
         restore(backup, path)
     except OSError as e:
-        beat.marker = None
         return _fail(what, (
             f"{cut}, and restoring the backup it took ({backup}) failed: {e}. "
             f"The next start tries again."))
-    beat.marker = None
     _note_restored(path, backup)
     _info(what, f"{cut}; restored it from {backup}")
     return None
@@ -930,7 +877,6 @@ def _write_marker(path: str, backup: str, start: release.Start) -> None:
         json.dump({"backup": os.path.basename(backup),
                    "from": None if start.damaged else start.recorded,
                    "to": start.running, "at": now,
-                   "beat": True,
                    "started": datetime.fromtimestamp(now, timezone.utc)
                    .isoformat(timespec="seconds")}, f)
         f.flush()
@@ -1039,8 +985,7 @@ def _start_without_backup(path: str, what: str, why: str) -> None:
             db.init(conn)
 
 
-def _backup_and_migrate(path: str, what: str, start: release.Start,
-                        beat: _Beat) -> int | None:
+def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | None:
     directory = backup_dir(path)
     pair = (_label(start.recorded), _label(start.running))
     dest = _reusable(path, start)
@@ -1068,21 +1013,17 @@ def _backup_and_migrate(path: str, what: str, start: release.Start,
                 path, what, f"it can't write {marker_path(path)}, which names it: {e}")
         return _fail(what, f"can't write {marker_path(path)} before the upgrade, "
                            f"so the database was not migrated: {e}")
-    beat.marker = marker_path(path)     # from here the heartbeat dates the marker
     try:
         with db.connect(path) as conn:
             conn.execute("PRAGMA busy_timeout = 30000")
             db.init(conn)
     except Exception as e:
-        beat.touch()
         try:
-            restore(dest, path)     # the marker is beaten until it is cleared
+            restore(dest, path)
         except OSError as e2:
-            beat.marker = None
             return _fail(what, f"the migration failed ({e}) and restoring the "
                                f"backup failed too ({e2}). The backup is {dest}; "
                                f"the next start tries the restore again.")
-        beat.marker = None
         _note_restored(path, dest)
         # a restart loop while something keeps writing takes a backup each
         # time: keep the newest few of this move, and every other move's
@@ -1090,7 +1031,6 @@ def _backup_and_migrate(path: str, what: str, start: release.Start,
             _info(what, f"removed the older backup {gone} of the same upgrade")
         return _fail(what, f"the migration failed ({e}); restored the database "
                            f"from {dest}. Nothing changed.")
-    beat.marker = None
     try:
         _clear_marker(path)
     except OSError as e:
@@ -1214,7 +1154,7 @@ def not_a_database(path: str) -> str | None:
 def _recorded(db_path: str) -> str | None:
     """The release the database records; None when it can't be read."""
     try:
-        return _state(db_path)[0]
+        return _state(db_path)
     except sqlite3.Error:
         return None
 
@@ -1244,16 +1184,22 @@ def _say_signin(notes: list[str], with_backup_signin: bool) -> None:
               "`--with-backup-signin` takes the backup's instead")
 
 
-def _end_wizard(db_path: str) -> None:
-    """Take the setup wizard (#358) away from a restored database. Best
-    effort: a wizard left over offers screens, and changes nothing."""
+def _settle(db_path: str, *, end_wizard: bool) -> None:
+    """What a restored database needs before a service uses it: `db.note_restored`,
+    as after a restore on the setup page, and with `end_wizard`, no setup wizard
+    (#358). Best effort: without it, Settings shows old statuses until the next
+    poll, and a wizard left over offers screens and changes nothing."""
     try:
         with contextlib.closing(sqlite3.connect(db_path, timeout=30)) as conn:
-            wizard.clear(conn)
+            conn.execute("PRAGMA trusted_schema = OFF")     # it holds the backup's schema now
+            db.note_restored(conn)
+            if end_wizard:
+                wizard.clear(conn)
             conn.commit()
     except sqlite3.Error as e:
-        print(f"note: couldn't end the setup wizard in the restored database ({e}); "
-              f"finish or skip it on Settings")
+        print(f"note: couldn't clear what the backup says about the engines ({e}). Settings can "
+              f"show device statuses from before the restore until the next poll"
+              + (", and a setup wizard, which you can skip" if end_wizard else ""))
 
 
 def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
@@ -1337,18 +1283,20 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
                             f"before you start the services."
                             if os.path.exists(marker_path(db_path)) else "")
                     return _fail(what, f"restoring {backup} failed: {e}.{left}")
+                # A backup of another install, or of this one, put back: its
+                # devices and settings are there, so no setup wizard. Going
+                # back one upgrade (a pre-upgrade backup) is the same install,
+                # and keeps where its wizard stood. What it says about the
+                # engines is old either way: they went on without it.
+                taken_here = (os.path.dirname(backup) == backup_dir(db_path)
+                              and bool(_NAME.match(os.path.basename(backup))))
+                _settle(db_path, end_wizard=not taken_here)     # before the digest is noted
                 still_open = _left_open(db_path)
-                if os.path.dirname(backup) == backup_dir(db_path) and _NAME.match(
-                        os.path.basename(backup)):
+                if taken_here:
                     _note_restored(db_path, backup, done.signin_differs)
                 else:   # an earlier restore's note doesn't describe this one
                     with contextlib.suppress(OSError):
                         os.remove(_restored_path(db_path))
-                    # a backup of another install, or of this one, put back:
-                    # its devices and settings are there, so no setup wizard
-                    # (#358). Going back one upgrade (a pre-upgrade backup)
-                    # is the same install, and keeps where its wizard stood.
-                    _end_wizard(db_path)
                 if still_open:
                     _say_signin(done.notes, with_backup_signin)
                     return _fail(what, (

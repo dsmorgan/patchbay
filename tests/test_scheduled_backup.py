@@ -13,7 +13,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import auth, cli, db as pdb, premigrate, review
+from patchbay import auth, cli, db as pdb, premigrate, release, review
 from patchbay import scheduled_backup as sb
 from patchbay.attention import human_size
 from patchbay import settings_store as store
@@ -226,18 +226,67 @@ def _upgraded(settings):
         c.commit()
 
 
-def test_the_shipped_note_waits_for_a_choice():
-    from patchbay import upgrade_notes
-
-    note = next(n for n in upgrade_notes.load() if n["id"] == "scheduled-backups")
-    assert note["choice"] == sb.CHOICE and {o["id"] for o in note["options"]} == {"on", "off"}
-
-
-def test_an_upgraded_install_takes_none_until_it_chooses(settings):
-    _upgraded(settings)
-    assert real_run(settings, at(4)) == [] and not os.path.exists(folder(settings))
+def _upgrade(settings, record="0.49.0"):
+    """The next start of a release after the one that the database records."""
     with pdb.connect(settings.db_path) as c:
-        assert sb.view(c, settings)["mode"] == "waiting"
+        pdb.set_state(c, release.STATE_KEY, record)
+        c.commit()
+        pdb.init(c)
+        c.commit()
+
+
+def _question(settings):
+    with pdb.connect(settings.db_path) as c:
+        return dict(c.execute("SELECT * FROM review_items WHERE choice = ?", (sb.CHOICE,)).fetchone())
+
+
+@pytest.mark.parametrize("record", ["0.49.0", "garbage"])
+def test_an_upgrade_turns_the_schedule_on_where_nobody_answered(settings, record):
+    _upgraded(settings)
+    _upgrade(settings, record)
+    item = _question(settings)
+    assert item["dismissed"] is not None and item["chosen"] is None
+    assert real_run(load_settings(), at(4))[0].startswith("[ok]")
+
+
+@pytest.mark.parametrize("option, backs_up", [("on", True), ("off", False)])
+def test_an_upgrade_keeps_an_answer(settings, option, backs_up):
+    import patchbay.web as web
+
+    _upgraded(settings)
+    r = TestClient(web.app).post("/ops/review/choose", headers=SAME, json={
+        "id": _question(settings)["id"], "option": option})
+    assert r.status_code == 200, r.text
+    before = _question(settings)
+    _upgrade(settings)
+    assert _question(settings) == before and before["chosen"] == option
+    assert load_settings().backup_schedule is backs_up
+    assert bool(real_run(load_settings(), at(4))) is backs_up
+
+
+def test_an_upgrade_keeps_a_no_from_settings(settings):
+    """Turned off on Settings, with the question on Ops never answered."""
+    _upgraded(settings)
+    set_doc(settings, backup_schedule=False)
+    _upgrade(settings)
+    assert _question(settings)["dismissed"] is not None
+    assert load_settings().backup_schedule is False and real_run(load_settings(), at(4)) == []
+
+
+def test_a_full_disk_skips_the_backup_and_says_so(settings, monkeypatch):
+    import patchbay.web as web
+
+    os.makedirs(folder(settings))
+    usage = type("U", (), {"free": os.path.getsize(settings.db_path) + sb.SPARE - 1})
+    monkeypatch.setattr(sb.shutil, "disk_usage", lambda p: usage)
+    [line] = real_run(settings, at(4))
+    assert line.startswith("[warn] backup failed") and "almost full" in line
+    assert names(settings) == []
+    client = TestClient(web.app)
+    assert "almost full" in client.get("/settings/backups").text
+    assert "almost full" in client.get("/ops").text
+    usage.free += 1
+    assert real_run(settings, at(5, 1))[0].startswith("[ok]")
 
 
 @pytest.mark.parametrize("option, backs_up", [("on", True), ("off", False)])
@@ -472,25 +521,3 @@ def test_ops_hides_a_failure_while_the_schedule_is_off(settings, monkeypatch):
     monkeypatch.undo()
     set_doc(settings, backup_schedule=False)
     assert "backup failed" not in TestClient(web.app).get("/ops").text
-
-
-def test_an_upgrade_that_crosses_the_note_asks(settings, tmp_path, monkeypatch):
-    """The shipped note, which 0.36.0 brought, as if a release after the floor did."""
-    from patchbay import release, upgrade_notes
-
-    note = next(n for n in upgrade_notes.load() if n.get("choice") == sb.CHOICE)
-    monkeypatch.setattr(upgrade_notes, "load", lambda: ({**note, "release": "0.51.0"},))
-
-    path = str(tmp_path / "up.db")
-    monkeypatch.setenv("PATCHBAY_DB", path)
-    for running in ("0.50.0", "0.51.0"):
-        monkeypatch.setattr(release, "__version__", running)
-        with pdb.connect(path) as c:
-            pdb.init(c)
-            c.commit()
-    with pdb.connect(path) as c:
-        items = review.active(c)
-        assert [i["title"] for i in items if i["choice"] == sb.CHOICE] == ["Turn on scheduled backups?"]
-        assert review.waiting(c, sb.CHOICE)
-    s = load_settings()
-    assert real_run(s, at(4)) == [] and not os.path.exists(folder(s))

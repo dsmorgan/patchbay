@@ -354,11 +354,10 @@ Stored times, exports, backup file names, and MCP answers stay in UTC.
 The poller backs up the database once a day, with the method of `patchbay backup`
 (SQLite's backup API, mode 600), into `backups/` in the data directory
 (`/data/backups` in the container). The file is named `scheduled-<UTC time>.db`,
-such as `scheduled-20261212T030000Z.db`. A new install has this on. On an upgraded
-install, a review item on **Ops**, "Turn on scheduled backups?", holds it back until
-you choose, so an upgrade doesn't start writing a copy of the database every day
-without being asked; **Turn on** and **Leave off** set **Back up the database every
-day**.
+such as `scheduled-20261212T030000Z.db`. This is on unless you turn it off. An
+install that never answered "Turn on scheduled backups?" on **Ops**, which earlier
+releases asked, has it on after the upgrade, and the question is gone. An answer that
+you gave stays.
 
 Three settings, under **Backups** on **Settings**:
 
@@ -366,7 +365,9 @@ Three settings, under **Backups** on **Settings**:
 - **Daily backup at** (`backup_at`) is a 24-hour time, `03:00` by default, in the
   poller's local time, which is the container's `TZ`: patchbay has no time zone
   setting of its own. The first poll at or after that time takes the backup. A
-  backup that fails is tried again an hour later, until one works.
+  backup that fails is tried again an hour later, until one works. patchbay skips a
+  backup that would leave less than 64 MiB free on the disk, and shows that as a
+  failed one.
 - **Scheduled backups to keep** (`backup_keep`) is 7 by default. After a backup
   succeeds, patchbay deletes the oldest `scheduled-*` backups past this number. 0
   keeps all of them. Each backup is as large as the database.

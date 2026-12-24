@@ -361,7 +361,7 @@ def test_a_finished_migration_with_a_later_write_cut_off_keeps_its_data(path, ca
         db.set_state(conn, "kept", "since")
     cut_off(path)
     Path(premigrate.marker_path(path)).write_text(json.dumps(
-        {"backup": name, "to": release.__version__, "at": db.now(), "beat": True}))
+        {"backup": name, "to": release.__version__, "at": db.now()}))
     assert premigrate.prepare(path, "web") is None
     assert "after it finished" in capsys.readouterr().err
     with db.connect(path) as conn:

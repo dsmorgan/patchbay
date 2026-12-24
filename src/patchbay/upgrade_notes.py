@@ -40,6 +40,8 @@ log = logging.getLogger(__name__)
 
 STATE_KEY = "last_upgrade"      # {"from", "to", "at"}: for the upgrade report (#327)
 
+BACKUP_CHOICE = "scheduled_backups"      # the review item about the schedule (#341)
+
 NOTE_KINDS = ("decide", "outside", "confirm")
 
 
@@ -132,6 +134,14 @@ def crossed(notes, came_from: str, to: str) -> list[dict]:
     return sorted(picked, key=lambda n: release.parse(n["release"]))
 
 
+def _end_backup_question(conn: sqlite3.Connection) -> None:
+    """Close "Turn on scheduled backups?" (0.36.0) where nobody answered it: the
+    schedule follows its setting alone now (#715). `chosen` stays empty, since
+    nobody chose. An answer, and a setting that someone turned off, stay."""
+    conn.execute("UPDATE review_items SET dismissed = ? WHERE choice = ? AND dismissed IS NULL",
+                 (time.time(), BACKUP_CHOICE))
+
+
 def _damaged_record(conn: sqlite3.Connection, before: str, to: str) -> None:
     """The release record can't be read, and `release.record` is about to
     write it again: say so in the log and on Ops, since nothing shows it later."""
@@ -161,9 +171,11 @@ def on_migrated(conn: sqlite3.Connection, came_from: str | None, notes=None) -> 
     to = release.__version__
     lo, hi = release.parse(came_from), release.parse(to)
     if lo is None:
+        _end_backup_question(conn)
         return _damaged_record(conn, came_from, to)
     if hi is None or not lo < hi:
         return                              # same release, or a step back
+    _end_backup_question(conn)
     for n in crossed(load() if notes is None else notes, came_from, to):
         review.add(conn, f"upgrade-note:{n['id']}", n["kind"], n["title"], n["body"],
                    release=n["release"], applies=n.get("applies"),

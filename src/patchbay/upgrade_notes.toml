@@ -46,19 +46,6 @@ next start restores that backup. To go back after an upgrade, stop both services
 `patchbay restore --pre-upgrade`, pin the earlier tag, and start them again."""
 
 [[note]]
-id = "scheduled-backups"
-release = "0.36.0"
-kind = "decide"
-title = "Turn on scheduled backups?"
-body = """patchbay can back up its database every day at 03:00 (local time), into the backups \
-folder of the data directory, and keep the newest seven. Each backup is the size of the \
-database, so it takes that much disk for each one it keeps. A new install has this on. Until \
-you choose, patchbay takes no scheduled backup. You can change the time, the number to keep, \
-and this choice on Settings, under Backups."""
-choice = "scheduled_backups"
-options = [{id = "on", label = "Turn on"}, {id = "off", label = "Leave off"}]
-
-[[note]]
 id = "stack-file"
 release = "0.36.0"
 kind = "confirm"

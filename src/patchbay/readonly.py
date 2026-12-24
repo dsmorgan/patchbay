@@ -13,9 +13,8 @@ rename a journal here: without it, a half-written database stays that way.
 A leftover -wal needs none of this: a `mode=ro` connection reads through it.
 
 While `<database>.migrating` exists, the journal can be an unfinished
-migration's, and only `premigrate._recover` may roll it back: the rollback
-changes the file's modification time, which that code compares with the
-marker's first to see whether another process wrote the database since.
+migration's, and only `premigrate._recover` rolls it back: what is left is half
+migrated, so nothing reads or backs it up before the backup is back.
 """
 from __future__ import annotations
 

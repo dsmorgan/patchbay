@@ -1496,9 +1496,17 @@ def set_state(conn: sqlite3.Connection, key: str, value: str) -> None:
 # app_state: when a backup was last put back. What an engine had before it is
 # the backup's install's, not checked on this one (#694)
 RESTORED_KEY = "restored_at"
+# the restore step's state about the monitoring engine (devices.STATE_KEY and
+# devices.BUSY_KEY, which only a poll and the Devices page may import)
+ENGINE_STATE = ("devices_restore", "devices_busy")
 
 
 def note_restored(conn: sqlite3.Connection) -> None:
+    """The step after every restore that someone asks for, on the setup page or
+    with `patchbay restore` (#715): what the backup says about the engines is
+    from before it, so it isn't shown as theirs now. Doesn't commit."""
+    conn.execute(f"DELETE FROM app_state WHERE key IN ({','.join('?' * len(ENGINE_STATE))})",
+                 ENGINE_STATE)
     set_state(conn, RESTORED_KEY, str(now()))
 
 
