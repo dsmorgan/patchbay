@@ -157,6 +157,43 @@ def test_a_neighbor_with_another_port_is_no_second_name(net):
     assert "second_of" not in listed(net)["edge1"]
 
 
+@pytest.mark.parametrize("edge_port", ["Gi0/1", "Gi0/7"])
+def test_a_neighbor_with_a_settings_cable_stays_listed_too(net, edge_port):
+    # the monitored switch on the port wins over the Settings cable
+    said = [("sw2", UP, "edge1", edge_port)]
+    device(net, "mid1", "switch", ("gigabitEthernet 1/0/1",))
+    for _ in range(2):
+        hear(net, UP, ("mid1", *MID[1:]), ("edge1", edge_port, "cdp"))
+        normalize(net, declared_links=said)
+        assert {r[4] for r in links(net)} == {"lldp"} and cables(net) == {"mid1"}
+        assert listed(net)["edge1"]["seen"] == [{"device": "sw2", "port": UP, "behind": "mid1"}]
+
+
+@pytest.mark.parametrize("mid_port,others,platform,marked", [
+    ("1/0/1", [("edge1", "?")], "", {"edge1"}),
+    ("?", [("edge1", "Gi0/1")], "", {"edge1"}),
+    # two can be the switch: nothing says which
+    ("1/0/1", [("edge1", "Gi0/1"), ("edge2", "0/1")], "", set()),
+    ("1/0/1", [("edge1", "Gi0/1"), ("edge2", "?")], "", set()),
+    # the other can't be
+    ("1/0/1", [("edge1", "Gi0/1"), ("edge2", "Gi0/7")], "", {"edge1"}),
+    ("1/0/1", [("edge1", "Gi0/1"), ("SEP02005E990008", "Port 1")], "", {"edge1"}),
+    # neither port says anything
+    ("?", [("edge1", "?")], "", set()), ("Port 1", [("edge1", "Port 1")], "", set()),
+    ("1/0/1", [("edge1", "?")], "VMware ESXi", set()),
+    ("1/0/1", [("edge1", "?")], "Example IP Phone", set())])
+def test_which_neighbor_may_be_the_switch_itself(net, mid_port, others, platform, marked):
+    device(net, "mid1", "switch", ("1/0/1",))
+    hear(net, UP, ("mid1", mid_port, "lldp"), *((*o, "cdp") for o in others))
+    db.save_raw(net, source="librenms", endpoint="resources/links", payload=[
+        {"remote_hostname": "edge1", "remote_platform": platform, "protocol": "cdp"}])
+    normalize(net)
+    got = listed(net)
+    assert {i["name"] for i in got.values() if i["seen"][0]["behind"] == "mid1"} == {
+        neighbors.name_key(o[0]) for o in others}
+    assert {n for n, i in got.items() if i.get("second_of")} == marked
+
+
 def test_the_page_says_that_it_may_be_the_switch_itself(engine, signed_in):
     from tests.test_devices import V2C, form_credential
     form_credential(signed_in, V2C)
@@ -168,7 +205,8 @@ def test_the_page_says_that_it_may_be_the_switch_itself(engine, signed_in):
         normalize(c)
         c.commit()
     page = signed_in.get("/settings/devices").text
-    assert "(behind mid1)" in page and "May be mid1 itself under another name" in page
+    assert "(behind mid1)" in page
+    assert "May be mid1 itself under another name: your switch hears both" in page
     assert "None: every neighbor" not in page
 
 

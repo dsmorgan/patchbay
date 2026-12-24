@@ -241,7 +241,8 @@ def _heard(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
         item["sources"].add(r[4])
         item.setdefault("remote_port", remote_port if remote_port != "?" else "")
     # those behind another device on the port (#678), which have no cable there
-    for r, second in passed_on.behind(conn):
+    behind = passed_on.behind(conn)
+    for r in behind:
         kind, key = identity(r["neighbor"])
         item = heard.setdefault(key, {
             "key": key, "kind": kind, "name": name_key(r["neighbor"]), "seen": [],
@@ -253,10 +254,9 @@ def _heard(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
                              "behind": name_key(r["via"])})
         item["last_seen"] = max(item["last_seen"], r["last_seen"])
         item["sources"].add(link_sources.DEVICE[0])
-        if second:
-            item["second_of"] = name_key(r["via"])
     for key, item in heard.items():
         item.update(extra.get(key, {}))
+    _second_names(heard, behind)
     return heard
 
 
@@ -429,11 +429,37 @@ def _look_alike(a: Mapping[str, Any], b: Mapping[str, Any], port: tuple[str, str
         return False
     ports = [far_port(c["remote_port"]) for i in (a, b) for c in i["cables"]
              if (c["device"], c["port"]) == port]
+    return _ports_agree(ports, a["kind"] == b["kind"] == "name")
+
+
+def _ports_agree(ports: list[tuple[str, tuple[str, ...]] | None], named: bool) -> bool:
+    """Whether the far-end ports of two neighbors let them be one device. With
+    a name of their own on both (`named`), a port has to say more than "eth0"."""
     given = [p for p in ports if p]
     if len(given) == 2 and not one_port(*given):
         return False
-    return (a["kind"] != "name" or b["kind"] != "name"
-            or any(len(numbers) > 1 for _, numbers in given))
+    return not named or any(len(numbers) > 1 for _, numbers in given)
+
+
+def _second_names(heard: dict[str, dict[str, Any]], behind: Iterable[sqlite3.Row]) -> None:
+    """Mark a neighbor that may be the switch it is behind, under another name
+    (`second_of`, that switch's name; #696): the only one on the port whose
+    far-end port agrees with the switch's, and neither a phone nor an ESXi host."""
+    ports: dict[tuple[str, str], dict[str, str]] = {}
+    for r in behind:
+        key, via = identity(r["neighbor"]), identity(r["via"])
+        item = heard[key[1]]
+        if (not _phone(item) and not ESXI.search(item.get("platform", ""))
+                and _ports_agree([far_port(r["neighbor_interface"]),
+                                  far_port(r["via_interface"] or "")],
+                                 key[0] == via[0] == "name")):
+            ports.setdefault((r["device"], r["interface"]), {})[key[1]] = name_key(r["via"])
+    for (device, port), there in ports.items():
+        for key, via in there.items():
+            # not where the flood guard kept its cable
+            if len(there) == 1 and {"device": device, "port": port,
+                                    "behind": via} in heard[key]["seen"]:
+                heard[key]["second_of"] = via
 
 
 def _hints(items: list[dict[str, Any]]) -> None:
