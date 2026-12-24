@@ -22,7 +22,9 @@ snapshot, or the history reads, and it holds no credential:
     {"steps": {"device": "done", "neighbors": "skipped"}, "finished": false}
 
 The answer, once there is one, adds `"runs": "controller"` (a key of ORDERS). An
-older release drops it, and shows the screens for switches.
+older release drops it, and shows the screens for switches. A controller that
+patchbay couldn't read right after the save adds `"unread": [its source_id, why]`,
+so that the screen still says so after a reload, until a poll knows more.
 
 A row of its own, INSTALLED, holds when the first start made the database. For
 GRACE_S after that, an engine that hasn't written its link file yet, or a
@@ -76,6 +78,7 @@ class State:
     finished: bool = False
     dismissed: bool = False
     runs: str = ""      # a key of ORDERS, or "" while nobody has answered
+    unread: tuple[str, str] | None = None       # the controller's source_id, and why
 
 
 def mark_new(conn: sqlite3.Connection) -> None:
@@ -114,10 +117,15 @@ def _parse(raw: str | None) -> State | None:
         return None         # not one this release wrote: no wizard, rather than a broken one
     if not isinstance(doc, dict):
         return None
+    unread = doc.get("unread")
+    if not (isinstance(unread, list) and len(unread) == 2
+            and all(isinstance(v, str) for v in unread)):
+        unread = None
     steps = doc.get("steps") if isinstance(doc.get("steps"), dict) else {}
     return State({k: v for k, v in steps.items() if k in STEPS and v in (DONE, SKIPPED)},
                  doc.get("finished") is True, doc.get("dismissed") is True,
-                 doc["runs"] if doc.get("runs") in tuple(ORDERS) else "")
+                 doc["runs"] if doc.get("runs") in tuple(ORDERS) else "",
+                 tuple(unread) if unread else None)
 
 
 def read(conn: sqlite3.Connection) -> State | None:
@@ -144,6 +152,8 @@ def _write(conn: sqlite3.Connection, state: State) -> None:
         doc["dismissed"] = True
     if state.runs:
         doc["runs"] = state.runs
+    if state.unread:
+        doc["unread"] = state.unread
     conn.execute("UPDATE app_state SET value = ? WHERE key = ?", (json.dumps(doc), KEY))
 
 
@@ -180,6 +190,12 @@ def answer(conn: sqlite3.Connection, runs: str) -> bool:
     if runs not in ORDERS:
         raise ValueError(runs)
     return _change(conn, lambda s: replace(s, runs=runs))
+
+
+def couldnt_read(conn: sqlite3.Connection, rid: str, why: str) -> bool:
+    """Remember why patchbay couldn't read the controller that is saved as
+    `rid`. `why` is source_check's sentence, which quotes nothing. Commits."""
+    return _change(conn, lambda s: replace(s, unread=(rid, why)))
 
 
 def dismiss(conn: sqlite3.Connection) -> bool:

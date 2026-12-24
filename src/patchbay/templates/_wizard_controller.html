@@ -1,6 +1,6 @@
 {# Setup's controller screen (#687): one form that tests, saves, and reads the controller, as a plain
    form post (/settings/source/controller). Takes `controller` (source_view.controller), and what the
-   form came to: `typed`, `errors`, `error`, `tested`, `said`, `saved`, `retype`, `busy`. The script
+   form came to: `typed`, `errors`, `error`, `tested`, `said`, `saved`, `retype`. The script
    only keeps the typed password on the page after a mistake: no answer ever holds it. #}
 {% set c, row = controller, controller.row %}
 {% set errors = errors or {} %}
@@ -8,7 +8,6 @@
 {% set first = errors | list | first %}
 {% macro told(name) %}{% if errors[name] %}<span class="err" id="c-{{ name }}-e">{{ errors[name] }}</span>{% endif %}{% endmacro %}
 {% macro bad(name) %}{% if errors[name] %} aria-invalid="true" aria-describedby="c-{{ name }}-e"{% if name == first %} autofocus{% endif %}{% endif %}{% endmacro %}
-{% set wrong = error or said and not tested %}
 <section class="set" id="controller" aria-labelledby="h-controller">
   <h3 id="h-controller">Your UniFi controller</h3>
   <p class="help">patchbay reads your UniFi switches, access points, and clients from the controller, and changes
@@ -21,8 +20,8 @@
   <p role="{{ 'status' if tested else 'alert' }}" class="{{ 'said' if tested else 'warn' }} answer">{{ said }}{% if tested %} {{ "Your change isn't saved yet." if row else "Nothing is saved yet." }}{% endif %}</p>
   {% elif row and row.state == "unreadable" %}
   <p role="alert" class="warn answer">patchbay can't read the saved password. Enter it again.</p>
-  {% elif busy %}
-  <p role="status" class="said answer">Saved. Another poll is running, so patchbay reads the controller with the next one, within {{ poll_minutes }} minute{{ "s" if poll_minutes != 1 }}.</p>
+  {% elif c.state == "unread" %}
+  <p role="alert" class="warn answer">Saved, but patchbay couldn't read the controller. {{ c.error }}</p>
   {% elif c.state == "ok" and c.nothing %}
   <p role="alert" class="warn answer">patchbay signed in, and the controller listed no devices. Check that the account can view the Network application.</p>
   {% elif c.state == "ok" %}
@@ -30,12 +29,12 @@
   {% elif c.state == "failed" %}
   <p role="alert" class="warn answer">patchbay couldn't read the controller at the last poll. {{ c.error }}</p>
   {% elif row %}
-  <p role="status" class="answer">patchbay hasn't read the controller yet. It does with the next poll, within {{ poll_minutes }} minute{{ "s" if poll_minutes != 1 }}.</p>
+  <p role="status" class="answer">Saved. patchbay reads the controller with the next poll, within {{ poll_minutes }} minute{{ "s" if poll_minutes != 1 }}.</p>
   {% endif %}
   {% if not c.editable %}
   <p class="help">{% if c.held %}{{ c.held }}{% else %}You can't change data sources here.{% endif %} See <a href="{{ settings_url('sources') }}">Data sources</a>.</p>
   {% else %}
-  {% set good = c.state == "ok" and not c.nothing and not typed and not busy %}
+  {% set good = c.state == "ok" and not c.nothing and not typed %}
   {% if good %}<details class="adder"><summary class="go">Edit the controller</summary>{% endif %}
   <form method="post" action="/settings/source/controller" class="devform edbox" id="controller-form" autocomplete="off">
     <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="rid" value="{{ row.id if row else '' }}">
@@ -50,7 +49,7 @@
       {% for value, words in (("", "use the default: " ~ sources.default_check), ("on", "on"), ("file", "on, with a CA file"), ("off", "off: accept any certificate")) %}
       <option value="{{ value }}"{{ " selected" if value == (v.verify or "") }}>{{ words }}</option>{% endfor %}</select></label>
       <label class="in ca">CA file where patchbay runs <input name="ca_file" spellcheck="false" placeholder="/data/ca.pem" value="{{ v.ca_file or '' }}"{{ bad("ca_file") }}>{{ told("ca_file") }}</label></div>
-    <p class="hint">A controller often has a certificate that it signed itself. With the check off, nothing proves which server gets the password.</p>
+    <p class="hint">Most controllers at home sign their own certificate: pick <b>off: accept any certificate</b>. patchbay then can't tell if something else on your network answers in the controller's place, and gets the password. To rule that out, use a CA file.</p>
     <p class="foot"><button type="submit" class="go" name="go" value="save">Save and read it</button>
       <button type="submit" class="go" name="go" value="test">Test connection</button>
       <span class="said" role="status" id="controller-busy"></span></p>
@@ -59,6 +58,7 @@
   {% endif %}
 </section>
 <style>
+  #controller { overflow-wrap: anywhere; }
   #controller-form:not(:has(option[value=file]:checked)) .ca { display: none; }
   #controller-form .hint.first { margin-top: 0; font-size: 0.85rem; }
   #controller-form .err { color: var(--warn); font-size: 0.78rem; }
@@ -87,7 +87,8 @@ document.addEventListener("submit", async e => {
   } catch (err) { return stop("patchbay didn't answer, so this might not be saved. Try again."); }
   if (left) return stop("Nothing was saved: your session ended. Sign in again in another tab, and then try again.");
   if (read) return location.assign(read);     // the page's top changes too, once there was a poll
-  if (!page.getElementById("controller")) return stop("patchbay couldn't do that. Reload the page.");
+  if (!page.getElementById("controller")) return stop(
+    page.querySelector(".settings p[role=alert]")?.textContent ?? "patchbay couldn't do that. Reload the page.");
   document.getElementById("controller").replaceWith(page.getElementById("controller"));
   const fresh = document.getElementById("controller-form");
   if (!fresh) return;
