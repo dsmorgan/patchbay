@@ -406,7 +406,7 @@ def test_record_rates_writes_one_sample_in_the_table_columns(conn, clock):
     assert (row["in_discards"], row["out_discards"]) == (2.0, 3.0)
 
 
-def test_record_rates_omits_what_the_source_did_not_report(conn):
+def test_record_rates_omits_what_the_source_did_not_report(conn, clock):
     pdb.record_rates(conn, "sw1", "1/0/5", in_errors=7.0, ts=T0 - 60)
     row = conn.execute("SELECT * FROM rate_history").fetchone()
     assert row["ts"] == T0 - 60
