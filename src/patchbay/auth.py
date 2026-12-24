@@ -31,6 +31,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
 from . import access, db, mcp_token, setup_restore, wizard
 from .config import Settings
@@ -83,6 +84,12 @@ SETUP_ERRORS = {
 LOGIN_DELAY = 0.6
 LOGIN_QUEUE_MAX = 10.0
 _login_next_slot = 0.0
+
+# The largest sign-in or setup form, read before anyone is signed in. Room for
+# the longest password in two fields, each character percent-encoded, and for
+# the longest address to go back to after sign-in.
+AUTH_FORM_MAX = 64 * 1024
+FORM_TOO_LARGE = "the form is too large"
 
 log = logging.getLogger(__name__)
 
@@ -639,23 +646,47 @@ async def _read_upload(request: Request, upload) -> None:
         except asyncio.TimeoutError:
             raise too_slow() from None
         if chunk:
+            upload.received += len(chunk)
             await run_in_threadpool(upload.feed, chunk)
+
+
+async def _bounded(request: Request, limit: int) -> bytes | None:
+    """The request's body, or None for one larger than `limit`: by its
+    Content-Length, and while it arrives for one that doesn't say. No more of
+    it than that is kept."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        return None
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            return None
+    return bytes(body)
+
+
+async def _read_form(request: Request) -> dict[str, str] | None:
+    """The sign-in or setup form, or None for one over AUTH_FORM_MAX."""
+    try:
+        body = await _bounded(request, AUTH_FORM_MAX)
+    except ClientDisconnect:    # a closed tab: the empty form, which changes nothing
+        return {}
+    if body is None:
+        return None
+    # a body that isn't UTF-8 is a wrong password, not a server error
+    return {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace")).items()}
 
 
 async def _read_code_form(request: Request) -> str:
     """The setup code from the restore's first form, or WrongCode for a form
     that is too large or too slow."""
-    body = bytearray()
-
-    async def read() -> None:
-        async for chunk in request.stream():
-            body.extend(chunk)
-            if len(body) > setup_restore.CODE_FORM_MAX:
-                raise setup_restore.WrongCode()
     try:
-        await asyncio.wait_for(read(), setup_restore.CODE_WAIT)
+        body = await asyncio.wait_for(_bounded(request, setup_restore.CODE_FORM_MAX),
+                                      setup_restore.CODE_WAIT)
     except asyncio.TimeoutError:
         raise setup_restore.WrongCode() from None
+    if body is None:
+        raise setup_restore.WrongCode()
     return parse_qs(body.decode("utf-8", "replace")).get("code", [""])[0]
 
 
@@ -725,6 +756,19 @@ def build_router(templates, get_settings) -> APIRouter:
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
+    def login_response(request: Request, settings: Settings, next_path: str,
+                       error: str | None, note: str | None = None, status: int = 200) -> Response:
+        return templates.TemplateResponse(request, "login.html", {
+            "mode": settings.auth_mode, "next": next_path, "error": error, "note": note},
+            status_code=status)
+
+    @router.get(SETUP_RESTORE_PATH)
+    @router.get(SETUP_CODE_PATH)
+    def setup_restore_page():
+        """The restore's forms post here. Opened as an address, such as after
+        a reload or from the history, they lead back to the setup page."""
+        return RedirectResponse(SETUP_PATH, status_code=303)
+
     @router.get(SETUP_PATH, response_class=HTMLResponse)
     def setup_page(request: Request, error: str | None = None):
         settings = get_settings()
@@ -771,8 +815,10 @@ def build_router(templates, get_settings) -> APIRouter:
             verified = upload is not None and upload.verified
             resp = setup_response(request, status, restore_error=text,
                                   restore_code=upload.code if verified else None)
-            # with `close`, the upload may still be on its way
-            return Refusal(resp, verified) if close else resp
+            # with `close`, the upload may still be on its way. One that has
+            # all arrived leaves nothing to read, and the connection may stay
+            arrived = upload is not None and upload.received >= upload.length
+            return Refusal(resp, verified) if close and not arrived else resp
         try:
             length = int(request.headers.get("content-length", ""))
         except ValueError:
@@ -831,8 +877,9 @@ def build_router(templates, get_settings) -> APIRouter:
             return Response("setup is already done", status_code=403)
         if not same_site(request):
             return Response("The request doesn't say where it came from.", status_code=403)
-        body = parse_qs((await request.body()).decode("utf-8", "replace"))
-        form = {k: v[0] for k, v in body.items()}
+        form = await _read_form(request)
+        if form is None:
+            return setup_response(request, 413, error=FORM_TOO_LARGE)
         # the brake that sign-in has: an attempt waits for its turn, and a
         # wrong one answers late
         if not await login_slot():
@@ -883,9 +930,8 @@ def build_router(templates, get_settings) -> APIRouter:
             return RedirectResponse("/", status_code=303)
         if authenticated_identity(request, settings):
             return RedirectResponse(safe_next(next), status_code=303)
-        return templates.TemplateResponse(request, "login.html", {
-            "mode": settings.auth_mode, "next": safe_next(next),
-            "error": LOGIN_ERRORS.get(error or ""), "note": LOGIN_NOTES.get(note or "")})
+        return login_response(request, settings, safe_next(next), LOGIN_ERRORS.get(error or ""),
+                              LOGIN_NOTES.get(note or ""))
 
     @router.post("/login")
     async def login_submit(request: Request):
@@ -896,9 +942,9 @@ def build_router(templates, get_settings) -> APIRouter:
             return Response("password login not enabled", status_code=403)
         # one tiny urlencoded form — parse it directly rather than pulling in
         # python-multipart for starlette's form() machinery
-        # a body that isn't UTF-8 is a wrong password, not a server error
-        body = parse_qs((await request.body()).decode("utf-8", "replace"))
-        form = {k: v[0] for k, v in body.items()}
+        form = await _read_form(request)
+        if form is None:
+            return login_response(request, settings, "/", FORM_TOO_LARGE, status=413)
         nxt = quote(safe_next(form.get("next") or "/"))
         if not await login_slot():
             return RedirectResponse(f"/login?error=busy&next={nxt}", status_code=303)

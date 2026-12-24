@@ -2,8 +2,11 @@
 service account, its API token, the discovery interval, and the link file
 that patchbay reads, against a fake engine (tests/fake_engine.py)."""
 
+import contextlib
+import fcntl
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -548,21 +551,46 @@ def requests_folder(engine, owner, mode):
 
 def start_until(engine, *texts, seconds=20):
     """`start` in the background, as the startup script runs it, until its log
-    has each of TEXTS; its whole log."""
+    has each of TEXTS; its whole log. Nothing of that start runs on when this
+    returns (#701): the script goes on after the line, in a `setup` child that
+    a stop of the start's shell alone leaves running, and what that child
+    saved then undid the test's own change of the state."""
     engine.edit(calls=[])
     log = engine.tmp / "start.log"
+    # a pipe that everything the start runs holds open: it ends when they have all exited
+    ended, w = os.pipe()
+    held = fcntl.fcntl(w, fcntl.F_DUPFD, 100)       # above the script's own, 9
+    os.close(w)
     with log.open("w") as f:
         p = subprocess.Popen(["sh", str(engine.script), "start"], env=engine.env,
-                             stdout=f, stderr=subprocess.STDOUT)
+                             stdout=f, stderr=subprocess.STDOUT, pass_fds=[held],
+                             start_new_session=True)
+    os.close(held)
     try:
         end = time.time() + seconds
         while not all(t in log.read_text() for t in texts):
             assert time.time() < end and p.poll() is None, log.read_text()
             time.sleep(0.05)
     finally:
-        p.terminate()
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(p.pid, signal.SIGTERM)
         p.wait(timeout=20)
+        gone = select.select([ended], [], [], 20)[0]
+        os.close(ended)
+        assert gone, "the start left a process running"
     return log.read_text()
+
+
+def test_nothing_of_a_start_runs_on_after_it_is_stopped(engine):
+    """#701: the revocation of the earlier token comes after the log line that
+    a test waits for, and here it takes a while."""
+    engine.run()
+    engine.edit(tokens=[{**engine.load()["tokens"][0], "secret": "refused"}],
+                slow="api:token-revoke")
+    start_until(engine, "made an API token")
+    left = engine.load()
+    time.sleep(4)       # longer than the fake's revocation takes
+    assert engine.load() == left
 
 
 @pytest.mark.parametrize("owner,mode", [("0 0", 0o700), ("0 0", 0o755), ("10001 10001", 0o755),
