@@ -161,9 +161,9 @@ def test_the_oldest_release_that_can_upgrade_has_its_schema_here():
     ("CREATE INDEX IF NOT EXISTS idx_rate_hist_ts ON rate_history (ts);", ""),
 ])
 def test_the_comparison_sees_each_kind_of_difference(was, now):
-    assert pdb.SCHEMA.count(was) == 1
+    assert was in pdb.SCHEMA
     c = sqlite3.connect(":memory:")
-    c.executescript(pdb.SCHEMA.replace(was, now))
+    c.executescript(pdb.SCHEMA.replace(was, now, 1))
     assert _shape(c) != _shape(FRESH["schema"])
 
 

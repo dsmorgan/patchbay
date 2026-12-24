@@ -12,6 +12,7 @@ from patchbay import attention, db, known_cables, normalize, release
 from patchbay.collectors.librenms import LibreNmsCollector, device_role
 from patchbay.config import load_settings
 from tests.test_collectors import _LnmsFake, _lnms_port, _lnms_routes
+from tests.test_db_schema import RELEASES
 
 
 @pytest.mark.parametrize("os_, type_, hardware, role", [
@@ -441,6 +442,76 @@ def test_an_upgrade_marks_the_roles_that_librenms_gave(tmp_path):
     assert {r["name"] for r in c.execute("SELECT name FROM devices WHERE role_guess")} == {
         "sw1", "sw2", "fw1"}
     c.close()
+
+
+def _made_by_0_50(path):
+    """A database that 0.50.0 made, with a switch whose role is worked out."""
+    c = sqlite3.connect(path)
+    c.executescript(RELEASES["0.50.0"].read_text(encoding="utf-8"))
+    c.execute("INSERT INTO devices (name, os, role, source) "
+              "VALUES ('sw1', 'ironware', 'switch', 'librenms')")
+    db.set_state(c, release.STATE_KEY, "0.50.0")
+    c.commit()
+    c.close()
+
+
+def _start(path, before="", do=None):
+    """Run init as a start does, with `do` called once, just before the first
+    statement that begins with `before`. Returns the guess stored for sw1."""
+    waiting = [do] if do else []
+
+    class Conn(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if waiting and sql.startswith(before):
+                waiting.pop()()
+            return super().execute(sql, *args)
+
+    c = sqlite3.connect(path, timeout=0, factory=Conn)
+    try:
+        db.init(c)
+        assert not waiting, f"nothing ran {before}"
+        return c.execute("SELECT role_guess FROM devices WHERE name = 'sw1'").fetchone()[0]
+    finally:
+        c.close()
+
+
+def test_an_upgrade_cut_off_before_the_marks_makes_them_at_the_next_start(tmp_path):
+    def stop():
+        raise KeyboardInterrupt
+
+    _made_by_0_50(tmp_path / "whole.db")
+    _made_by_0_50(tmp_path / "cut.db")
+    with pytest.raises(KeyboardInterrupt):
+        _start(tmp_path / "cut.db", "UPDATE devices SET role_guess", stop)
+    assert _start(tmp_path / "cut.db") == _start(tmp_path / "whole.db") == 1
+
+
+def test_a_start_that_finds_the_roles_marked_by_another_leaves_them(tmp_path):
+    """The other start finished after this one looked, and a source has stated
+    the role since."""
+    path = tmp_path / "old.db"
+    _made_by_0_50(path)
+
+    def other():
+        assert _start(path) == 1
+        c = sqlite3.connect(path)
+        c.execute("UPDATE devices SET role_guess = NULL")
+        c.commit()
+        c.close()
+
+    assert _start(path, "BEGIN IMMEDIATE", other) is None
+
+
+def test_a_lock_fails_the_start_that_marks_roles_and_the_next_one_does_it(tmp_path):
+    path = tmp_path / "old.db"
+    _made_by_0_50(path)
+    poll = sqlite3.connect(path)
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        _start(path, "BEGIN IMMEDIATE", lambda: poll.execute("BEGIN IMMEDIATE"))
+    assert "role_guess" not in {r[1] for r in poll.execute("PRAGMA table_info(devices)")}
+    poll.rollback()
+    poll.close()
+    assert _start(path) == 1
 
 
 @pytest.fixture
