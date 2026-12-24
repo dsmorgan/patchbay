@@ -24,11 +24,30 @@
   <li>The config backup engine: {{ restored.config.why | code }}</li>
   {% endif %}
   {% endif %}
+  {% macro not_polled(names) %}<span style="color: var(--warn)">patchbay doesn't poll {% for s in names %}<b>{{ s | source_title }}</b>{{ "" if loop.last else (" and " if loop.revindex == 2 else ", ") }}{% endfor %}.</span>{% endmacro %}
+  {% macro engine_or_own(names) %}
+  {% set one = names | length == 1 %}
+  To have patchbay run {{ "it" if one else "them" }} here, install the
+  <a href="{{ docs }}#quick-start">stack file with the engines</a>. If you run {{ "one" if one else "them" }} yourself, add
+  {{ "it" if one else "them" }} on <b>Settings &gt; Sources</b>.{% endmacro %}
   {% if restored.missing %}
   {% set one = restored.missing | length == 1 %}
-  <li><span style="color: var(--warn)">patchbay doesn't poll {% for s in restored.missing %}<b>{{ s | source_title }}</b>{{ "" if loop.last else (" and " if loop.revindex == 2 else ", ") }}{% endfor %}.</span>
+  <li>{{ not_polled(restored.missing) }}
   The backup's install had {{ "it" if one else "them" }} in its env file or its services' environment, which a
   backup doesn't hold, and this install doesn't have {{ "it" if one else "them" }}. Add {{ "it" if one else "them" }} on <b>Settings &gt; Sources</b>.</li>
+  {% endif %}
+  {% if restored.engines %}
+  {% set one = restored.engines | length == 1 %}
+  <li>{{ not_polled(restored.engines) }}
+  The backup's install ran {{ "it as an engine" if one else "them as engines" }} of its own stack, and this install's stack
+  doesn't have {{ "that engine" if one else "those engines" }}. {{ engine_or_own(restored.engines) }}</li>
+  {% endif %}
+  {% if restored.unsure %}
+  {% set one = restored.unsure | length == 1 %}
+  <li>{{ not_polled(restored.unsure) }}
+  The backup's install ran {{ "it as an engine" if one else "them as engines" }} of its own stack, or had {{ "it" if one else "them" }} in
+  its env file or its services' environment. A backup holds neither, and this install has neither.
+  {{ engine_or_own(restored.unsure) }}</li>
   {% endif %}
   <li>Not in a backup: the engines' own history, such as graphs, port history, and event logs, and the config
   history in the config backup engine's repository.</li>

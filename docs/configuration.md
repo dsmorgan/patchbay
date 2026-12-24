@@ -1554,6 +1554,9 @@ its sources too.
   file.
 - **You removed a source's variables,** and a service that had them still runs. Restart both
   services. For a source that only a `patchbay poll` of your own had, run that command again.
+  `patchbay restore` keeps what the backup notes, because a backup is usually from the same
+  host. A [restore from the setup
+  page](deployment.md#restore-on-a-new-host-from-the-setup-page) takes the new host's notes instead.
 
 If you don't need the sources that **Settings** names anymore, select the **Go on without**
 button there. Meanwhile, you can still set up a plugin that declares its settings.
