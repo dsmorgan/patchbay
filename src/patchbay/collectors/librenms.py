@@ -129,8 +129,8 @@ TYPE_ROLE = {"network": "switch", "firewall": "firewall", "wireless": "ap",
 #
 # `network` covers switches and routers alike. An OS is a router's only if it
 # runs on nothing else worth the name. One that runs on both (IOS, IOS-XE,
-# Junos, ArubaOS-CX) stays a switch: a router drawn as a switch still has its
-# ports, cables, and hosts, but a switch drawn as a router loses the hosts.
+# Junos, ArubaOS-CX) stays a switch. The map draws the ports, cables, and
+# wired hosts of either.
 OS_ROLE: dict[str, tuple[str, str | None]] = {
     "ironware": ("network", "switch"),
     "netgear": ("network", "switch"),

@@ -1135,7 +1135,7 @@ GOOD = {
     "oxidized": ({"user": "u", "password": TOKEN}, [], ["GET /nodes.json"]),
     "phpipam": ({"app_id": "app", "token": TOKEN}, {"success": True}, ["GET /app/subnets/"]),
     "unifi": ({"user": "u", "password": TOKEN}, {"data": []},
-              ["POST /api/login", "GET /api/s/default/stat/device"]),
+              ["GET /api/login", "POST /api/login", "GET /api/s/default/stat/device"]),
     "opnsense": ({"key": "k", "secret": TOKEN}, [], ["GET /api/interfaces/overview/export"]),
     "pfsense": ({"key": TOKEN}, {"data": {}}, ["GET /api/v2/status/system"]),
 }
@@ -1170,6 +1170,31 @@ def test_a_failed_test_explains_itself_without_the_answer(opened, client, stub, 
     assert r.status_code == 200 and not r.json()["connected"]
     assert says in r.json()["message"]
     assert TOKEN not in r.text and "secret page" not in r.text
+
+
+def test_a_unifi_site_is_saved_tested_and_polled(opened, client):
+    """The site (#686) isn't where the password goes, so a new one keeps it."""
+    from fake_unifi import PASSWORD, USER, Fake
+
+    start(opened)
+    server = Fake(sites=("default", "abc123"))
+    assert post(client, "unifi", address=server.url, user=USER, password=PASSWORD).status_code == 200
+    assert test_connection(client, "unifi").json()["connected"]
+    r = test_connection(client, "unifi", site="nope")
+    assert "a site with the ID nope" in r.json()["message"]
+    r = post(client, "unifi", site="Home Lab")
+    assert r.status_code == 400 and "not its name" in r.text
+    assert post(client, "unifi", site="abc123").status_code == 200
+    assert load_settings().unifi_site == "abc123"
+    server.seen.clear()
+    assert test_connection(client, "unifi").json()["connected"]
+    client.post("/ops/poll?source=unifi")
+    asked = [p for _, p in server.seen if "/stat/" in p]
+    assert len(asked) == 3 and all("/s/abc123/" in p for p in asked)
+    body = client.get("/settings/sources").text
+    assert "site abc123" in body and "Site (optional)" in body
+    assert 'site = "abc123"' in client.get("/settings/export/settings.toml").text
+    server.close()
 
 
 def test_a_redirect_carries_the_credential_nowhere(opened, client, stub):

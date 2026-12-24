@@ -153,7 +153,7 @@ kind of evidence; the reference implementation is the one this site runs.
 | **Firewall / router** | OPNsense | interface IPs (routed-VLAN evidence), gateways/WAN, DHCP leases, ARP/ND | pfSense (same API family), VyOS, RouterOS | New collector |
 | **Hypervisor** | vSphere (pyVmomi) | hosts, VMs as `devices` with `parent`, guest IPs, vNIC→physical-NIC hints | **XCP-ng/XenServer (XAPI)**, Proxmox VE (REST), libvirt | New collector |
 | **Cables** | none | cables that neither LLDP nor a MAC table shows, such as a powerline pair | a plugin of kind `cable` | New collector |
-| **Wireless controller** | UniFi | APs and UniFi switches with uplinks and port rates, wireless clients as `endpoints` with SSID + VLAN | Omada, Ruckus Unleashed, standalone-AP SNMP | New collector |
+| **Wireless controller** | UniFi | APs, UniFi switches, and gateways with uplinks and port rates, wireless clients as `endpoints` with SSID + VLAN | Omada, Ruckus Unleashed, standalone-AP SNMP | New collector |
 
 ### What about the switches themselves?
 

@@ -47,11 +47,14 @@ class Source:
     """One built-in source. `address` is the field of config.Settings that
     holds its address, and `parts` maps each part of its credential to the
     field that holds it. `vars` gives each field's environment variables, the
-    current name first."""
+    current name first. `extra` are the fields that have none: a new setting of
+    a source gets no variable (ADR-0005), so only the database sets it, and it
+    may be empty."""
     title: str
     address: str
     parts: dict[str, str]
     vars: dict[str, tuple[str, ...]]
+    extra: tuple[str, ...] = ()
 
 
 SOURCES: dict[str, Source] = {
@@ -63,7 +66,7 @@ SOURCES: dict[str, Source] = {
                        "ipam_token": ("IPAM_TOKEN",)}),
     "unifi": Source("UniFi", "unifi_url", {"user": "unifi_user", "password": "unifi_pass"},
                     {"unifi_url": ("UNIFI_URL",), "unifi_user": ("UNIFI_USER",),
-                     "unifi_pass": ("UNIFI_PASS",)}),
+                     "unifi_pass": ("UNIFI_PASS",)}, extra=("unifi_site",)),
     "opnsense": Source("OPNsense", "opnsense_host",
                        {"key": "opnsense_api_key", "secret": "opnsense_api_secret"},
                        {"opnsense_host": ("OPNSENSE_HOST",),
@@ -83,7 +86,7 @@ VERIFY_VARS = {"vsphere": "VSPHERE_TLS_VERIFY"}
 VARS = {var: name for name, s in SOURCES.items() for names in s.vars.values() for var in names}
 VARS |= {var: name for name, var in VERIFY_VARS.items()}
 # the fields of Settings that sources fill
-FIELDS = tuple(field for s in SOURCES.values() for field in s.vars)
+FIELDS = tuple(field for s in SOURCES.values() for field in (*s.vars, *s.extra))
 
 
 # --- a plugin that declares settings (#644) --------------------------------------
@@ -191,6 +194,14 @@ def check_app_id(v: Any) -> str:
     return v
 
 
+def check_site(v: Any) -> str:
+    """The ID of a UniFi site. It goes into the path of a request, so nothing
+    that could change the path is one."""
+    if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", v):
+        raise ValueError("must be a site's ID: letters, digits, - and _")
+    return v
+
+
 def check_verify(v: Any) -> bool | str:
     if isinstance(v, bool) or (isinstance(v, str) and v.strip()
                                and not re.search(r"[\x00-\x1f\x7f]", v)):
@@ -247,8 +258,8 @@ def parse_verify(raw: str) -> bool | str:
 
 def env_fields(env: Mapping[str, str]) -> dict[str, str | None]:
     """The fields of Settings as the env file sets them."""
-    return {field: next((env[v] for v in names if env.get(v)), None)
-            for s in SOURCES.values() for field, names in s.vars.items()}
+    return {field: next((env[v] for v in s.vars.get(field, ()) if env.get(v)), None)
+            for s in SOURCES.values() for field in (*s.vars, *s.extra)}
 
 
 def env_verify(env: Mapping[str, str], name: str) -> bool | str | None:
@@ -345,7 +356,8 @@ def place(entry: Mapping[str, Any]) -> list[Any]:
     """Where a source's credential goes. For a plugin, that is every setting
     but its secrets, whatever their type: patchbay can't tell which of them
     the plugin connects with. A text can be a host name, and a switch can turn
-    off encryption."""
+    off encryption. A UniFi site isn't part of it: it only says what to read
+    from the server that the credential already goes to."""
     if "settings" in entry:
         return ["plugin", entry["source"], entry["settings"]]
     return [entry["source"], entry["address"], entry.get("app_id")]
@@ -385,6 +397,8 @@ def fields(entry: Mapping[str, Any], credential: Mapping[str, str]) -> dict[str,
     s = SOURCES[entry["source"]]
     out = {s.address: join_login(entry["address"], credential.get(LOGIN)),
            **{f: credential.get(part) for part, f in s.parts.items()}}
+    if "unifi_site" in s.extra:
+        out["unifi_site"] = entry.get("site")
     return {**out, "ipam_app_id": entry.get("app_id")} if "ipam_app_id" in s.vars else out
 
 

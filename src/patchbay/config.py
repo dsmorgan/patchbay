@@ -187,10 +187,12 @@ class Settings:
     ipam_url: str | None
     ipam_app_id: str | None
     ipam_token: str | None
-    # UniFi (self-hosted Network app: local admin + cookie auth)
+    # UniFi (the Network app, self-hosted or on UniFi OS: local admin + cookie
+    # auth). The site has no variable, and None means "default" (#686)
     unifi_url: str | None
     unifi_user: str | None
     unifi_pass: str | None
+    unifi_site: str | None
     # OPNsense
     opnsense_host: str | None
     opnsense_api_key: str | None
