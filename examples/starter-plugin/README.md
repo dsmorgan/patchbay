@@ -110,7 +110,8 @@ folder with `compose.yaml`.
    mkdir -p plugins
    docker run --rm --user "$(id -u):$(id -g)" \
      -v "$PWD:/src:ro" -v "$PWD/plugins:/out" \
-     --entrypoint uv ghcr.io/dsmorgan/patchbay:latest build --no-cache --wheel -o /out /src
+     --entrypoint sh ghcr.io/dsmorgan/patchbay:latest \
+     -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
    ```
 
 1. Copy `plugins/*.whl` into the `plugins` folder beside `compose.yaml` (with
@@ -142,9 +143,10 @@ or later. Build the wheel into `~/patchbay-plugins`:
 
 ```sh
 mkdir -p ~/patchbay-plugins
-podman run --rm --user "$(id -u):$(id -g)" \
+podman run --rm --userns=keep-id \
   -v "$PWD:/src:ro,z" -v "$HOME/patchbay-plugins:/out:z" \
-  --entrypoint uv ghcr.io/dsmorgan/patchbay:latest build --no-cache --wheel -o /out /src
+  --entrypoint sh ghcr.io/dsmorgan/patchbay:latest \
+  -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
 ```
 
 Follow [Install a

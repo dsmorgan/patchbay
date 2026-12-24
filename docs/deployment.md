@@ -315,7 +315,8 @@ installs it offline at startup, so most installs need no image of their own.
    mkdir -p plugins
    docker run --rm --user "$(id -u):$(id -g)" \
      -v "$PWD/my-plugin:/src:ro" -v "$PWD/plugins:/out" \
-     --entrypoint uv ghcr.io/dsmorgan/patchbay:latest build --no-cache --wheel -o /out /src
+     --entrypoint sh ghcr.io/dsmorgan/patchbay:latest \
+     -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
    ```
 
    The plugin's wheel is in `plugins`. Put any dependency wheels that patchbay

@@ -10,9 +10,14 @@ wheels.
 
 The image's own packages (including patchbay itself) are passed to uv's
 ``--excludes``, so a plugin may depend on them and still stays at the versions
-the image shipped with. Installation is fail-open: an unreadable wheel, a
-failed dependency, or a time limit logs the error and starts patchbay without
-the plugins (or with the wheels that did install, when any did).
+the image shipped with. A dry-run uv install without the excludes then checks
+those dependency requirements against the image's versions and logs a warning
+naming the plugin and the library when one asks for something newer.
+
+Installation is fail-open: an unreadable wheel, a failed dependency, or a time
+limit logs the error and starts patchbay without the plugins (or with the
+wheels that did install, when any did). Failed wheels and library warnings are
+logged again on every start, even when the installed set is already current.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ DEFAULT_TIMEOUT = 120.0
 DEFAULT_UV = "uv"
 
 Runner = Callable[[list[str], Path, Path, Path, float], subprocess.CompletedProcess[str]]
+Checker = Callable[[str, Path, float], subprocess.CompletedProcess[str]]
 
 
 def _normalize(name: str) -> str:
@@ -75,7 +81,8 @@ def _discover(plugins_dir: Path) -> dict[str, list[tuple[str, str]]]:
 
     Several wheels of one project (different versions or architectures) share
     an entry; uv gets the project name once and picks the compatible wheel.
-    Unreadable or invalid wheels are logged and skipped.
+    Unreadable or invalid wheels are logged and skipped. Non-wheel files are
+    ignored without a message.
     """
     projects: dict[str, list[tuple[str, str]]] = {}
     for path in sorted(plugins_dir.iterdir(), key=lambda item: item.name):
@@ -115,6 +122,16 @@ def _run_uv(projects: list[str], target: Path, plugins_dir: Path,
          "--no-index", "--find-links", str(plugins_dir), "--offline", "--no-build",
          "--no-cache", "--no-progress", "--no-python-downloads",
          "--excludes", str(excludes), *projects],
+        capture_output=True, text=True, check=False, timeout=timeout)
+
+
+def _check_uv(project: str, plugins_dir: Path,
+              timeout: float) -> subprocess.CompletedProcess[str]:
+    """Resolve one plugin against the image's installed libraries, without changes."""
+    return subprocess.run(
+        [DEFAULT_UV, "pip", "install", "--python", sys.executable, "--dry-run",
+         "--no-index", "--find-links", str(plugins_dir), "--offline", "--no-build",
+         "--no-cache", "--no-progress", "--no-python-downloads", project],
         capture_output=True, text=True, check=False, timeout=timeout)
 
 
@@ -162,6 +179,24 @@ def _describe_failure(prefix: str, result: subprocess.CompletedProcess[str]) -> 
     return f"patchbay: {prefix}:\n{output}" if output else f"patchbay: {prefix}"
 
 
+def _installed_projects(target: Path) -> set[str]:
+    """Project names whose dist-info is present in the installed plugin folder."""
+    names: set[str] = set()
+    if not target.is_dir():
+        return names
+    for metadata in target.glob("*.dist-info/METADATA"):
+        try:
+            for line in metadata.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.lower().startswith("name:"):
+                    name = line.split(":", 1)[1].strip()
+                    if name:
+                        names.add(_normalize(name))
+                    break
+        except OSError:
+            continue
+    return names
+
+
 def _probe(projects: list[str], state: Path, target: Path, plugins_dir: Path,
            excludes: Path, timeout: float, run: Runner) -> list[str]:
     """Try each project alone, so one bad wheel does not hide the good ones."""
@@ -192,9 +227,29 @@ def _probe(projects: list[str], state: Path, target: Path, plugins_dir: Path,
     return good
 
 
+def _warn_library_versions(projects: list[str], plugins_dir: Path,
+                           check: Checker, timeout: float) -> None:
+    """Warn when a plugin asks for a library newer than the image ships."""
+    for project in sorted(projects):
+        try:
+            result = check(project, plugins_dir, timeout)
+        except subprocess.TimeoutExpired:
+            print(f"patchbay: dependency check timed out for plugin {project}",
+                  file=sys.stderr)
+            continue
+        except Exception as error:
+            print(f"patchbay: could not check plugin {project} dependencies: {error}",
+                  file=sys.stderr)
+            continue
+        if result.returncode != 0:
+            output = _output(result)
+            print(f"patchbay: plugin {project} needs a library newer than patchbay ships"
+                  + (f":\n{output}" if output else ""), file=sys.stderr)
+
+
 def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARGET,
             excludes_path: Path = DEFAULT_EXCLUDES, timeout: float = DEFAULT_TIMEOUT,
-            run: Runner = _run_uv) -> bool:
+            run: Runner = _run_uv, check: Checker = _check_uv) -> bool:
     """Install the wheels mounted at ``plugins_dir`` into ``target``.
 
     Returns whether the installed set changed. A failure logs its error, clears
@@ -203,6 +258,37 @@ def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARG
     plugins_dir, target, excludes_path = Path(plugins_dir), Path(target), Path(excludes_path)
     state = target.parent
     stamp = state / f"{target.name}.stamp"
+
+    if not plugins_dir.exists():
+        projects: dict[str, list[tuple[str, str]]] = {}
+    elif not plugins_dir.is_dir():
+        print(f"patchbay: {plugins_dir} is not a folder; starting without plugins",
+              file=sys.stderr)
+        projects = {}
+    else:
+        try:
+            projects = _discover(plugins_dir)
+        except OSError as error:
+            print(f"patchbay: cannot read {plugins_dir}; starting without plugins: "
+                  f"{error}", file=sys.stderr)
+            projects = {}
+
+    if not projects:
+        print(f"patchbay: no plugin wheels in {plugins_dir}; starting without plugins",
+              file=sys.stderr)
+        changed = target.exists() or stamp.exists()
+        if changed:
+            try:
+                state.mkdir(parents=True, exist_ok=True)
+                with open(state / f".{target.name}.lock", "a+") as lock_file:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                    _cleanup_stale(state, target)
+                    _remove(target)
+                    _remove(stamp)
+            except OSError as error:
+                print(f"patchbay: could not clear old plugins: {error}", file=sys.stderr)
+        return changed
+
     try:
         state.mkdir(parents=True, exist_ok=True)
         lock_fd = os.open(state / f".{target.name}.lock", os.O_CREAT | os.O_RDWR, 0o666)
@@ -221,41 +307,23 @@ def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARG
             _remove(target)
             _remove(stamp)
             return False
-        if not plugins_dir.exists():
-            projects: dict[str, list[tuple[str, str]]] = {}
-        elif not plugins_dir.is_dir():
-            print(f"patchbay: {plugins_dir} is not a folder; starting without plugins",
-                  file=sys.stderr)
-            _remove(target)
-            _remove(stamp)
-            return False
-        else:
-            try:
-                projects = _discover(plugins_dir)
-            except OSError as error:
-                print(f"patchbay: cannot read {plugins_dir}; starting without plugins: "
-                      f"{error}", file=sys.stderr)
-                _remove(target)
-                _remove(stamp)
-                return False
-        if not projects:
-            changed = target.exists() or stamp.exists()
-            _remove(target)
-            _remove(stamp)
-            if changed:
-                print(f"patchbay: no plugin wheels in {plugins_dir}; removed installed "
-                      "plugins", file=sys.stderr)
-            return changed
-
-        fingerprint = _fingerprint(projects, excludes)
-        if target.is_dir() and _stamp_read(stamp) == fingerprint:
-            return False
 
         projects = dict(sorted(projects.items()))
         names = list(projects)
+        fingerprint = _fingerprint(projects, excludes)
+        if target.is_dir() and _stamp_read(stamp) == fingerprint:
+            installed = _installed_projects(target)
+            failed = [name for name in names if name not in installed]
+            good = [name for name in names if name in installed]
+            if failed:
+                _probe(failed, state, target, plugins_dir, excludes_path, timeout, run)
+            _warn_library_versions(good, plugins_dir, check, timeout)
+            return False
+
         print(f"patchbay: installing plugins from {plugins_dir}", file=sys.stderr)
         deadline = time.monotonic() + timeout
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.new.", dir=state))
+        good = list(names)
         try:
             result: subprocess.CompletedProcess[str] | None = None
             try:
@@ -318,6 +386,7 @@ def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARG
             staging.rename(target)
             _stamp_write(stamp, fingerprint)
             print(f"patchbay: installed plugins from {plugins_dir}", file=sys.stderr)
+            _warn_library_versions(good, plugins_dir, check, timeout)
             return True
         except OSError as error:
             print(f"patchbay: plugin installation failed; starting without plugins: "

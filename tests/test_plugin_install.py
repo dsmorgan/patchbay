@@ -60,6 +60,12 @@ def _runner(calls, code=0, marker="plugin"):
     return run
 
 
+def _check(code=0, stderr=""):
+    def check(project, plugins_dir, timeout):
+        return _result(code, "", stderr)
+    return check
+
+
 def test_installs_real_wheels_offline_and_skips_image_libraries(tmp_path):
     _need_uv()
     plugins, excludes, target = _setup(tmp_path)
@@ -73,6 +79,49 @@ def test_installs_real_wheels_offline_and_skips_image_libraries(tmp_path):
     assert (target.parent / f"{target.name}.stamp").is_file()
     # unchanged wheels skip the work
     assert pi.install(plugins, target, excludes) is False
+
+
+def test_library_warning_names_plugin_and_library_and_repeats(tmp_path, capsys):
+    _need_uv()
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\nhttpx\n", encoding="utf-8")
+    _wheel(plugins, "needs-newer", "1.0.0", deps=("httpx>=999",))
+    target = tmp_path / "state" / "plugins"
+    assert pi.install(plugins, target, excludes) is True
+    error = capsys.readouterr().err
+    assert "needs-newer" in error
+    assert "httpx" in error
+    assert "needs a library newer than patchbay ships" in error
+    # warnings are logged again on an unchanged restart
+    assert pi.install(plugins, target, excludes) is False
+    error = capsys.readouterr().err
+    assert "needs-newer" in error and "httpx" in error
+
+
+def test_missing_folder_logs_info_without_touching_a_read_only_parent(tmp_path, capsys):
+    target = tmp_path / "readonly" / "state" / "plugins"
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\n", encoding="utf-8")
+    assert pi.install(tmp_path / "absent", target, excludes) is False
+    assert not target.parent.exists()
+    error = capsys.readouterr().err
+    assert "no plugin wheels" in error
+    assert "failed" not in error and "cannot prepare" not in error
+
+
+def test_non_wheel_files_are_ignored_silently(tmp_path, capsys):
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    archive = plugins / "plugin-1.0.tar.gz"
+    archive.write_text("not a wheel", encoding="utf-8")
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\n", encoding="utf-8")
+    target = tmp_path / "state" / "plugins"
+    assert pi.install(plugins, target, excludes, check=_check()) is False
+    error = capsys.readouterr().err
+    assert archive.name not in error
 
 
 def test_two_versions_of_one_project_install_the_latest_compatible(tmp_path):
@@ -104,31 +153,35 @@ def test_one_bad_wheel_leaves_the_other_working(tmp_path, capsys):
     error = capsys.readouterr().err
     assert "skipping plugin bad-plugin" in error
     assert "installed plugins" in error
+    # the failed plugin is mentioned again on an unchanged restart
+    assert pi.install(plugins, target, excludes) is False
+    assert "skipping plugin bad-plugin" in capsys.readouterr().err
 
 
 def test_removes_plugins_when_the_folder_is_missing_or_empty(tmp_path):
     plugins, excludes, target = _setup(tmp_path)
-    assert pi.install(plugins, target, excludes, run=_runner([])) is True
+    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is True
     assert target.is_dir()
     for wheel in plugins.iterdir():
         wheel.unlink()
-    assert pi.install(plugins, target, excludes, run=_runner([])) is True
+    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is True
     assert not target.exists()
     assert not (target.parent / f"{target.name}.stamp").exists()
     shutil.rmtree(plugins)
-    assert pi.install(plugins, target, excludes, run=_runner([])) is False
+    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is False
 
 
 def test_failure_logs_and_clears_the_previous_plugins(tmp_path, capsys):
     plugins, excludes, target = _setup(tmp_path)
     calls = []
-    assert pi.install(plugins, target, excludes, run=_runner(calls)) is True
+    assert pi.install(plugins, target, excludes, run=_runner(calls), check=_check()) is True
     assert (target / "plugin.py").is_file()
 
     for wheel in plugins.iterdir():
         wheel.unlink()
     _wheel(plugins, "patchbay-example", "9.9.9")
-    assert pi.install(plugins, target, excludes, run=_runner(calls, code=1)) is False
+    assert pi.install(plugins, target, excludes, run=_runner(calls, code=1),
+                      check=_check()) is False
     assert not target.exists()
     assert not (target.parent / f"{target.name}.stamp").exists()
     error = capsys.readouterr().err
@@ -140,7 +193,8 @@ def test_unreadable_or_invalid_wheels_are_skipped(tmp_path, capsys):
     plugins, excludes, target = _setup(tmp_path)
     (plugins / "broken-1.0-py3-none-any.whl").write_text("not a zip", encoding="utf-8")
     calls = []
-    assert pi.install(plugins, target, excludes, run=_runner(calls)) is True
+    assert pi.install(plugins, target, excludes, run=_runner(calls),
+                      check=_check()) is True
     assert "skipping plugin wheel" in capsys.readouterr().err
     assert calls[0][0] == ["helper-lib", "patchbay-example"]
 
@@ -148,22 +202,22 @@ def test_unreadable_or_invalid_wheels_are_skipped(tmp_path, capsys):
 def test_a_time_limit_starts_without_plugins(tmp_path, capsys):
     plugins, excludes, target = _setup(tmp_path)
     calls = []
-    assert pi.install(plugins, target, excludes, run=_runner(calls)) is True
+    assert pi.install(plugins, target, excludes, run=_runner(calls), check=_check()) is True
     _wheel(plugins, "patchbay-example", "2.0.0")
 
     def slow(projects, target_dir, plugins_dir, excludes_path, timeout):
         raise subprocess.TimeoutExpired(["uv"], timeout)
 
-    assert pi.install(plugins, target, excludes, run=slow) is False
+    assert pi.install(plugins, target, excludes, run=slow, check=_check()) is False
     assert not target.exists()
     assert "timed out" in capsys.readouterr().err
 
 
 def test_missing_excludes_starts_without_plugins(tmp_path, capsys):
     plugins, excludes, target = _setup(tmp_path)
-    assert pi.install(plugins, target, excludes, run=_runner([])) is True
+    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is True
     excludes.unlink()
-    assert pi.install(plugins, target, excludes, run=_runner([])) is False
+    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is False
     assert not target.exists()
     assert "cannot read" in capsys.readouterr().err
 
@@ -173,7 +227,7 @@ def test_the_image_puts_the_writable_plugin_folder_on_site_path():
     assert "mkdir -m 777 /var/lib/patchbay" in text
     assert "patchbay-plugins.pth" in text
     assert "/app/patchbay-excludes.txt" in text
-    assert "ca-certificates git" not in text
+    assert "apt-get" not in text
 
 
 def _fake_python(tmp_path: Path, code: str) -> tuple[Path, Path]:

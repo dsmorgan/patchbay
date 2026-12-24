@@ -171,9 +171,10 @@ folder of wheels offline at startup, so no image of your own is needed.
 
    ```sh
    mkdir -p ~/patchbay-plugins
-   podman run --rm --user "$(id -u):$(id -g)" \
+   podman run --rm --userns=keep-id \
      -v "$PWD/my-plugin:/src:ro,z" -v "$HOME/patchbay-plugins:/out:z" \
-     --entrypoint uv ghcr.io/dsmorgan/patchbay:latest build --no-cache --wheel -o /out /src
+     --entrypoint sh ghcr.io/dsmorgan/patchbay:latest \
+     -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
    ```
 
    Put any dependency wheels that patchbay doesn't ship in the same folder:

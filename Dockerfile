@@ -12,10 +12,6 @@ FROM python:3.13-slim
 
 # Plugins are wheels mounted at /plugins and installed offline at startup
 # with uv; no git, compiler, or package index is needed or present.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
- && rm -rf /var/lib/apt/lists/*
-
 COPY --from=uv /uv /bin/uv
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 \
