@@ -14,7 +14,7 @@ name is the contract:
     on-demand-<YYYYmmddTHHMMSSZ>.db        UTC, **Back up now**'s
 
 Each kind has its own retention, so neither pushes the other out: `backup_keep`
-for the scheduled ones, `keep_on_demand` for the others. They remove only files
+for the scheduled ones, the newest `KEEP_ON_DEMAND` for the others. They remove only files
 with exactly these name patterns, and leftover `.partial` files of them: never a `pre-upgrade-*` backup, and never a file that
 `patchbay backup` wrote. A backup never goes to the delivery directory of
 snapshots, which is meant for a sync client: if the delivery directory holds
@@ -52,7 +52,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from . import db, premigrate, readonly, retention, review, settings_store
+from . import access, db, premigrate, readonly, review, settings_store
 
 log = logging.getLogger(__name__)
 
@@ -65,13 +65,12 @@ RETRY_S = 3600.0                    # a failed backup is tried again this much l
 PARTIAL_AGE_S = 3600.0              # a .partial this old is a crashed run's
 
 ON_DEMAND = "on-demand-"
-KEEP_LATEST = 3                     # on-demand backups kept, whatever their day ...
-KEEP_DAYS = retention.KeepSpec(daily=7)     # ... and the first of each of these days
+KEEP_ON_DEMAND = 5
 SPARE = 64 * 1024 ** 2              # free space that Back up now leaves
 
 _NAME = re.compile(r"scheduled-(?P<at>\d{8}T\d{6}Z)\.db\Z")
 _ON_DEMAND = re.compile(r"on-demand-(?P<at>\d{8}T\d{6}Z)\.db\Z")
-_PARTIAL = re.compile(r"(?:scheduled|on-demand)-\d{8}T\d{6}Z\.db\.partial\Z")
+_PARTIAL = re.compile(r"(?:scheduled|on-demand)-\d{8}T\d{6}Z\.db\.partial(?:-journal)?\Z")
 _MANUAL = re.compile(r"patchbay-[A-Za-z0-9._-]{1,100}\.db\Z")
 
 
@@ -81,23 +80,23 @@ def backup_name(now: float | None = None, prefix: str = PREFIX) -> str:
     return f"{prefix}{stamp}.db"
 
 
-def listing(directory: str) -> list[str]:
-    """Full paths of the scheduled backups in `directory`, newest first."""
+def listing(directory: str, kind: re.Pattern[str] = _NAME) -> list[str]:
+    """Full paths of the scheduled backups in `directory`, or of those of
+    another `kind`, newest first."""
     try:
         names = os.listdir(directory)
     except OSError:
         return []
     return [os.path.join(directory, n) for n in sorted(
-        (n for n in names if _NAME.match(n)), reverse=True)]
+        (n for n in names if kind.match(n)), reverse=True)]
 
 
 def prune(directory: str, keep: int, *, spare: str | None = None,
-          now: float | None = None) -> list[str]:
-    """Remove all but the newest `keep` scheduled backups, never `spare` (the
-    one just taken), and any `.partial` of the pattern that a crash left more
-    than an hour ago. 0 keeps every backup. Returns what it removed."""
+          now: float | None = None, kind: re.Pattern[str] = _NAME) -> list[str]:
+    """Remove all but the newest `keep` backups of a `kind`, never `spare` (the
+    one just taken), and what `sweep` removes. 0 keeps every backup. Returns what it removed."""
     gone: list[str] = []
-    found = listing(directory)
+    found = listing(directory, kind)
     if keep > 0:
         if spare in found:
             found.remove(spare)
@@ -106,6 +105,13 @@ def prune(directory: str, keep: int, *, spare: str | None = None,
             with contextlib.suppress(OSError):
                 os.remove(path)
                 gone.append(path)
+    return gone + sweep(directory, now)
+
+
+def sweep(directory: str, now: float | None = None) -> list[str]:
+    """Remove each `.partial` of either kind, and its journal, that a crash left
+    more than an hour ago. Returns what it removed."""
+    gone: list[str] = []
     now = time.time() if now is None else now
     with contextlib.suppress(OSError):
         for n in os.listdir(directory):
@@ -115,25 +121,6 @@ def prune(directory: str, keep: int, *, spare: str | None = None,
                     os.remove(p)
                     gone.append(p)
     return gone
-
-
-def keep_on_demand(directory: str, spare: str) -> None:
-    """Prune the on-demand backups: keep the newest `KEEP_LATEST`, the first of
-    each of the last days (`KEEP_DAYS`), and `spare`, the one just taken. The
-    first of a day is known when it is made, so selecting the button again and
-    again removes only that day's own later backups (retention.py)."""
-    stamps: dict[str, datetime] = {}
-    for n in os.listdir(directory):
-        if m := _ON_DEMAND.match(n):
-            with contextlib.suppress(ValueError, OverflowError):    # an impossible date is left alone
-                stamps[n] = datetime.strptime(m["at"], "%Y%m%dT%H%M%SZ").replace(
-                    tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
-    first = retention.select_keepers(stamps.values(), KEEP_DAYS)
-    latest = sorted(stamps, reverse=True)[:KEEP_LATEST]
-    for n, stamp in stamps.items():
-        if stamp not in first and n not in latest and n != spare:
-            with contextlib.suppress(OSError):
-                os.remove(os.path.join(directory, n))
 
 
 # --- what can be downloaded -------------------------------------------------------
@@ -194,31 +181,41 @@ def path_for(directory: str, name: Any) -> str | None:
 
 # --- what a backup holds ------------------------------------------------------------
 
-def last_change(conn: sqlite3.Connection) -> int | None:
-    """The newest change that someone made to the settings, the devices, a
-    credential, or the password: its number in the history, which each of them
-    writes. None when nobody has changed anything: what the first start
-    imported isn't a change."""
-    return conn.execute("SELECT MAX(id) FROM settings_history WHERE who NOT IN (?, ?)",
-                        (settings_store.FIRST_START, settings_store.ENV_FILE)).fetchone()[0]
+def _changes(conn: sqlite3.Connection) -> tuple[tuple, bool]:
+    """What tells two states of an install apart: the newest line of the
+    settings' history, which every change to the settings, the devices, a
+    credential, or the password writes, and the password's hash, because
+    `patchbay restore` keeps the live password. The line's time counts too: after
+    a restore, new changes take the numbers of the ones left behind. And whether
+    a person made any change: the first start's import and the env file's sources
+    aren't that. The hash is only for comparing: never show or log it."""
+    newest = conn.execute("SELECT id, ts FROM settings_history WHERE who != ? "
+                          "ORDER BY id DESC LIMIT 1", (settings_store.FIRST_START,)).fetchone()
+    password = conn.execute("SELECT value FROM app_state WHERE key = ?",
+                            (access.HASH_KEY,)).fetchone()
+    person = conn.execute("SELECT 1 FROM settings_history WHERE who NOT IN (?, ?) LIMIT 1",
+                          (settings_store.FIRST_START, settings_store.ENV_FILE)).fetchone()
+    # plain tuples: the live connection gives sqlite3.Row, which equals no tuple
+    return (tuple(newest or ()), tuple(password or ())), bool(password or person)
 
 
 def holds(conn: sqlite3.Connection, directory: str, name: str) -> str | None:
-    """What a backup has of the changes made so far: `all`, `some`, or `none`,
-    as the one that a new install's first poll makes, before anyone set anything
-    up (#698). None when it can't be told, or nobody has changed anything."""
+    """What a backup has of the settings, devices, credentials, and password as
+    they are now: `all`, `some`, or `none`, as the one that a new install's first
+    poll makes, before anyone set anything up (#698). None when it can't be told,
+    or nobody has changed anything."""
     path = path_for(directory, name)
     if path is None:
         return None
     try:
-        live = last_change(conn)
+        now, touched = _changes(conn)
         with contextlib.closing(readonly.connect(path, 1)) as backup:
-            then = last_change(backup)
+            then, then_touched = _changes(backup)
     except (OSError, sqlite3.Error):
         return None
-    if live is None:
-        return None
-    return "none" if then is None else "all" if then == live else "some"
+    if now == then:
+        return "all" if touched else None
+    return "none" if touched and not then_touched else "some"
 
 
 # --- the schedule -----------------------------------------------------------------
@@ -334,8 +331,8 @@ def take(settings: Any, now: float | None = None) -> dict:
 
 
 class Refused(Exception):
-    """Back up now made no backup. `why`: `running`, `full`, `folder`, `shared`,
-    `settings`, `busy`, or `failed`."""
+    """Back up now made no backup. `why`: `running`, `full`, `folder`, `shared`, or
+    `failed`, for which the log has more."""
 
     def __init__(self, why: str):
         super().__init__(why)
@@ -345,8 +342,7 @@ class Refused(Exception):
 _OS_WHY = {errno.ENOSPC: "full", errno.EDQUOT: "full", errno.EACCES: "folder", errno.EPERM: "folder",
            errno.EROFS: "folder", errno.EEXIST: "folder", errno.ENOTDIR: "folder"}
 _SQLITE_WHY = {sqlite3.SQLITE_FULL: "full", sqlite3.SQLITE_CANTOPEN: "folder",
-               sqlite3.SQLITE_READONLY: "folder", sqlite3.SQLITE_PERM: "folder",
-               sqlite3.SQLITE_BUSY: "busy", sqlite3.SQLITE_LOCKED: "busy"}
+               sqlite3.SQLITE_READONLY: "folder", sqlite3.SQLITE_PERM: "folder"}
 
 
 def _why(e: Exception) -> str:
@@ -363,7 +359,8 @@ def take_now(settings: Any, now: float | None = None) -> str:
     """**Back up now** (#698): make a backup like the daily one, and return its
     name. Raises Refused. It leaves the schedule and its state alone."""
     if not settings.declarations_readable:      # as the schedule: the share is unknown
-        raise Refused("settings")
+        log.warning("Back up now failed: patchbay can't read its settings")
+        raise Refused("failed")
     directory = premigrate.backup_dir(settings.db_path)
     if not _now.acquire(blocking=False):
         raise Refused("running")
@@ -374,13 +371,14 @@ def take_now(settings: Any, now: float | None = None) -> str:
             if not got:
                 raise Refused("running")
             os.makedirs(directory, mode=0o700, exist_ok=True)
+            sweep(directory)        # first: a leftover can be as large as the database
             # a full disk would stop the poller's writes too
             if shutil.disk_usage(directory).free < os.path.getsize(settings.db_path) + SPARE:
                 raise Refused("full")
             dest, _ = _write(settings, directory, time.time() if now is None else now, ON_DEMAND)
         name = os.path.basename(dest)
         with contextlib.suppress(Exception):    # the backup is made; pruning waits
-            keep_on_demand(directory, name)
+            prune(directory, KEEP_ON_DEMAND, spare=dest, kind=_ON_DEMAND)
         return name
     except (OSError, sqlite3.Error) as e:
         log.warning("Back up now failed: %s: %s", type(e).__name__, e)

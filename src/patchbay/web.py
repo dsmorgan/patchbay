@@ -2455,9 +2455,8 @@ BACKUP_NOTES = {
               "owner and permissions, then try again.",
     "shared": "patchbay made no backup: the backups folder is inside the folder that snapshots "
               "are delivered to, which a sync client reads. Move one of them.",
-    "settings": "patchbay made no backup: it can't read its settings. Try again in a minute.",
-    "busy": "patchbay made no backup: the database was busy. Try again in a minute.",
-    "failed": "patchbay made no backup. The web service's log says why.",
+    "failed": "patchbay made no backup. Try again in a minute. If it fails again, the web "
+              "service's log says why.",
 }
 
 
@@ -3020,7 +3019,7 @@ def backups_page(request: Request, _: None = Depends(_backup_download_gate)):
     folder = premigrate.backup_dir(settings.db_path)
     found = scheduled_backup.downloadable(folder)
     with contextlib.suppress(sqlite3.Error), db.connect(settings.db_path) as conn:
-        for b in found:
+        for b in found[:1]:
             b["early"] = scheduled_backup.holds(conn, folder, b["name"]) == "none"
     secure = auth.served_over_https(request, settings)
     response = templates.TemplateResponse(request, "backups.html", {

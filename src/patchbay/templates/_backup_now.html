@@ -19,8 +19,8 @@
 {% else %}
 <p class="help">Newest backup: made {{ newest.when }}, {{ newest.ago }} ago ({{ newest.kind_text }},
   {{ newest.size | size }}).
-  {% if newest.holds == "all" %}It has every change that you made to your settings, devices, and password so far.
-  {% elif newest.holds == "some" %}<strong>It lacks your latest changes to the settings, devices, or password.</strong>
+  {% if newest.holds == "all" %}It has your latest settings, devices, and password. Later changes to alerts or the map may not be in it.
+  {% elif newest.holds == "some" %}<strong>It doesn't have your latest settings, devices, or password.</strong>
   {% elif newest.holds == "none" %}<strong>It's from before you set anything up.</strong>{% endif %}
   <a href="/backups">Download a backup</a></p>
 {% endif %}

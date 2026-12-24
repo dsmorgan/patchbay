@@ -50,7 +50,7 @@ def test_the_backup_from_setups_last_screen_restores_the_install(client, stack, 
     r = client.post("/backups/now", headers=SAME, data={"next": FINISH})
     assert r.status_code == 303 and r.headers["location"] == f"{FINISH}?backup=done#backups"
     page = card(client.get(FINISH + "?backup=done").text)
-    assert "Backup made." in page and "It has every change that you made" in page
+    assert "Backup made." in page and "It has your latest settings, devices, and password." in page
     [name] = on_demand(load_settings())
     download = client.get("/backups/download", params={"name": name})
     assert download.status_code == 200
@@ -104,22 +104,81 @@ def test_setup_says_that_the_first_polls_backup_isnt_one_of_your_setup(stack):
         c.post("/backups/now", headers=SAME, data={"next": FINISH})
         page = c.get(FINISH).text
         assert NOTHING_YET not in page and 'href="/backups"' in page and empty not in page
-        assert c.get("/backups").text.count("from before you set anything up") == 1
+        assert "from before you set anything up" not in c.get("/backups").text      # only the newest
         # and no longer once you set up more
         add_device(stack.path)
         page = c.get(FINISH).text
         assert NOTHING_YET in page and 'href="/backups"' not in page
-        assert "It lacks your latest changes" in card(c.get("/ops").text)
+        assert "have your latest settings" in card(c.get("/ops").text)
 
 
 def test_what_the_first_start_imports_isnt_a_change(settings):
     with db.connect(settings.db_path) as c:
         store.ensure(c, environment(), store.WEB)
-        assert sb.last_change(c) is None
         name = sb.take_now(settings)
         assert sb.holds(c, folder(settings), name) is None
         store.change(c, environment(), "operator", lambda d: {**d, "backup_keep": 5})
         assert sb.holds(c, folder(settings), name) == "none"
+
+
+def held(path: str, name: str) -> str | None:
+    with db.connect(path) as c:
+        return sb.holds(c, premigrate.backup_dir(path), name)
+
+
+def keep(path: str, n: int) -> None:
+    with db.connect(path) as c:
+        store.change(c, environment(), "operator", lambda d: {**d, "backup_keep": n})
+
+
+def test_a_backup_left_behind_by_a_restore_isnt_the_latest(settings):
+    """As many new changes as the restore undid: the history's numbers are the same again."""
+    path = settings.db_path
+    keep(path, 3)
+    older = sb.take_now(settings)
+    keep(path, 4)
+    left = sb.take_now(settings, time.time() + 5)
+    assert held(path, left) == "all" and held(path, older) == "some"
+    assert premigrate.run_restore(path, os.path.join(folder(settings), older), False) == 0
+    assert held(path, older) == "all" and held(path, left) == "some"
+    keep(path, 5)
+    assert held(path, left) == "some"
+
+
+def test_a_backup_with_an_earlier_password_isnt_the_latest(settings, caplog, capfd):
+    """`patchbay restore` keeps the live password, and no history line says so."""
+    path = settings.db_path
+    with db.connect(path) as c:
+        access.set_password(c, "operator", "pbkdf2$OLDhashCANARY")
+    old = sb.take_now(settings)
+    assert held(path, old) == "all"
+    with db.connect(path) as c:
+        access.set_password(c, "operator", "pbkdf2$NEWhashCANARY")
+    assert premigrate.run_restore(path, os.path.join(folder(settings), old), False) == 0
+    with db.connect(path) as c:
+        assert access.read(c).password_hash == "pbkdf2$NEWhashCANARY"
+    assert held(path, old) == "some"
+    said = caplog.text + "".join(capfd.readouterr())
+    assert "CANARY" not in said
+
+
+def test_sources_from_the_env_file_count_but_arent_your_setup(settings):
+    """A new install whose env file has a source: the move into the database can
+    come before anyone sets anything up, and before or after a backup."""
+    path, moved = settings.db_path, [("sources", None, {"source": "unifi"})]
+    before = sb.take_now(settings)
+    with db.connect(path) as c:
+        store._record(c, store.FIRST_START, [("*", None, {})])
+        c.commit()
+    assert held(path, before) is None
+    with db.connect(path) as c:
+        store._record(c, store.ENV_FILE, moved)
+        c.commit()
+    assert held(path, before) == "some"
+    after = sb.take_now(settings, time.time() + 5)
+    assert held(path, after) is None
+    keep(path, 5)
+    assert held(path, before) == held(path, after) == "none"
 
 
 def test_a_file_that_isnt_a_database_says_nothing(settings):
@@ -202,28 +261,34 @@ def test_it_isnt_the_days_scheduled_backup(settings):
 
 # --- retention --------------------------------------------------------------------------------
 
-def test_repeated_clicks_push_out_nothing_useful(settings):
+def test_repeated_clicks_remove_only_older_on_demand_backups(settings):
     s = set_doc(settings, backup_keep=2)
     os.makedirs(folder(s))
     others = ["scheduled-20261201T030000Z.db", "scheduled-20261202T030000Z.db", "patchbay-mine.db",
               "pre-upgrade-0.49.0-to-0.50.0-20261201T000000Z.db"]
     for n in others:
         open(os.path.join(folder(s), n), "w").write("x")
-    yesterday = sb.take_now(s, at(12, day=(2026, 12, 11)))
-    first = sb.take_now(s, at(9))
-    clicks = [sb.take_now(s, at(10, i)) for i in range(20)]
-    assert names(s) == sorted([*others, yesterday, first, *clicks[-3:]])
+    clicks = [sb.take_now(s, at(10, i)) for i in range(12)]
+    assert names(s) == sorted([*others, *clicks[-5:]])
 
 
-def test_the_on_demand_backups_are_bounded(settings):
-    for day in range(1, 13):
-        for hour in (9, 10, 11, 12):
-            last = sb.take_now(settings, at(hour, day=(2026, 12, day)))
-    assert len(on_demand(settings)) == sb.KEEP_LATEST + 7 and last in names(settings)
+def test_a_crashed_partial_and_its_journal_go_before_the_disk_is_judged(settings, monkeypatch):
+    os.makedirs(folder(settings))
+    old = "on-demand-20261201T030000Z.db.partial"
+    new, other = "on-demand-20261202T030000Z.db.partial", "patchbay-1.db.partial"
+    for n in (old, old + "-journal", new, other):
+        p = os.path.join(folder(settings), n)
+        open(p, "w").write("x")
+        if n != new:
+            os.utime(p, (1, 1))
+    monkeypatch.setattr(sb.shutil, "disk_usage", lambda p: types.SimpleNamespace(
+        free=0 if os.path.exists(os.path.join(p, old)) else GiB))
+    made = sb.take_now(settings)
+    assert names(settings) == sorted([made, new, other])
 
 
 def test_the_new_one_stays_with_a_clock_that_was_wrong(settings):
-    for hour in range(9, 14):
+    for hour in range(9, 16):
         sb.take_now(settings, at(hour))
     for minute in (0, 1):
         old = sb.take_now(settings, at(3, minute, day=(2020, 1, 1)))
@@ -301,7 +366,7 @@ def _sqlite(code: int) -> sqlite3.Error:
 @pytest.mark.parametrize("error, why", [
     (OSError(errno.ENOSPC, "x"), "full"), (_sqlite(sqlite3.SQLITE_FULL), "full"),
     (OSError(errno.EROFS, "x"), "folder"), (_sqlite(sqlite3.SQLITE_CANTOPEN), "folder"),
-    (_sqlite(sqlite3.SQLITE_BUSY), "busy"), (_sqlite(sqlite3.SQLITE_IOERR), "failed"),
+    (_sqlite(sqlite3.SQLITE_BUSY), "failed"), (_sqlite(sqlite3.SQLITE_IOERR), "failed"),
     (sqlite3.DatabaseError("backup failed its integrity check"), "failed")])
 def test_each_failure_has_its_answer(signed_in, monkeypatch, error, why):
     from patchbay import web
@@ -315,7 +380,7 @@ def test_each_failure_has_its_answer(signed_in, monkeypatch, error, why):
 
 def test_never_inside_the_delivery_folder_or_with_unreadable_settings(settings, tmp_path):
     for change, why in (({"snapshot_deliver_dir": str(tmp_path)}, "shared"),
-                        ({"declarations_readable": False}, "settings")):
+                        ({"declarations_readable": False}, "failed")):
         with pytest.raises(sb.Refused) as e:
             sb.take_now(dataclasses.replace(settings, **change))
         assert e.value.why == why
