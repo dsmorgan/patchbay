@@ -1540,7 +1540,7 @@ DETAIL_ELSEWHERE = "(error detail on the /alerts page)"
 NO_RECORDED_DETAIL = frozenset({
     "device-down", "link-down", "gateway-degraded", "slow-link",
     "config-changed", "ipam-drift", "expected-tunnel-missing", "stale-source",
-    "port-canary", "librenms-pin",
+    "port-canary", "librenms-pin", "engine-empty",
 })
 
 
