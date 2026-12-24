@@ -12,6 +12,8 @@
 <p>patchbay deletes <b>{{ confirm.name }}</b> ({{ confirm.address }}) from its device list, and asks
 the monitoring engine to delete it. The engine deletes {{ deletes }}. That history can't come back,
 even if you add the device again.{% if again %} The form to add it again comes next, with its name and address.{% endif %}</p>
+{% if login %}<p>The device also loses its config backup login, <b>{{ login }}</b>. The login itself stays saved, and you
+can give it to the device again after you add it.</p>{% endif %}
 <form method="post" action="/settings/devices/remove">
   <input type="hidden" name="name" value="{{ confirm.name }}">
   <input type="hidden" name="confirmed" value="yes">
@@ -21,9 +23,9 @@ even if you add the device again.{% if again %} The form to add it again comes n
   <a href="{{ back or settings_url('devices') }}">Cancel</a></p>
 </form>
 {% else %}
-{% if error and not (typed or snmp_typed or {}).at %}<p role="alert" class="warn">{{ error }}{% if adopt_later %} <a href="{{ settings_url('devices') }}">Open Devices</a>{% endif %}</p>{% endif %}
+{% if error and not (snmp_typed or typed or {}).at %}<p role="alert" class="warn">{{ error }}{% if adopt_later %} <a href="{{ settings_url('devices') }}">Open Devices</a>{% endif %}</p>{% endif %}
 {% if said %}<p role="status">{{ said }}</p>{% endif %}
-{% if nothing %}{{ gave_nothing(nothing, settings_url("snmp_credentials"), back) }}{% endif %}
+{% if nothing %}{{ gave_nothing(nothing, back) }}{% endif %}
 {% if found %}
 <p>The monitoring engine found:</p>
 <table class="rows" aria-label="What the monitoring engine found">
@@ -51,6 +53,7 @@ even if you add the device again.{% if again %} The form to add it again comes n
   {% if error %}<p class="help">What you typed is still here, except passwords.</p>{% endif %}
   {% set adder_open = true %}
   {% include "_device_add_form.html" %}
+  {% if again %}{% set adder_open = again.add_first or snmp_typed %}{% include "_snmp_credential_form.html" %}{% endif %}
 </section>
 {% elif snmp_typed %}
 <section class="set">

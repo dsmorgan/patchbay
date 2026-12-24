@@ -1046,8 +1046,10 @@ then outlives the engine: a new host gets its devices back from a backup.
   level, or what the user or the community may read. A device's credential never
   changes, so add one with the right level first, and then select **Delete it and add it
   again**. patchbay asks before it deletes, and then shows the add form with the name and
-  the address filled in. If you correct the access on the device instead, the message goes
-  away after the engine's next discovery. A few devices give no more: you can leave those.
+  the address filled in, and the credential that it had. You can add another credential
+  there too. The device loses its config backup login, which stays saved: give it to the
+  device again. If you correct the access on the device instead, the message goes
+  away after the engine's next discovery, up to about an hour later. A few devices give no more: you can leave those.
 - **Two devices with one system name** (#695): the engine refuses a second device that
   gives the same system name (SNMP `sysName`), as two new switches with their factory
   name do. The page says which device has the name. Change the system name on the new

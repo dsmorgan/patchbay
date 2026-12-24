@@ -9,6 +9,8 @@
    is the next thing to fill in; a question gets none, so a second Enter doesn't answer it.
    `setup`, the wizard's form (#677): it asks for the device alone, because the login has a step of
    its own, and _device_add_script.html looks up what you type while you are still on the page.
+   `again`: the device was here and gave the engine nothing (#695), with the credential that this
+   names: the form says which one it uses, and why that may be the wrong one.
    `fix`: the device answered a ping and not SNMP, so the form takes a new secret for the
    credential (#683). `typed.neighbor`: the discovered neighbor that this adds. `typed.at`: the field
    that an error is about (_field_error.html). Each `data-part` is what a lookup can change, and all
@@ -58,13 +60,16 @@
       <label class="in">Name <input name="name" spellcheck="false" autocapitalize="off" placeholder="e.g. new-switch.example.net" value="{{ t.name }}"{{ here("name") }}{{ bad(t, "name") }}></label>
       <label class="in"><span data-part="label">{{ "Another address" if found and found.picks else "Address" }}</span> <input name="address" spellcheck="false" autocapitalize="off" placeholder="e.g. 192.0.2.10" value="{{ t.address }}"{{ here("address") }}{{ bad(t, "address") }}></label>
       {% endif %}</span>
-      {% if setup and dv.usable | length == 1 %}<input type="hidden" name="snmp" value="{{ dv.usable[0] }}">
+      {% if setup and dv.usable | length == 1 and not again %}<input type="hidden" name="snmp" value="{{ dv.usable[0] }}">
       {% else %}<label class="in">SNMP credential <select name="snmp" required{{ here("snmp") }}{{ bad(t, "snmp") }}>{% if dv.usable | length > 1 %}
         <option value="">Pick one</option>{% endif %}{% for n in dv.usable %}
-        <option{{ " selected" if n == t.snmp }}>{{ n }}</option>{% endfor %}</select></label>{% endif %}
+        <option{% if again %} value="{{ n }}"{% endif %}{{ " selected" if n == t.snmp }}>{% if again %}{{ dv.credentials | selectattr("name", "equalto", n) | map(attribute="text") | first }}{% else %}{{ n }}{% endif %}</option>{% endfor %}</select></label>{% endif %}
       {% if not setup %}<label class="in">Note (optional) <input name="note" value="{{ t.note }}"></label>{% endif %}
     </div>
     {{ fwhy(t, "name", "address", "snmp") }}
+    {% if again %}<input type="hidden" name="again" value="{{ again.name }}">
+    <p class="hint{{ " said no" if t.snmp in ("", again.name) }}">Last time, with {{ again.text }}, the device gave no system name and no type. {{ again.cause }}
+      {% if again.add_first %}Use <b>Add an SNMP credential</b> on this page to add one with a higher level. This form keeps the name and the address.{% endif %}</p>{% endif %}
     {% if fix %}
     <fieldset class="f fix"><legend>New secret for {{ fix.name }}</legend>
       <input type="hidden" name="new_secret" value="{{ fix.name }}">

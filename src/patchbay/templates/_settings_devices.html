@@ -121,7 +121,7 @@
     {% endfor %}
     </tbody>
   </table></div>
-  {% if dv.editable %}{% for d in dv.devices if d.nothing %}{{ gave_nothing(d, settings_url("snmp_credentials")) }}{% endfor %}{% endif %}
+  {% if dv.editable %}{% for d in dv.devices if d.nothing %}{{ gave_nothing(d) }}{% endfor %}{% endif %}
   {% if backups_editable %}<datalist id="oxidized-models-dev">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>{% endif %}
   {% else %}<p class="none">None yet.{% if dv.managed and sources.rows %} What your data sources report, such as a controller's switches, doesn't go here.{% endif %}</p>{% endif %}
   {% if dv.editable %}

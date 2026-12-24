@@ -69,6 +69,8 @@
   {% if dv.editable %}
   <p class="hint">Change secret gives a credential a new secret. To change its version, user, level, or protocols,
     add a new credential.</p>
+  {% set want_v3 = request.query_params.get("for") %}
+  {% set adder_open = want_v3 %}
   {% include "_snmp_credential_form.html" %}
   {% endif %}
 </section>

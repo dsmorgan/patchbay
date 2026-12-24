@@ -1,14 +1,21 @@
 {# A device that answered over SNMP and gave the monitoring engine no name and no type (#695):
-   the likely cause, and the way to correct it. `d` has its name, its address, and the cause in
-   `nothing`. `credentials` leads to the SNMP credentials, and `next` back to setup. #}
-{% macro gave_nothing(d, credentials, next=none) %}
+   the likely cause, and the way to correct it. `d` is its row (devices.page), whose `nothing` has
+   its credential's cause. When the level is the cause and no saved credential has a higher one,
+   the next step is another credential, and not the deletion. `next` leads back to setup. #}
+{% macro gave_nothing(d, next=none) %}
+{% set c = d.nothing %}
 <div class="nothing" role="alert">
   <p class="warn">{{ d.name }} at {{ d.address }} is in the monitoring engine, but it gave no system name and no type.
     Until it does, patchbay has no ports or neighbors from it.</p>
-  <p class="help">{{ d.nothing }}</p>
+  <p class="help">{{ c.cause or "Check its SNMP credential." }}
+    {% if c.add_first %}First add an SNMP credential with the level that the device requires. Then delete the device here, and add it again with that one.
+    {% elif c.higher %}Delete the device here, and add it again with {{ c.higher | join(" or ") }}.
+    {% else %}If the credential is wrong, delete the device here, and add it again with the right one.{% endif %}</p>
   <form method="post" action="/settings/devices/remove"><input type="hidden" name="name" value="{{ d.name }}"><input type="hidden" name="again" value="yes">
     {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
-    <p class="foot"><button type="submit" class="go">Delete it and add it again</button> <a href="{{ credentials }}">SNMP credentials</a></p></form>
-  <p class="hint">A few devices give no more than this. You can leave one as it is.</p>
+    <p class="foot">{% if c.add_first %}<a class="go" href="{% if next %}/setup/wizard/device?credential=new{% else %}/settings/snmp?for={{ d.name | urlencode }}{% endif %}#add-snmp">Add an SNMP credential</a>
+      {% endif %}<button type="submit" class="{{ "lk" if c.add_first else "go" }}">Delete it and add it again</button></p></form>
+  <p class="hint">If you correct the access on the device instead, this message stays until the engine's next discovery, up to
+    about an hour. A few devices give no more than this: you can leave one as it is.</p>
 </div>
 {% endmacro %}

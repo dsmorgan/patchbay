@@ -195,7 +195,7 @@
       <td class="mono">{{ d.mgmt_ip or '-' }}</td>
       <td class="muted">{{ d | hw or '-' }}</td>
       <td class="muted">{{ d.os or '-' }}</td>
-      <td>{{ d | status_word }}</td>
+      <td>{{ d | status_word }}{% if d.name in silent %}, <span style="color: var(--warn)">but it gives no details over SNMP</span>{% endif %}</td>
     </tr>
     {% endfor %}
   </table>
