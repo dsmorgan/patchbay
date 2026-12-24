@@ -294,7 +294,9 @@ first, then set the key:
    docker compose stop patchbay poller
    ```
 
-1. Copy the volume's files into a new folder, and give it to uid 10001:
+1. Copy the volume's files into a new folder, and give it to uid 10001. With
+   rootless Docker or Podman, replace each `sudo chown` in this section as
+   [Rootless Docker and Podman](#container-user-and-upgrading) describes.
 
    ```sh
    mkdir data
@@ -1406,26 +1408,35 @@ Keep the delivery directory outside `data`, on its own mount as in
 [Verify snapshot delivery](#verify-snapshot-delivery): with `data` at 700, a sync
 client that runs as another user can't reach a directory inside it.
 
-**Alternative: run as your own user.** With `compose.app.yaml`, you can keep a
-`./data` folder owned by you: set `user:` on both patchbay services (`patchbay`
-and `poller`) to your uid and gid, and give that user the folder's files. Don't
-do this with the engines of `compose.yaml`: only uid 10001 can read the files
-that they give patchbay.
+**Alternative: run as your own user.** The `user:` settings here work only with
+`compose.app.yaml`: with the engines of `compose.yaml`, only uid 10001 can read
+the engines' link files. To keep a `./data` folder owned by you, set `user:` on
+both patchbay services (`patchbay` and `poller`) to your uid and gid, and give
+that user the folder's files:
 
 ```yaml
     user: "1000:1000"      # the output of: id -u; id -g
 ```
 
-`user: "0:0"` runs patchbay as root and drops the hardening: a code-execution bug
-in the web UI then runs as root in the container, and `docker compose exec`
-creates root-owned files. The stack files drop every Linux capability
-(`cap_drop: [ALL]`), so root in the container can write only files that root owns.
+With `compose.app.yaml`, `user: "0:0"` runs patchbay as root and drops the
+hardening: a code-execution bug in the web UI then runs as root in the
+container, and `docker compose exec` creates root-owned files. The stack files
+drop every Linux capability (`cap_drop: [ALL]`), so root in the container can
+write only files that root owns.
 
-**Rootless Docker and Podman.** The container's root maps to your host
-user, so `user: "0:0"` is the right setting there: files in `./data` stay
-owned by you and the process has no real privilege on the host. The
-default 10001 maps to a subordinate uid you cannot edit without
-`podman unshare`.
+**Rootless Docker and Podman.** Named volumes work as they are: don't set `user:`. With `user: "0:0"`, patchbay can't write its named volumes or read the engines' link files, so it doesn't start, or it doesn't poll the engines.
+
+A folder on the host must belong to the container's uid 10001, which is a subordinate uid on the host, so `sudo chown -R 10001:10001 data` gives it to the wrong user. With the stack stopped, run this instead:
+
+```sh
+chmod 700 data
+# Docker
+docker run --rm --user 0:0 --entrypoint chown -v "$PWD/data:/data" ghcr.io/dsmorgan/patchbay -R 10001:10001 /data
+# Podman
+podman unshare chown -R 10001:10001 data
+```
+
+You then can't open the folder as your own user. Copy files out with `docker compose cp` or `podman cp`. If you set `user: "0:0"` before, remove it and run the same command.
 
 **Synology and other hosts with ACLs.** On a Synology share, `ls -ld`
 shows a `+` after the mode: an ACL decides access, and it grants only DSM
