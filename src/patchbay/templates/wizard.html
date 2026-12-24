@@ -342,7 +342,9 @@ here, and everything on these screens is on Settings too.</p>
     : i.tagName === "SELECT" ? i.selectedIndex !== Math.max(0, [...i.options].findIndex(o => o.defaultSelected))
     : ["INPUT", "TEXTAREA"].includes(i.tagName) && !["hidden", "submit"].includes(i.type) && i.value !== i.defaultValue;
   const changed = form => {
-    if (form.matches("form.ed.source")) return window.patchbayDirty?.(form);     // _settings_script.html's
+    if (form.matches("form.ed.source, form.val")) return window.patchbayDirty?.(form);     // _settings_script.html's
+    // no secret is filled in again, so a form with nothing typed in it has nothing to lose
+    if (form.matches(".snmpform")) return [...form.elements].some(i => ["text", "password"].includes(i.type) && i.value);
     if (form.id !== "controller-form") return "unsaved" in form.dataset || [...form.elements].some(touched);
     const was = {password: form.savedPassword, ...JSON.parse(form.dataset.was)};
     return [...form.elements].some(i => i.name && !["hidden", "submit"].includes(i.type)
@@ -351,12 +353,14 @@ here, and everything on these screens is on Settings too.</p>
   document.addEventListener("submit", e => {
     const go = e.submitter?.value, backup = e.target.matches('form[action="/backups/now"]');
     if (!backup && !(e.target.matches(".wnav") && (go === "next" || go === "finish"))) return;
-    const form = [...document.querySelectorAll("#controller-form, form.ed.source, form.devform")].find(changed);
+    const form = [...document.querySelectorAll("#controller-form, form.ed.source, form.val, form.devform")].find(changed);
     if (!form) return;
     const ask = backup ? ", so the backup won't have it. Back up" : go === "finish" ? ". Finish setup" : ". Go on";
     const ours = form.id === "controller-form";
     if (!ours && !form.matches(".ed.source")) {
-      if (!confirm(`${form.dataset.what ?? "What you typed isn't saved"}${ask} without it?`)) e.preventDefault();
+      const what = form.dataset.what ?? (form.matches(".val") ? "Your change to the daily backup isn't saved"
+        : "What you typed isn't saved");
+      if (!confirm(`${what}${ask} without it?`)) e.preventDefault();
       return;
     }
     const saved = ours ? form.elements.rid.value : form.dataset.id;

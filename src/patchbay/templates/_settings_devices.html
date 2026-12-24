@@ -75,6 +75,7 @@
         <span class="sub">{% if d.paused %}paused{% if d.since %} since {{ d.since | stamp }}{% endif %} · the engine keeps its graphs and history{% if d.missing %} · {% endif %}{% endif %}{% if d.missing or d.late %}{{ chipped(d.engine) }}{% elif not d.paused %}{{ d.engine }}{% endif %} · <span class="mono">{{ d.snmp }}</span></span>
         {% if d.nothing %}<span class="sub"><span class="warn">no system name and no type</span></span>{% endif %}
         {% if d.mismatch %}<span class="sub">{{ chipped(d.mismatch) }}</span>{% endif %}
+        {% if d.no_role %}<span class="sub">patchbay can't tell what kind of device it is. If it's a switch, router, firewall, access point, or hypervisor, <a href="#device_roles">choose its role</a>.</span>{% endif %}
         {% endif %}</td>
       <td class="wrap" data-l="Config backup">
         {% if b %}

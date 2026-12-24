@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from patchbay import (auth, backup_state as bs, chosen_roles, cli, db, devices, normalize,
                       settings_nav, settings_store as store, wizard)
 from patchbay.config import environment, load_settings
+from tests.page_forms import forms
 from tests.test_backup_state import _engine, _run
 from tests.test_config_backup import conn, engine, env  # noqa: F401
 from tests.test_config_backup import client as backup_client  # noqa: F401
@@ -148,11 +149,26 @@ def test_the_add_form_says_which_name_patchbay_shows(client, stack):
     assert "patchbay shows the name that the device reports" in words(client.get(SWITCH).text)
 
 
-def test_a_device_of_an_unknown_kind_says_where_to_choose_its_role(client, stack):
-    said = "choose its role on Settings &gt; Devices, under Device roles"
-    assert said in words(add(client).text)      # the fake engine states no type
-    stack.kind = "network"
-    assert said not in words(add(client, name="sw2.example.net", address="192.0.2.11").text)
+def test_only_a_device_that_a_poll_read_without_a_role_is_asked_about(client, stack,
+                                                                     monkeypatch):
+    monkeypatch.setattr(devices, "LIST_LAG_S", -3600)     # the poll after the add has run
+    said = "patchbay can't tell what kind of device it is"
+    assert "can&#39;t tell" not in add(client).text and said not in add(client).text
+    assert said not in words(client.get("/settings/devices").text)     # no poll has read it
+    found = stack.devices[DEVICE["name"]]
+
+    def page(role, last_polled):
+        with db.connect(load_settings().db_path) as c:
+            db.save_raw(c, source="librenms", endpoint="devices",
+                        payload=[{**found, "last_polled": last_polled}])
+            c.execute("DELETE FROM devices")
+            db.upsert_device(c, name="sw1", source="librenms", status="up", role=role)
+        return words(client.get("/settings/devices").text)
+
+    assert said not in page(None, None)                   # the engine hasn't polled it
+    assert said not in page("switch", "2026-01-01 00:00:00")
+    asked = page(None, "2026-01-01 00:00:00")
+    assert said in asked and 'href="#device_roles"' in asked and 'id="device_roles"' in asked
 
 
 # --- the role of a deleted device ----------------------------------------------------------
@@ -280,3 +296,84 @@ def test_the_restore_form_names_back_up_now(tmp_path):
     (tmp_path / "not-a-database").write_text("hello")
     with pytest.raises(setup_restore.Refused, match="Back up now"):
         setup_restore._check_backup(str(tmp_path / "not-a-database"))
+
+
+# --- from the review -----------------------------------------------------------------------
+
+def test_a_changed_login_in_setup_waits_before_the_engine_says_so(client, stack):
+    from patchbay import web
+    now = time.time()
+
+    def view(end, paused=False):
+        state = bs.State("sw1", bs.OK, end=end)
+        return {"logins": {"by_device": {"sw1": {"state": state, "label": state.label,
+                                                  "paused": paused}}}}
+
+    def after(seen):
+        web._unproven(seen)
+        return seen["logins"]["by_device"]["sw1"]["state"].state
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(web.config_backup, "list_written", lambda *a: now - 5)
+        assert after(view(now - 60)) == bs.AGAIN      # a success from before the save
+        assert after(view(now - 1)) == bs.OK          # one since
+        assert after(view(now - 60, paused=True)) == bs.OK
+        patch.setattr(web.config_backup, "list_written", lambda *a: now - 300)
+        assert after(view(now - 600)) == bs.OK        # by now the engine has said
+
+
+@pytest.mark.parametrize("step", ["device", "controller"])
+def test_what_is_saved_wins_over_a_recorded_skip(step):
+    from patchbay import web
+    state = wizard.State({step: wizard.SKIPPED})
+    assert web._screens_done(state, {})[step] == wizard.SKIPPED
+    view = {"device_list": {"devices": [{"nothing": None}]},
+            "sources": {"rows": [{"name": "unifi", "read_as_saved": False, "poll": None}]}}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(web.source_view, "controller_saved", lambda rows: True)
+        assert web._screens_done(state, view)[step] == wizard.DONE
+
+
+def test_the_role_of_another_box_with_the_lists_name_stays(client, stack):
+    seen(client, stack)         # sw1.example.net on the list reports itself as sw1
+    with db.connect(load_settings().db_path) as c:
+        db.upsert_device(c, name=DEVICE["name"].split(".")[0] + "-other", source="other",
+                         status="up")
+    stack.devices[DEVICE["name"]]["sysName"] = "core-sw"
+    with db.connect(load_settings().db_path) as c:
+        db.save_raw(c, source="librenms", endpoint="devices", payload=list(stack.devices.values()))
+        db.upsert_device(c, name="core-sw", source="librenms", status="up")
+    choose("router", DEVICE["name"])        # another source's device under the list's name
+    with db.connect(load_settings().db_path) as c:
+        db.upsert_device(c, name=DEVICE["name"], source="other", status="up")
+    choose("firewall", "core-sw")
+    assert "for <b>core-sw</b>" in words(delete(client).text)
+    delete(client, confirmed="yes")
+    assert roles() == [{"device": DEVICE["name"], "role": "router"}]
+
+
+def test_adding_a_device_again_keeps_its_role(client, stack):
+    seen(client, stack)
+    choose("router", "sw1")
+    assert "role that you chose" not in delete(client, again="yes").text
+    delete(client, again="yes", confirmed="yes")
+    assert roles() == [{"device": "sw1", "role": "router"}]
+
+
+def test_a_listed_time_in_the_future_is_ignored():
+    from patchbay import config_repo, host_keys
+    now = time.time()
+    key = host_keys.Device("sw1", "192.0.2.10", "ios", "ok", listed=int(now) + 3600)
+    run = config_repo.Run("success", int(now) - 60, "ios")
+    assert bs.one("sw1", run, key, now=now).state == bs.OK
+
+
+def test_a_login_form_says_what_next_would_drop(backup_client, conn, env, engine, requests_dir):
+    _written(conn, env, engine)
+    page = backup_client.get("/settings/logins").text
+    assert "data-what=\"Your change to the login switches isn&#39;t saved\">" in words(page)
+    assert "data-what=\"The login isn&#39;t saved\">" in words(page)     # the new one
+    form = next(f for f in forms(page, "/settings/logins") if f.fields.get("old") == "switches")
+    bad = backup_client.post(form.action, headers=SAME, data=form.filled(user=""))
+    assert bad.status_code == 400
+    assert "data-what=\"Your change to the login switches isn&#39;t saved\" data-unsaved>" in words(bad.text)

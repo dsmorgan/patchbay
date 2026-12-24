@@ -1302,7 +1302,8 @@ Devices > Device roles**: switch, router, firewall, access point, or hypervisor.
   comes back. If a device gets a new name, its entry has no device, and the device loses
   the role and its alerts. **Overview** then says "1 chosen role has no device" and links
   to the entry: change the name there. It says that only while every data source answers.
-  Deleting a device on **Settings** deletes the role that you chose for it too.
+  Deleting a device on **Settings** deletes the role that you chose for it too. **Delete it
+  and add it again** keeps it.
 - If one device is in patchbay twice, under two names, only one record can have a
   role. With two, the device is on the map, and alerts, twice. So the second record says
   **same device as** the first, with a link, where another device has **choose**. If you
