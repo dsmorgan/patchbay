@@ -138,9 +138,10 @@ SHARED = Reason("model", "the engine tries one device at a time, and one is taki
 
 @dataclass(frozen=True)
 class State:
-    """One device's config backups. `state`: ok (the last run succeeded),
-    first (never ran, and may still), again (its login, model, or address
-    changed since its last run failed), waiting (the engine can't try it:
+    """One device's config backups. `state`: ok (the last run succeeded, with
+    the login, model, and address that the engine has for it now), first (never
+    ran, and may still), again (one of those changed since its last run, and it
+    may still run), waiting (the engine can't try it:
     `why` says why), or failed. `bad`: someone should look."""
     name: str
     state: str
@@ -200,6 +201,8 @@ def one(name: str, run: config_repo.Run | None, key: host_keys.Device | None = N
     last changed that list. ENDED: when the newest run of any device ended."""
     now = time.time() if now is None else now
     listed = key.listed if key is not None else None
+    if listed is not None and listed > now:
+        listed = None       # the engine's clock was set back since: it says nothing
     end = run.end if run is not None else None
 
     def told(state: str, why: Reason) -> State:

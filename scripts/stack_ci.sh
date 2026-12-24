@@ -185,8 +185,11 @@ right=$(post -c "$jar" -d "code=$setup_code&password=$password&again=$password" 
 [ "$(code -b "$jar" "$base/")" = 200 ] || fail "the browser that set the password isn't signed in"
 [ "$(code "$base/")" = 303 ] || fail "sign-in isn't required after setup"
 [ "$(code "$base/setup")" != 200 ] || fail "the setup page is still served"
-[ "$(post -d "code=$setup_code&password=$password&again=$password" "$base/setup")" != "303 $base/" ] \
-    || fail "setup ran twice"
+# the form again goes home (#724): nobody is signed in by it, and the password stays
+second="$jar.second"
+post -c "$second" -d "code=$setup_code&password=other-$password&again=other-$password" "$base/setup" > /dev/null
+! grep -q patchbay_session "$second" 2> /dev/null || fail "setup ran twice: the second post signed in"
+rm -f "$second"
 
 step "sign-in with the password"
 [ "$(post -d "password=wrong-$password" "$base/login")" != "303 $base/" ] || fail "a wrong password signed in"
@@ -1116,7 +1119,7 @@ echo "a good backup $(( $(date +%s) - corrected ))s after the correction"
     || fail "the config backup engine's container restarted"
 ! curl -s --max-time 30 -b "$jar" "$base/configs" | grep -q 'refused the login legacy' \
     || fail "Configs still says that the device refused the login"
-grep -q 'class="lbl">backing up<' <<< "$(curl -s --max-time 30 -b "$jar" "$base/settings/devices")" \
+grep -q 'class="lbl">backed up<' <<< "$(curl -s --max-time 30 -b "$jar" "$base/settings/devices")" \
     || fail "Settings > Devices doesn't say that the device is backed up"
 legacy_logs=$(docker logs "$legacy_sim" 2>&1)
 grep -q 'Accepted password for backup' <<< "$legacy_logs" || fail "the login didn't reach the legacy device"

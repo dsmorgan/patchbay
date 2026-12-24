@@ -29,12 +29,12 @@ import json
 import logging
 import re
 import sqlite3
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote
 
 import httpx
 
-from . import db, limits, settings_store as store, snmp_rotation, sources
+from . import chosen_roles, db, limits, settings_store as store, snmp_rotation, sources
 from .dns_fallback import name_key
 from .stack_health import BUSY_KEY, FIRST_POLL_GRACE, LIST_LAG_S
 from .vault import KeyProblem, Vault
@@ -133,7 +133,7 @@ def _base(settings: Any) -> str:
 
 
 FOUND = ("hostname", "sysName", "os", "hardware", "version", "device_id", "sysDescr",
-         "sysObjectID", "type")
+         "sysObjectID")
 
 
 def gave_nothing(row: Mapping[str, Any]) -> bool:
@@ -563,6 +563,13 @@ def _unreadable(vault: Vault, stored: store.Stored, name: str) -> bool:
     return False
 
 
+def known_as(name: str, row: Mapping[str, Any], resolve: Callable[[str], str]) -> str:
+    """The record that a device of patchbay's list is: the one with the system name
+    that the engine read, which a poll stores it under, else the one with the
+    list's name."""
+    return resolve(str(row.get("sysName") or name))
+
+
 def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
          settings: Any, signed_in: bool, env: Mapping[str, str]) -> dict[str, Any]:
     """The Devices section of Settings: no secret, only whether one is saved."""
@@ -592,7 +599,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         c["higher"] = _higher(e, (o for o in doc["snmp_credentials"] if o["name"] in usable))
         c["add_first"] = c["v3"] and e["level"] != "authPriv" and not c["higher"]
     by_name = {c["name"]: c for c in credentials}
-    rows = []
+    rows, resolve = [], chosen_roles.resolver(conn)
     since, now = store.paused_since(conn), db.now()
     done = {name_key(k): e["done"] for k, e in _refusals(conn, BUSY_KEY).items()
             if isinstance(e.get("done"), (int, float))}
@@ -635,7 +642,12 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
             engine = "not checked yet: patchbay asks the monitoring engine at the next poll"
         else:
             engine = "not there yet: patchbay adds it at the next poll"
-        rows.append({**d, "engine": engine, "late": late, "missing": there is None and "snmp" in d
+        # read by a poll, and nothing says what kind of device it is
+        record = None
+        if there is not None and not nothing and there.get("last_polled"):
+            record = conn.execute("SELECT role FROM devices WHERE name = ?",
+                                  (known_as(d["name"], there, resolve),)).fetchone()
+        rows.append({**d, "no_role": record is not None and not record[0], "engine": engine, "late": late, "missing": there is None and "snmp" in d
                      and name_key(d["name"]) not in new and not unchecked,
                      "paused": paused, "mismatch": mismatch,
                      # it told the engine nothing (#695): its credential's row

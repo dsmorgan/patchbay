@@ -40,7 +40,6 @@ class Engine:
         self.seen: list[httpx.Request] = []
         self.devices: dict[str, dict] = {}
         self.refuse: tuple[int, str] | None = None
-        self.kind = ""          # the type that it states for an added device
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.seen.append(request)
@@ -55,7 +54,6 @@ class Engine:
                                                  "message": "Already have device"})
             found = {"device_id": len(self.devices) + 1, "hostname": body["hostname"],
                      "sysName": "sw1", "os": "ios", "hardware": "WS-C2960", "status": 1,
-                     **({"type": self.kind} if self.kind else {}),
                      "disabled": 0,
                      # an admin token's answers carry the secrets (LibreNMS 26.x)
                      "community": body.get("community"), "authpass": body.get("authpass")}

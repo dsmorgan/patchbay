@@ -82,7 +82,7 @@ def test_a_device_that_never_ran_waits_for_its_first_backup(client, conn, env, e
     _written(conn, env, engine)
     _engine(engine, listed=time.time())
     for path, page in _pages(client).items():
-        assert "backing up<" not in page, path
+        assert "backed up<" not in page, path
     assert "waiting for its first backup" in client.get("/settings/devices").text
     ops = client.get("/ops/stack-health").text
     assert 'data-state="ok"' in ops and "the first backup hasn&#39;t run yet (2 devices)" in ops
@@ -148,7 +148,7 @@ def test_an_unread_engine_is_never_said_to_back_up(client, conn, env, engine):
          {"switches": SECRET})
     assert bs.read(conn, env, load_settings()) is None
     page = client.get("/settings/devices").text
-    assert '<span class="lbl">on</span>' in page and "backing up<" not in page
+    assert '<span class="lbl">on</span>' in page and "backed up<" not in page
 
 
 def test_a_status_file_never_puts_markup_or_a_secret_on_a_page(client, conn, env, engine,
