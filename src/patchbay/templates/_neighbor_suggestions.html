@@ -42,7 +42,7 @@
       {% if n.esxi and not nb.esxi_covered %}<p class="sub">A VMware ESXi host. Also add the <a href="{{ wizard_base ~ '/finish' if next else settings_url('sources') }}">vSphere data source</a>, which reads its VMs and their network cards.</p>{% endif %}
       {% if dv.editable %}
       {% if dv.usable %}
-      <form method="post" action="/settings/devices/add" class="devform" autocomplete="off">
+      <form method="post" action="/settings/devices/add" class="devform" autocomplete="off" data-what="{{ n.name }} isn't added">
         {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
         <input type="hidden" name="neighbor" value="{{ n.key }}"><input type="hidden" name="neighbor_name" value="{{ n.name }}">
         <div class="ins">

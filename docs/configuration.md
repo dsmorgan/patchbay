@@ -1120,7 +1120,8 @@ then outlives the engine: a new host gets its devices back from a backup.
   carriers and VPNs use inside their own networks, counts as private.
 - **Deleting** a device asks first, because the engine deletes its graphs, ports,
   event log, and alert history with it. patchbay then deletes it from the engine and
-  from its list, with its config backup login, if it has one.
+  from its list, with its config backup login and the
+  [role that you chose](#device-roles), if it has them.
 - **Restore:** at each poll, patchbay adds again each device on its list that the
   engine lacks, as on a new host after a restore. A device that the engine refuses
   waits an hour before the next try, and **Settings** shows the engine's answer.
@@ -1297,12 +1298,11 @@ Devices > Device roles**: switch, router, firewall, access point, or hypervisor.
   new monitoring engine loses nothing.
 - An entry names a device, by any name that patchbay knows it by. If two entries
   reach one device, the last one counts.
-- If you remove a device and add it again under the same name, it gets the role
-  again. If a device gets a new name, its entry has no device, and the device loses
+- A device that a source stops listing keeps its role, and gets it again when it
+  comes back. If a device gets a new name, its entry has no device, and the device loses
   the role and its alerts. **Overview** then says "1 chosen role has no device" and links
   to the entry: change the name there. It says that only while every data source answers.
-  It also says it after you delete a device whose role you chose: delete the entry too,
-  unless you plan to add the device again.
+  Deleting a device on **Settings** deletes the role that you chose for it too.
 - If one device is in patchbay twice, under two names, only one record can have a
   role. With two, the device is on the map, and alerts, twice. So the second record says
   **same device as** the first, with a link, where another device has **choose**. If you
@@ -1354,8 +1354,8 @@ engine stops Oxidized and waits, instead of restarting it in a loop.
 ##### When a backup fails
 
 **Configs**, **Settings** > **Devices**, **Ops**, and setup say why a device has
-no good backup, with a link to what to fix. A device says **backing up** only
-once its last backup succeeded, and **waiting for its first backup** before its
+no good backup, with a link to what to fix. A device says **backed up** only
+once its last backup succeeded since its login, model, or address last changed, and **waiting for its first backup** before its
 first try. When a device has waited two minutes and no try of any device has
 ended, **Configs**, **Settings** > **Devices**, and setup say that **the backup is
 taking longer than usual**: its model may be wrong, though a slow device can take

@@ -345,7 +345,7 @@ def _check_backup(path: str) -> release.Start:
     with open(path, "rb") as f:
         if f.read(len(SQLITE_MAGIC)) != SQLITE_MAGIC:
             raise Refused("The backup isn't a SQLite database. Choose a file that "
-                          "`patchbay backup` or a scheduled backup wrote.")
+                          "`patchbay backup`, Back up now, or a scheduled backup wrote.")
     problem = premigrate.not_a_database(path)
     if problem:
         # the hint about a read-only mount is for `patchbay restore`, not an upload

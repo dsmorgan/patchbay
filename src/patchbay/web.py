@@ -39,7 +39,7 @@ from . import devices as managed_devices
 from . import neighbors, snmp_rotation, wizard
 from .dns_fallback import name_key
 from .normalize import canonical_name
-from . import backup_state, config_backup, config_view, device_form, device_view, dns_fallback, limits, name_lookup, routed, settings_nav, settings_store, settings_view, shortcuts
+from . import backup_state, chosen_roles, config_backup, config_view, device_form, device_view, dns_fallback, limits, name_lookup, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
 from .attention import (CATEGORIES, DEVICE_ROLES, default_routes, device_dot, device_dot_title, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
@@ -2439,9 +2439,12 @@ def _backup_ago(view: dict) -> dict:
 def _backups_view(conn: sqlite3.Connection, settings, env) -> dict:
     """The Backups section's status (#341): the schedule, the last backup,
     and whether this page offers a download."""
+    found = scheduled_backup.downloadable(premigrate.backup_dir(settings.db_path))
     return {**_backup_ago(scheduled_backup.view(conn, settings)),
-            "signed_in": sources.signed_in(env),
-            "count": len(scheduled_backup.downloadable(premigrate.backup_dir(settings.db_path)))}
+            "signed_in": sources.signed_in(env), "count": len(found),
+            # the newest of any kind, as Ops has it
+            "newest_ago": human_age(max(0, round((time.time() - found[0]["mtime"]) / 60)))
+            if found else None}
 
 
 BACKUP_KINDS = {"scheduled": "scheduled", "on-demand": "Back up now",
@@ -2564,6 +2567,21 @@ def _wizard_stopped(conn) -> bool:
     """Setup was stopped (#457), not finished: Settings still links to it."""
     state = wizard.read(conn)
     return state is not None and state.dismissed and not state.finished
+
+
+def _screen_saved(step: str) -> bool:
+    """Whether something that this setup screen is for is saved, now or from an
+    earlier visit. Next without it counts as skipped."""
+    view: dict = {}
+    with contextlib.suppress(sqlite3.Error, settings_store.DeclarationReadError):
+        _read_settings_page(view)
+    devices = view.get("device_list", {}).get("devices", ())
+    if step == "device":
+        return bool(devices)
+    if step == "neighbors":     # one more device, or a neighbor that you dismissed
+        neighbors_ = view.get("neighbor_list", {})
+        return len(devices) > 1 or bool(neighbors_.get("dismissed") or neighbors_.get("forgotten"))
+    return source_view.controller_saved(view.get("sources", {}).get("rows", ()))
 
 
 def _screens_done(state: wizard.State, view: Mapping[str, Any]) -> dict[str, str]:
@@ -2880,6 +2898,11 @@ def wizard_move(request: Request, step: str, _: None = Depends(_wizard_session),
     go = f.get("go", "")
     if go not in ("next", "skip", "finish") or step not in order:
         raise HTTPException(400, "That isn't a step of the setup.")
+    # a switch or device that was looked up or refused, and no script asked
+    if step in wizard.DEVICE_STEPS and go != "skip" and f.get("unsaved"):
+        typed = {k: f.get(k, "") for k in ("host", "name", "address", "snmp", "neighbor",
+                                          "neighbor_name")}
+        return _wizard_page(request, step, typed=typed, part="switch", unsaved_go=go)
     # the controller's form isn't saved, and no script asked (#700)
     if step == "controller" and go != "skip" and f.get("unsaved"):
         typed = {k: f[k] for k in ("address", "site", "verify", "ca_file", "user") if k in f}
@@ -2891,13 +2914,14 @@ def wizard_move(request: Request, step: str, _: None = Depends(_wizard_session),
         if Vault(environment()).exists() and f.get("key_saved") != "yes":
             return _wizard_page(request, step, 400, key_error=(
                 "Nothing changed. Copy the key file first, then confirm that you saved it."))
+    how = wizard.DONE if go == "next" and _screen_saved(step) else wizard.SKIPPED
     conn = _conn()
     try:
         db.init(conn)
         if go == "finish":
             moved = wizard.finish(conn)
         else:
-            moved = wizard.record(conn, step, wizard.DONE if go == "next" else wizard.SKIPPED)
+            moved = wizard.record(conn, step, how)
     except sqlite3.Error:
         raise HTTPException(409, "patchbay can't write to its database. Try again.")
     finally:
@@ -4720,6 +4744,11 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
                        {**entry, "nothing": {"cause": managed_devices.likely_cause(credential)}})
     said = "" if nothing else (f"Added {entry['name']} at {entry['address']} to the monitoring "
                                "engine, which monitors it by that address.")
+    from .collectors.librenms import device_role
+    if not nothing and device_role(found) is None:
+        said += (" patchbay can't tell what kind of device it is. If it's a switch, router, "
+                 "firewall, access point, or hypervisor, choose its role on Settings > Devices, "
+                 "under Device roles, after the next poll.")
     if wants and not unsaved:
         said += (f" The config backup engine signs in to it with the login {login} next. "
                  "Settings > Devices says how its first backup went.")
@@ -4744,25 +4773,29 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
     try:
         db.init(conn)
         doc = settings_store.read(conn).doc
+        device = next((d for d in doc.get("devices", ()) if d["name"] == name), None)
+        roles = _roles_of(conn, doc, device) if device else []
     except (sqlite3.Error, settings_store.DeclarationReadError):
         raise HTTPException(409, "patchbay can't read its settings. Try again.")
     finally:
         conn.close()
-    device = next((d for d in doc.get("devices", ()) if d["name"] == name), None)
     if device is None:
         return _device_page(request, 409, heading="Device not deleted", back=back,
                             error="That device isn't on the list anymore.")
     login = next((e for e in doc.get("device_logins", ()) if e["device"] == name), None)
     if f.get("confirmed") != "yes":
         return _device_page(request, heading=f"Delete {name}?", confirm=device, back=back, again=again,
-                            login=login["login"] if login else None,
+                            login=login["login"] if login else None, roles=roles,
                             deletes=managed_devices.DELETES)
 
     def edit(doc: dict) -> dict:
         # and its config backup login (#356): a login names devices on the list
         return {**doc, "devices": [d for d in doc.get("devices", []) if d["name"] != name],
                 **({"device_logins": [e for e in doc["device_logins"] if e["device"] != name]}
-                   if "device_logins" in doc else {})}
+                   if "device_logins" in doc else {}),
+                **({"device_roles": [e for e in doc["device_roles"]
+                                     if e["device"] not in {r["device"] for r in roles}]}
+                   if roles else {})}
 
     with _device_busy(name):
         try:
@@ -4795,6 +4828,22 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
             view["fix"] = _new_secret_boxes(was["name"])
             view["snmp_in_use"] = bool(was["used"])
     return _device_page(request, part="switch", heading="Add it again", back=back, said=said, **view)
+
+
+def _roles_of(conn: sqlite3.Connection, doc: dict, device: dict) -> list[dict]:
+    """The chosen roles (#697) of `device`, an entry of patchbay's list, by each
+    name that patchbay or the monitoring engine knows it by. Not one that another
+    device of the list goes by too."""
+    have = managed_devices.engine_devices(conn) or {}
+    resolve = chosen_roles.resolver(conn)
+
+    def names(d: dict) -> set[str]:
+        row = have.get(dns_fallback.name_key(d["name"]), {})
+        return {resolve(str(n)) for n in (d["name"], row.get("sysName")) if n}
+
+    mine = names(device).difference(
+        *(names(d) for d in doc.get("devices", ()) if d["name"] != device["name"]))
+    return [e for e in doc.get("device_roles", ()) if resolve(e["device"]) in mine]
 
 
 def _devices_back(name: str, said: str) -> Response:

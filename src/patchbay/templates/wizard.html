@@ -76,7 +76,7 @@ here, and everything on these screens is on Settings too.</p>
   {% if dv.editable %}
   {% for c in dv.credentials if c.needs %}
   <details class="adder"{{ " open" if snmp_same == c.name }}><summary class="lk">Change the secret of {{ c.name }}</summary>
-  <form method="post" action="/settings/devices/credential/rotate" class="devform edbox" autocomplete="off">
+  <form method="post" action="/settings/devices/credential/rotate" class="devform edbox" autocomplete="off" data-what="The new secret of {{ c.name }} isn't saved">
     <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="name" value="{{ c.name }}">
     <input type="hidden" name="step" value="save">
     <div class="ins">{% for name, label in c.parts %}
@@ -152,7 +152,7 @@ here, and everything on these screens is on Settings too.</p>
   {% for name, b in logins.by_device.items() if b.state and b.state.why and name in (refused + slow) | map(attribute="name") and (b.state.why.fix == "device" or b.state.why.kind == "enable") %}
   {% set mine = typed if part == "login" and login_for == name and typed else none %}
   <details class="adder" data-fix="{{ name }}" open><summary class="go">Change the model of {{ name }}</summary>
-  <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off">
+  <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off" data-what="Your change to the model of {{ name }} isn't saved"{{ " data-unsaved" if mine }}>
     <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="device" value="{{ name }}"><input type="hidden" name="login" value="{{ b.login }}">
     <div class="ins"><label class="in">Oxidized model <input name="model" required list="oxidized-models" spellcheck="false" value="{{ mine.model if mine else b.model }}"{{ bad(mine, "model") }}></label></div>
     {{ fwhy(mine, "model") }}
@@ -170,7 +170,7 @@ here, and everything on these screens is on Settings too.</p>
   {% for d in free %}
   {% set mine = part == "login" and login_for == d.name %}
   <details class="adder"{{ " open" if mine or not backed or free | length == 1 }}><summary class="go">Back up {{ d.name }}</summary>
-  <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off">
+  <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off" data-what="The config backup login of {{ d.name }} isn't saved"{{ " data-unsaved" if mine and typed }}>
     <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="device" value="{{ d.name }}">
     <fieldset class="f"><legend class="sr">Config backup for {{ d.name }}</legend>
     {{ login_pick(logins, logins.boxes.get(d.name, {}), typed.login if mine and typed else logins.rows[0].name, typed.model if mine and typed else d.suggested, "oxidized-models", typed if mine and typed else {}, d.name) }}
@@ -186,9 +186,14 @@ here, and everything on these screens is on Settings too.</p>
 </section>
 
 {% elif step == "neighbors" %}
-<p class="help">patchbay lists these once the monitoring engine has read your {{ "device" if dv.devices else "switch" }} and patchbay has
+{% if dv.devices %}
+<p class="help">patchbay lists these once the monitoring engine has read your device and patchbay has
   polled it: usually within {{ poll_minutes + 10 }} minutes of the add. You don't have to wait for the list:
   go on, and come back to it from Settings.</p>
+{% else %}
+<p class="help">You haven't added a switch yet. patchbay lists the devices that your switches hear:
+  <a href="{{ wizard_base }}/device">add your first switch</a>, or go on.</p>
+{% endif %}
 {% if added and added.nothing %}{{ gave_nothing(added, next) }}
 {% elif added %}
 <p role="status" class="said answer">Added {{ added.name }} at {{ added.address }}. The monitoring engine checked it over SNMP, and reads it from now on.
@@ -204,8 +209,8 @@ here, and everything on these screens is on Settings too.</p>
 </section>
 {% endif %}
 {% if poll_result == "done" %}
-<p class="help" role="status">patchbay polled just now.{% if not neighbor_list.shown %} The list fills in once the
-  monitoring engine has read your {{ "device" if dv.devices else "switch" }} and a poll has seen it: if it is still empty, try <b>Poll now</b>
+<p class="help" role="status">patchbay polled just now.{% if not neighbor_list.shown and dv.devices %} The list fills in once the
+  monitoring engine has read your device and a poll has seen it: if it is still empty, try <b>Poll now</b>
   again in a few minutes.{% endif %}</p>
 {% elif poll_result == "busy" %}
 <p class="help" role="status">A poll is already running, or the database is busy. The list fills in once the poll finishes:
@@ -265,14 +270,25 @@ here, and everything on these screens is on Settings too.</p>
 <form method="post" action="{{ wizard_base }}/{{ step }}" class="wnav">
   {# the controller's form isn't saved (#700). Without a script, this form carries what was typed
      there, never the password, and asks before it goes on. With one, the script below asks. #}
-  {% set without = "the change" if controller is defined and controller.row else "the controller" %}
-  {% if unsaved_go %}
+  {% set ours = step == "controller" %}
+  {% set without = ("the change" if controller is defined and controller.row else "the controller") if ours
+     else "the switch" if step == "device" else "the device" %}
+  {% if unsaved_go and not ours %}
+  <p role="alert" class="warn">{{ without | capitalize }} isn't added. To add it, select <b>Add this device</b> above.
+    To go on without it, select <b>Next without {{ without }}</b>.</p>
+  {% elif unsaved_go %}
   <p role="alert" class="warn">{{ "Your change to the controller" if controller.row else "The controller" }} isn't saved. To keep it, select <b>Save and read it</b> above.
     To go on without it, select <b>{{ "Finish" if step == order[-1] else "Next" }} without {{ without }}</b>.</p>
   {% elif step == "controller" and lost %}
   <input type="hidden" name="unsaved" value="yes">
   {% for name in ("address", "site", "verify", "ca_file", "user") if typed[name] %}<input type="hidden" name="{{ name }}" value="{{ typed[name] }}">{% endfor %}
   {% if retype %}<input type="hidden" name="retype" value="yes">{% endif %}
+  {% endif %}
+  {# without a script, a switch that was looked up or refused goes along, so that Next asks too #}
+  {% if not unsaved_go and step in ("device", "neighbors") and part == "switch" and typed and not again
+     and (typed.host or typed.name or typed.address) %}
+  <noscript><input type="hidden" name="unsaved" value="yes">
+  {% for name in ("host", "name", "address", "snmp", "neighbor", "neighbor_name") if typed[name] %}<input type="hidden" name="{{ name }}" value="{{ typed[name] }}">{% endfor %}</noscript>
   {% endif %}
   {% if step == order[-1] %}
   {% if key.exists %}
@@ -318,11 +334,16 @@ here, and everything on these screens is on Settings too.</p>
 </style>
 {% if readable %}{% include "_settings_script.html" %}{% endif %}
 <script>
-// Next, Finish, and Back up now would drop what you typed in a controller or source form and didn't
-// save: ask first (#700). Unsaved is what differs from what is saved, so an emptied form asks nothing
+// Next, Finish, and Back up now would drop what you typed in a form and didn't save: ask first
+// (#700). Unsaved is what differs from what is saved, or from what patchbay filled in, so an emptied
+// form asks nothing. A form that shows a refused or looked-up entry again has data-unsaved
 (() => {
+  const touched = i => i.type === "checkbox" || i.type === "radio" ? i.checked !== i.defaultChecked
+    : i.tagName === "SELECT" ? i.selectedIndex !== Math.max(0, [...i.options].findIndex(o => o.defaultSelected))
+    : ["INPUT", "TEXTAREA"].includes(i.tagName) && !["hidden", "submit"].includes(i.type) && i.value !== i.defaultValue;
   const changed = form => {
-    if (form.id !== "controller-form") return window.patchbayDirty?.(form);     // _settings_script.html's
+    if (form.matches("form.ed.source")) return window.patchbayDirty?.(form);     // _settings_script.html's
+    if (form.id !== "controller-form") return "unsaved" in form.dataset || [...form.elements].some(touched);
     const was = {password: form.savedPassword, ...JSON.parse(form.dataset.was)};
     return [...form.elements].some(i => i.name && !["hidden", "submit"].includes(i.type)
       && i.value !== (was[i.name] ?? ""));
@@ -330,13 +351,17 @@ here, and everything on these screens is on Settings too.</p>
   document.addEventListener("submit", e => {
     const go = e.submitter?.value, backup = e.target.matches('form[action="/backups/now"]');
     if (!backup && !(e.target.matches(".wnav") && (go === "next" || go === "finish"))) return;
-    const form = [...document.querySelectorAll("#controller-form, form.ed.source")].find(changed);
+    const form = [...document.querySelectorAll("#controller-form, form.ed.source, form.devform")].find(changed);
     if (!form) return;
+    const ask = backup ? ", so the backup won't have it. Back up" : go === "finish" ? ". Finish setup" : ". Go on";
     const ours = form.id === "controller-form";
+    if (!ours && !form.matches(".ed.source")) {
+      if (!confirm(`${form.dataset.what ?? "What you typed isn't saved"}${ask} without it?`)) e.preventDefault();
+      return;
+    }
     const saved = ours ? form.elements.rid.value : form.dataset.id;
     const name = ours ? "the controller" : form.querySelector("p b").textContent.replace(/\.$/, "");
     const what = saved ? `Your change to ${name}` : ours ? "The controller" : name;
-    const ask = backup ? ", so the backup won't have it. Back up" : go === "finish" ? ". Finish setup" : ". Go on";
     if (!confirm(`${what} isn't saved${ask} without ${saved && !backup ? "the change" : "it"}?`)) e.preventDefault();
   });
 })();

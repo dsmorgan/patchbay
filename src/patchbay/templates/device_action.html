@@ -14,6 +14,7 @@ the monitoring engine to delete it. The engine deletes {{ deletes }}. That histo
 even if you add the device again.{% if again %} The form to add it again comes next, with its name and address.{% endif %}</p>
 {% if login %}<p>The device also loses its config backup login, <b>{{ login }}</b>. The login itself stays saved, and you
 can give it to the device again after you add it.</p>{% endif %}
+{% for r in roles %}<p>patchbay also deletes the role that you chose for it: <b>{{ {"ap": "access point"}.get(r.role, r.role) }}</b>{% if r.device != confirm.name %}, for <b>{{ r.device }}</b>{% endif %}.</p>{% endfor %}
 <form method="post" action="/settings/devices/remove">
   <input type="hidden" name="name" value="{{ confirm.name }}">
   <input type="hidden" name="confirmed" value="yes">

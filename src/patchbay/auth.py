@@ -518,6 +518,10 @@ def gate(request: Request, settings: Settings) -> Response | None:
     if identity:
         request.state.auth = identity
         return None
+    if path in (SETUP_PATH, SETUP_RESTORE_PATH, SETUP_CODE_PATH):
+        # a setup form that another tab left open, after setup is done: on to the
+        # home page, which leads to the sign-in page. Nothing runs
+        return RedirectResponse("/", status_code=303)
     if settings.session_unknown and request.cookies.get(SESSION_COOKIE):
         # a sign-in that can't be judged yet: wait, rather than ask for
         # another one, which would be judged by a guess
@@ -816,8 +820,8 @@ def build_router(templates, get_settings) -> APIRouter:
         which sends the code again. Nothing is saved, and the brake is the
         same as for the upload and the password."""
         settings = await run_in_threadpool(get_settings)
-        if not settings.setup:
-            return Response("setup is already done", status_code=403)
+        if not settings.setup:       # a second tab: on to the app, or its sign-in
+            return RedirectResponse("/", status_code=303)
         if not same_site(request):
             return Response("The request doesn't say where it came from.", status_code=403)
         code = None
@@ -837,8 +841,8 @@ def build_router(templates, get_settings) -> APIRouter:
         """Restore from a backup instead of a first password (#360): the code,
         the backup, and the key file, read as they arrive (setup_restore)."""
         settings = await run_in_threadpool(get_settings)
-        if not settings.setup:
-            return Response("setup is already done", status_code=403)
+        if not settings.setup:       # a second tab: on to the app, or its sign-in
+            return RedirectResponse("/", status_code=303)
         if not same_site(request):
             return Response("The request doesn't say where it came from.", status_code=403)
 
@@ -906,8 +910,8 @@ def build_router(templates, get_settings) -> APIRouter:
     @router.post(SETUP_PATH)
     async def setup_submit(request: Request):
         settings = await run_in_threadpool(get_settings)
-        if not settings.setup:
-            return Response("setup is already done", status_code=403)
+        if not settings.setup:       # a second tab: on to the app, or its sign-in
+            return RedirectResponse("/", status_code=303)
         if not same_site(request):
             return Response("The request doesn't say where it came from.", status_code=403)
         try:

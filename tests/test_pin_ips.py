@@ -411,7 +411,7 @@ def test_once_is_the_default_and_pins_each_unpinned_device(fake, monkeypatch):
     assert _sent(fake) == ONCE_WRITES
     # no extra API call: the step reads what the collection stored
     assert [r.method for r in fake.seen] == ["PATCH"] * 3
-    assert "[ok]   pin: 9 LibreNMS devices, 3 pinned now, 4 to fix (see Drift)" in out
+    assert "[ok]   pin: 9 LibreNMS devices, 3 pinned now, 4 to fix (see Ops > LibreNMS pins)" in out
     assert TOKEN not in out
     state = _state()
     assert {h: d["status"] for h, d in state.items()} == {

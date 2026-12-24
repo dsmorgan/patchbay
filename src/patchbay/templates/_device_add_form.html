@@ -29,7 +29,7 @@
 {% if shown %}<div class="adder" id="add-device">{% else %}
 <details class="adder" id="add-device">
   <summary class="go">Add a device</summary>{% endif %}
-  <form method="post" action="/settings/devices/add" class="devform edbox" autocomplete="off"{% if setup %} data-auto data-answered="{{ t.host if found or (t.settled and t.settled[0] != '!') }}"{% endif %}>
+  <form method="post" action="/settings/devices/add" class="devform edbox" autocomplete="off" data-what="{{ (t.neighbor_name or 'The switch') if setup else 'The device' }} isn't added"{{ " data-unsaved" if typed and not again and (t.host or t.name or t.address) }}{% if setup %} data-auto data-answered="{{ t.host if found or (t.settled and t.settled[0] != '!') }}"{% endif %}>
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
   {% if t.neighbor %}<input type="hidden" name="neighbor" value="{{ t.neighbor }}"><input type="hidden" name="neighbor_name" value="{{ t.neighbor_name }}">{% endif %}
   <button type="submit" class="sr" tabindex="-1" aria-hidden="true" formnovalidate>Add this device</button>
@@ -66,6 +66,7 @@
         <option{% if again %} value="{{ n }}"{% endif %}{{ " selected" if n == t.snmp }}>{% if again %}{{ dv.credentials | selectattr("name", "equalto", n) | map(attribute="text") | first }}{% else %}{{ n }}{% endif %}</option>{% endfor %}</select></label>{% endif %}
       {% if not setup %}<label class="in">Note (optional) <input name="note" value="{{ t.note }}"></label>{% endif %}
     </div>
+    <p class="hint namehint">patchbay shows the name that the device reports, which can differ from <b>Name</b>.</p>
     {{ fwhy(t, "name", "address", "snmp") }}
     {% if again %}<input type="hidden" name="again" value="{{ again.name }}">
     <p class="hint{{ " said no" if t.snmp in ("", again.name) }}">Last time, with {{ again.text }}, the device gave no system name and no type. {{ again.cause }}

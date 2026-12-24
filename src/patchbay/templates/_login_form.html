@@ -10,7 +10,8 @@
 {% from "_login_pick.html" import model_hint, privileged_note %}
 {% macro login_form(r, L, next='', edit_row='', simple=false, brief=false) %}
 {% set keep = r and (r.keep | default(true)) %}
-<form method="post" action="/settings/logins" autocomplete="off" class="devform loginform edbox">
+<form method="post" action="/settings/logins" autocomplete="off" class="devform loginform edbox"
+      data-what="{{ "Your change to the login " ~ r.name ~ " isn't saved" if r and r.id else "The login isn't saved" }}"{{ " data-unsaved" if r and r.old is defined }}>
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
   <input type="hidden" name="old" value="{{ (r.old if r.old is defined else r.name) if r else '' }}">
   <input type="hidden" name="rid" value="{{ r.id if r else '' }}">

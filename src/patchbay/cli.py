@@ -362,7 +362,9 @@ def _start_settings(service: str = settings_store.COMMAND) -> None:
             print(f"[warn] patchbay keeps its data sources in the database now, so only "
                   f"`patchbay settings import` reads these lines in {source}: "
                   f"{', '.join(names)}", file=sys.stderr, flush=True)
-    if held:
+    # the last poll before an upgrade used the stack's own engines, which
+    # were never in an env file
+    if held and not (held.managed_only and not sources.from_env(env)[0]):
         # the words of the box on Settings > Sources (#672)
         title = ("Your built-in sources are still in your env file"
                  if held.without or sources.from_env(env)[0]

@@ -1386,6 +1386,9 @@ class Held:
     can't move. Someone can decide to go on without those (`start_without`)."""
     why: str
     without: tuple[str, ...] = ()
+    # every source that holds them is one of a managed engine that only the last
+    # poll before an upgrade used: no service has it in its environment
+    managed_only: bool = False
 
     def __str__(self) -> str:
         return self.why
@@ -1567,7 +1570,9 @@ def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str],
                        f"{src.titles(kept)} and keeps polling {'it' if one else 'them'}. If you "
                        "don't use one of your own, go on with the managed "
                        f"{'engine' if one else 'engines'}.")
-        return Held(" ".join(why), without)
+        noted = {n for who, names in env_lists(conn).items() if who != EARLIER for n in names}
+        return Held(" ".join(why), without,
+                    not stuck and set(gone) <= set(run) and not noted & set(gone))
     try:
         Vault(env).check(creatable=not holds_sealed(conn))
     except KeyProblem as e:

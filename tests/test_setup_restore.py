@@ -631,7 +631,8 @@ def test_the_restore_is_only_for_setup_mode_and_same_site(tmp_path, new):
                      headers={"Origin": "http://evil.example"}).status_code == 403
         with db.connect(new.db) as conn:
             access.set_password(conn, "cli", auth.hash_password("set from the host"))
-        assert _post(c, code, backup.read_bytes(), key).status_code in (401, 403)
+        done = _post(c, code, backup.read_bytes(), key)     # setup is done: nothing runs
+        assert done.status_code == 303 and done.headers["location"] == "/"
 
 
 def test_the_page_warns_when_the_key_would_cross_plain_http(new):
@@ -895,7 +896,8 @@ def test_the_code_step_takes_a_small_form_from_this_site_in_setup_mode(new):
         assert _code_step(c, '"><b>x').status_code == 403
         with db.connect(new.db) as conn:
             access.set_password(conn, "cli", auth.hash_password("set from the host"))
-        assert _code_step(c, code).status_code in (401, 403)
+        done = _code_step(c, code)
+        assert done.status_code == 303 and done.headers["location"] == "/"
 
 
 def test_the_restores_addresses_lead_to_the_setup_page(new):

@@ -388,8 +388,14 @@ def test_poll_now_runs_the_ops_poll_and_comes_back(client, stack, monkeypatch):
     r = client.post(wizard.path("poll"), headers=SAME)
     assert r.status_code == 303 and r.headers["location"] == wizard.path("neighbors") + "?poll=done"
     assert calls == [None]
-    page = client.get(r.headers["location"]).text
-    assert "fills in once" in page
+    page = " ".join(client.get(r.headers["location"]).text.split())
+    assert "patchbay polled just now." in page
+    # no switch yet, so nothing says that patchbay read one (#724)
+    assert "You haven't added a switch yet" in page and "has read your" not in page
+    client.post("/settings/devices/credential", headers=SAME, data=CREDENTIAL)
+    client.post("/settings/devices/add", headers=SAME, data=DEVICE)
+    page = " ".join(client.get(r.headers["location"]).text.split())
+    assert "has read your device" in page and "fills in once" in page
 
 
 def test_poll_now_while_a_poll_runs_says_so(client, stack, monkeypatch):
