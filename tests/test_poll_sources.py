@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from patchbay import attention, collectors, config, db as pdb, poll, settings_store, source_kinds
+from patchbay import attention, collectors, config, poll, settings_store, source_kinds
+from patchbay import db as pdb
 from patchbay.config import load_settings
 from patchbay.settings_store import change_sources
 from tests.test_plugin_contract import install, plugin  # noqa: F401  (a fixture)
@@ -88,7 +89,7 @@ def test_monitoring_sources_go_first_and_the_rest_by_name():
             "zabbix": Source("zabbix", kind="monitoring"), "plain": Source("plain")}
     assert [n for n, _ in poll._in_order(cols)] == [
         "librenms", "oxidized", "zabbix",
-        "aruba", "opnsense", "pfsense", "phpipam", "plain", "unifi", "vsphere"]
+        "aruba", "omada", "opnsense", "pfsense", "phpipam", "plain", "unifi", "vsphere"]
 
 
 def test_only_one_pair_of_built_in_sources_changes_places():
@@ -98,7 +99,7 @@ def test_only_one_pair_of_built_in_sources_changes_places():
     now = [n for n, _ in poll._in_order(built_in)]
     swapped = [(a, b) for a, b in itertools.combinations(sorted(built_in), 2)
                if now.index(a) > now.index(b)]
-    assert swapped == [("opnsense", "oxidized")]
+    assert swapped == [("omada", "oxidized"), ("opnsense", "oxidized")]
     text = (SRC / "patchbay/collectors/oxidized.py").read_text()
     for call in ("upsert_device", "upsert_interface", "upsert_link", "upsert_endpoint",
                  "upsert_vm", "retire_devices", "INTO devices", "UPDATE devices",
