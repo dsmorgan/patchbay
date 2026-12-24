@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}set up: {{ titles[step] | lower }} — patchbay{% endblock %}
+{% block title %}set up: {{ titles[step][0] | lower }}{{ titles[step][1:] }} — patchbay{% endblock %}
 {# The setup wizard (#358, wizard.py). Each screen is a part of Settings, from
    the same context and the same partials, and its forms post to the Settings
    routes with `next`, so they come back here. The buttons at the bottom only
@@ -23,6 +23,7 @@ here, and everything on these screens is on Settings too.</p>
 {% endcall %}
 {% else %}
 {% set dv = device_list %}
+{% if asks %}{% include "_wizard_network.html" %}{% endif %}
 
 {% if step == "device" %}
 {% set waits = monitor and monitor.state == "waiting" %}
@@ -205,6 +206,9 @@ here, and everything on these screens is on Settings too.</p>
 </form>
 {% set in_setup_wait = true %}{% include "_neighbor_suggestions.html" %}
 
+{% elif step == "controller" %}
+{% include "_wizard_controller.html" %}
+
 {% else %}
 {% set in_setup = true %}
 {% include "_settings_sources.html" %}
@@ -253,7 +257,7 @@ here, and everything on these screens is on Settings too.</p>
   <button type="submit" class="go" name="go" value="finish">Finish setup</button>
   <button type="submit" class="lk" name="go" value="skip" formnovalidate>Skip for now</button>
   {% else %}
-  <button type="submit" class="go" name="go" value="next">Next: {{ titles[order[order.index(step) + 1]] | lower }}</button>
+  <button type="submit" class="go" name="go" value="next">Next: {{ titles[order[order.index(step) + 1]][0] | lower }}{{ titles[order[order.index(step) + 1]][1:] }}</button>
   <button type="submit" class="lk" name="go" value="skip">Skip this screen</button>
   {% endif %}
   <button type="submit" class="lk" formaction="{{ wizard_base }}/dismiss" formnovalidate>Stop offering setup</button>

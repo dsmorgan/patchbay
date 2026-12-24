@@ -52,6 +52,7 @@ your source, add it under <a href="{{ settings_url('sources') }}">Data sources</
 The timeline starts no new Oxidized read after {{ "%g" | format(budget) }} seconds; each device's page has its full history.</p>
 {% endif %}
 
+{% if devices or not waits or waits.login %}
 <h2>Devices and their last backup</h2>
 <div class="scroll"><table class="rows">
   {# "address" not "ip": API-sourced rows carry the configured management
@@ -79,6 +80,7 @@ The timeline starts no new Oxidized read after {{ "%g" | format(budget) }} secon
   </tr>
   {% endfor %}
 </table></div>
+{% endif %}
 {% endif %}
 
 <p class="muted">The history that patchbay stores keeps {{ keep_text }}. Change it on

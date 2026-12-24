@@ -1,0 +1,14 @@
+{# What runs the network (#687): on the first screen of setup, above its own forms, so that
+   someone with only switches has nothing to answer. Each button is a submit, so it takes no script.
+   Takes runs, a key of wizard.ORDERS, and wizard_base. #}
+<form method="post" action="{{ wizard_base }}/network" class="wnet" role="group" aria-labelledby="h-network">
+  <b id="h-network">What runs your network?</b>
+  {% for value, words in (("switches", "Switches, over SNMP"), ("controller", "A UniFi controller"), ("both", "Both")) %}
+  <button type="submit" class="go" name="runs" value="{{ value }}"{% if value == runs %} aria-current="true"{% endif %}>{{ words }}</button>
+  {% endfor %}
+</form>
+<style>
+  .wnet { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.5rem; margin: 0 0 0.9rem; font-size: 0.9rem; }
+  .wnet b { margin-right: 0.4rem; }
+  .wnet .go:not([aria-current]) { border-color: var(--line); color: var(--ink2); }
+</style>

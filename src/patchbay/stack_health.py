@@ -147,7 +147,8 @@ def _monitor(settings: Any, now: float, added: float | None = None) -> dict:
     times = [t for t in (_local_time(d.get("last_polled")) for d in devices or []
                          if isinstance(d, dict) and str(d.get("disabled")) != "1") if t is not None]
     if not devices:
-        out["parts"].append(_part("Poller", "ok", "no devices yet, so nothing to poll"))
+        out["idle"] = True
+        out["parts"].append(_part("Poller", "ok", "no devices, so nothing to poll"))
     elif not times and added is not None and 0 <= now - added < FIRST_POLL_GRACE:
         out["parts"].append(_part("Poller", "waiting", "polls the first device within a few minutes"))
     elif not times:
@@ -231,7 +232,8 @@ def _config_backup_nodes(out: dict, nodes: Any, now: float = 0.0,
     says why each one that needs a look has no good backup."""
     nodes = [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
     if not nodes:
-        out["parts"].append(_part("Nodes", "ok", "no devices yet, so nothing to back up"))
+        out["idle"] = True
+        out["parts"].append(_part("Nodes", "ok", "no devices, so nothing to back up"))
         return out
     young = listed is not None and 0 <= now - listed < FIRST_BACKUP_GRACE
     status = [((n.get("last") or {}).get("status") or n.get("status")) for n in nodes]
@@ -299,7 +301,8 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
         found: dict = {}
         row: dict = {"role": m.role, "source": m.source, "title": m.title, "managed": m.state,
                      "state": "ok", "version": None, "last_work": None, "last_work_ago": None,
-                     "parts": [], "errors": [], "fixes": [], "next": None}
+                     "parts": [], "errors": [], "fixes": [], "next": None,
+                     "idle": False}      # it has no devices (#687)
         if m.state == "waiting" and m.starting:
             row.update(state="waiting", parts=[_part("Connection", "waiting", (
                 m.why or "").removeprefix(f"the {m.title.lower()} is "))])
@@ -318,6 +321,7 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
                 polled = [l for l in polled
                           if "Connection refused" not in l and waiting.text not in l]
             row.update(fixes=found.get("fixes", []), version=found["version"], parts=found["parts"], last_work=found["last_work"],
+                       idle=found.get("idle", False),
                        last_work_ago=_ago(found["last_work"], now),
                        errors=[*found["problems"], *polled])
             worst = max([WORST.get(p["state"], 0) for p in found["parts"]] + [0])

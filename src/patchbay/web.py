@@ -598,15 +598,28 @@ def _header(conn: sqlite3.Connection, settings) -> dict:
             "poll_stale_min": max(STALE_MIN, 2 * settings.poll_interval / 60)}
 
 
+def _own_sources(settings) -> list[str]:
+    """The configured sources that the stack doesn't run."""
+    from .collectors import available
+
+    return sorted(set(available(settings)) - {m.source for m in settings.managed
+                                              if m.state == "polled"})
+
+
 def _first_switch(conn: sqlite3.Connection, settings) -> str | None:
     """Why the Overview of an install whose stack runs the monitoring engine is
-    still empty (#683): "none", no switch was added yet, or "new", the engine
-    reads the first one now. None when something else is the reason."""
+    still empty (#683): "none", no switch was added yet, "controller", setup's
+    answer is UniFi, and no controller was added yet (#687), or "new", the
+    engine reads the first one now. None when something else is the reason."""
     if not wizard.runs_monitor(settings):
         return None
     try:
         if not settings_store.read(conn).doc.get("devices"):
-            return "none"
+            if _own_sources(settings):
+                return None         # one of those is what to look at
+            state = wizard.read(conn)
+            return ("controller" if state and state.runs == "controller" and not state.finished
+                    else "none")
     except settings_store.DeclarationReadError:
         return None
     added = managed_devices.last_added(conn)
@@ -714,7 +727,8 @@ def dashboard(request: Request):
 
         onboarding = None
         if not (fabric or aps or hypervisors or others or orphan_vms):
-            configured = sorted(available(settings))
+            # an engine with no devices says nothing about why the page is empty (#687)
+            configured = _own_sources(settings) or sorted(available(settings))
             onboarding = {
                 "configured": configured,
                 "env_path": os.environ.get("PATCHBAY_ENV", ".env"),
@@ -2489,7 +2503,11 @@ def _read_settings_page(view: dict) -> None:
                                            settings_view.value_text),
             wizard_open=wizard.pending(conn),
             wizard_stopped=_wizard_stopped(conn),
-            wizard_left=_wizard_left(conn, settings, doc))
+            poll_lines=stack_health.poll_lines(conn))
+        state = wizard.read(conn)
+        view["wizard_left"] = [] if state is None or state.finished else [
+            wizard.TITLES[s] for s in wizard.steps(settings, state.runs)
+            if s not in _screens_done(state, view)]
         login_view.suggest(view["logins"], view["systems"])
     finally:
         conn.close()
@@ -2501,18 +2519,13 @@ def _wizard_stopped(conn) -> bool:
     return state is not None and state.dismissed and not state.finished
 
 
-def _wizard_left(conn, settings, doc) -> list[str]:
-    """The titles of the setup screens that are left (#683)."""
-    state = wizard.read(conn)
-    seen = _screens_done(state.steps if state else {}, bool(doc.get("devices")))
-    return [] if state is None or state.finished else [
-        wizard.TITLES[s] for s in wizard.steps(settings) if s not in seen]
-
-
-def _screens_done(seen: Mapping[str, str], devices: bool) -> dict[str, str]:
-    """The screens that you went on from or skipped, and the first one once a
-    switch is there, also when you left setup right after you added it."""
-    return {**({"device": wizard.DONE} if devices else {}), **seen}
+def _screens_done(state: wizard.State, view: Mapping[str, Any]) -> dict[str, str]:
+    """The screens that you went on from or skipped, and the ones that have what
+    they are for, also when you left setup right after: a switch, or a
+    controller that patchbay has read. `view`: _read_settings_page's."""
+    has = {"device": bool(view.get("device_list", {}).get("devices")),
+           "controller": source_view.controller_read(view.get("sources", {}).get("rows", ()))}
+    return {**{s: wizard.DONE for s, there in has.items() if there}, **state.steps}
 
 
 def _settings_view(request: Request, page: str, section: settings_nav.Section | None = None,
@@ -2619,7 +2632,7 @@ def _in_setup(back: str | None) -> str | None:
     if step not in wizard.STEPS:
         return None
     state = _wizard_state()
-    if state is None or state.finished or step not in wizard.steps(load_settings()):
+    if state is None or state.finished or step not in wizard.steps(load_settings(), state.runs):
         return None
     return step
 
@@ -2649,7 +2662,8 @@ def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Res
     the step that it belongs to ("snmp", "switch", or "login"), `error` or
     `said`, and what the form needs to show again."""
     settings = load_settings()
-    order = wizard.steps(settings)
+    state = _wizard_state() or wizard.State()
+    order = wizard.steps(settings, state.runs)
     view: dict = {"readable": False, "editable": False, "title_of": settings_view.title,
                   "asked": None, "value_text": settings_view.value_text,
                   "singles": settings_view.SINGLES}
@@ -2657,12 +2671,15 @@ def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Res
         _read_settings_page(view)
     if step == "neighbors":
         _look_up_neighbors(view)
-    state = _wizard_state() or wizard.State()
+    if step == "controller" and view["readable"]:
+        view["controller"] = source_view.controller(view["sources"], view["poll_lines"])
     env = environment()
     backups_group = next((g for g in view.get("groups", ()) if g["anchor"] == "backups"), None)
     view.update(
         step=step, order=order, titles=wizard.TITLES, next=wizard.path(step),
-        seen=_screens_done(state.steps, bool(view.get("device_list", {}).get("devices"))),
+        seen=_screens_done(state, view), runs=state.runs or "switches",
+        # only an engine that the stack runs can take a switch
+        asks=step == order[0] and wizard.runs_monitor(settings),
         devices_href="#devices", wizard_base=wizard.BASE,
         monitor=next((m for m in settings.managed if m.role == "monitor"), None),
         backup_item=next((v for v in backups_group["items"] if v["name"] == "backup_schedule"),
@@ -2674,7 +2691,7 @@ def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Res
     view["older"] = _older_tries(view) if view["setup_said"] == "login" else []
     # a way to the logins that stays in setup: the first screen holds them (#672)
     for row in view.get("sources", {}).get("managed", ()):
-        if row.get("poll"):
+        if row.get("poll") and "device" in order:
             row["poll"]["href"] = wizard.path("device") + "#logins"
     if view.get("login_typed") and view["readable"]:
         from . import login_view
@@ -2692,7 +2709,7 @@ def wizard_start(request: Request, _: None = Depends(_wizard_session)):
     state = _wizard_state()
     if state is None or state.finished:
         return _done_with_wizard()
-    return _see(wizard.path(wizard.resume(state, wizard.steps(load_settings()))))
+    return _see(wizard.path(wizard.resume(state, wizard.steps(load_settings(), state.runs))))
 
 
 @app.get(wizard.BASE + "/{step}", response_class=HTMLResponse)
@@ -2702,11 +2719,13 @@ def wizard_screen(request: Request, step: str, _: None = Depends(_wizard_session
     state = _wizard_state()
     if state is None or state.finished:
         return _done_with_wizard()
-    if step not in wizard.steps(load_settings()):
-        # the device screens, with engines that you run yourself
+    if step not in wizard.steps(load_settings(), state.runs):
+        # one that this network doesn't need, or the device screens, with engines that you
+        # run yourself
         return _see(wizard.BASE)
     polled = request.query_params.get("poll") if step == "neighbors" else None
-    return _wizard_page(request, step, poll_result=polled if polled in ("done", "busy") else None)
+    return _wizard_page(request, step, busy=request.query_params.get("read") == "busy",
+                        poll_result=polled if polled in ("done", "busy") else None)
 
 
 def _wizard_post(request: Request) -> None:
@@ -2728,6 +2747,32 @@ def wizard_dismiss(request: Request, _: None = Depends(_wizard_session)):
     finally:
         conn.close()
     return _see("/settings")
+
+
+@app.post(wizard.BASE + "/network")
+def wizard_network(request: Request, _: None = Depends(_wizard_session),
+                   f: dict[str, str] = Depends(_form)):
+    """What runs the network (#687): it decides which screens there are. You
+    can change the answer until you finish, and it changes nothing else."""
+    _wizard_post(request)
+    runs = f.get("runs", "")
+    if runs not in wizard.ORDERS:
+        raise HTTPException(400, "That isn't an answer to the question.")
+    view: dict = {}
+    try:
+        conn = _conn()
+        try:
+            db.init(conn)
+            if not wizard.answer(conn, runs):
+                return _done_with_wizard()
+        finally:
+            conn.close()
+        with contextlib.suppress(settings_store.DeclarationReadError):
+            _read_settings_page(view)
+    except sqlite3.Error:
+        raise HTTPException(409, "patchbay can't write to its database. Try again.")
+    seen = _screens_done(_wizard_state() or wizard.State(), view)
+    return _see(wizard.path(wizard.answered(seen, wizard.steps(load_settings(), runs))))
 
 
 @app.post(wizard.BASE + "/poll")
@@ -2757,7 +2802,10 @@ def wizard_move(request: Request, step: str, _: None = Depends(_wizard_session),
     if step not in wizard.STEPS:
         raise HTTPException(404, "There is no such setup screen.")
     _wizard_post(request)
-    order = wizard.steps(load_settings())
+    state = _wizard_state()
+    if state is None or state.finished:
+        return _done_with_wizard()
+    order = wizard.steps(load_settings(), state.runs)
     go = f.get("go", "")
     if go not in ("next", "skip", "finish") or step not in order:
         raise HTTPException(400, "That isn't a step of the setup.")
@@ -3722,13 +3770,16 @@ def _rule_5(name: str):
 def settings_source(request: Request, sent: tuple = Depends(_source_body)):
     """Add a source, or with an `id`, change it. An empty credential input
     keeps the saved one, where rule 5 allows that."""
-    name, rid, typed = sent
+    _save_source(request, *sent)
+    return {"ok": True}
+
+
+def _save_source(request: Request, name: str, rid: str, typed: Any) -> None:
     held = [m.source for m in load_settings().managed if m.state == "polled"]
     with _rule_5(name):
         _edit_settings(request, lambda doc, saved: source_view.save(
             doc, saved, name, rid, typed, Vault(environment()), held),
                        change=settings_store.change_sources)
-    return {"ok": True}
 
 
 @app.post("/settings/source/delete")
@@ -3757,7 +3808,11 @@ def settings_source_start(request: Request, _: None = Depends(_source_editor),
 @app.post("/settings/source/test")
 def settings_source_test(sent: tuple = Depends(_source_body)):
     """**Test connection**: one read with what is typed. Saves nothing."""
-    name, rid, typed = sent
+    ok, text = _test_source(*sent)
+    return {"ok": True, "connected": ok, "message": text}
+
+
+def _test_source(name: str, rid: str, typed: Any) -> tuple[bool, str]:
     if not source_view.testable(name):
         raise HTTPException(400, "Nothing was tested: this plugin doesn't offer a connection test.")
     settings, env = load_settings(), environment()
@@ -3767,7 +3822,7 @@ def settings_source_test(sent: tuple = Depends(_source_body)):
         with _rule_5(name):
             stored = stored_settings(settings.db_path)
             fields = source_view.candidate(stored, env, name, rid, typed, settings)
-        ok, text = source_check.run(name, dataclasses.replace(settings, **fields))
+        return source_check.run(name, dataclasses.replace(settings, **fields))
     except settings_view.Refused as e:
         # the page's words for a save don't fit a test
         raise HTTPException(409 if e.stale else 400, {
@@ -3779,7 +3834,63 @@ def settings_source_test(sent: tuple = Depends(_source_body)):
         raise HTTPException(409, "patchbay can't read its settings. Try again.")
     except source_check.Busy:
         raise HTTPException(429, "Other tests are still running. Try again in a few seconds.")
-    return {"ok": True, "connected": ok, "message": text}
+
+
+async def _controller_form(request: Request, _: None = Depends(_wizard_session),
+                           __: None = Depends(_source_editor)) -> dict[str, str]:
+    """Setup's controller form, unstripped: a space can be part of a password."""
+    from urllib.parse import parse_qs
+
+    _wizard_post(request)
+    body = await _bounded_body(request)
+    return {k: v[-1] for k, v in parse_qs(body.decode("utf-8", "replace"),
+                                          keep_blank_values=True).items()}
+
+
+@app.post("/settings/source/controller")
+def settings_source_controller(request: Request, f: dict[str, str] = Depends(_controller_form)):
+    """Setup's controller screen (#687): **Test connection**, or save and read
+    it at once, as a plain form post. The save is /settings/source's and the
+    test is /settings/source/test's, with the same rules for the credential.
+    After a save, the test comes first: its answer says what is wrong in
+    words, and a controller that refuses the sign-in isn't asked twice."""
+    name = source_view.SETUP_SOURCE
+    if _in_setup(_back(f.get("next"))) != "controller":
+        raise HTTPException(409, "Nothing was saved: setup is finished, or you changed what runs "
+                                 "your network. Add the controller on Settings, under Data sources.")
+    shown = {k: f[k] for k in ("address", "verify", "ca_file", *source_view.PARTS[name]) if k in f}
+
+    def again(status: int = 200, **view) -> Response:
+        typed = {k: v for k, v in shown.items() if k != "password"}
+        return _wizard_page(request, "controller", status, typed=typed,
+                            retype=bool(f.get("password")) and not view.get("saved"), **view)
+
+    rid = f.get("rid", "")
+    try:
+        typed = source_view.with_the_rest(stored_settings(load_settings().db_path).doc, name, shown)
+        if f.get("go") == "test":
+            ok, text = _test_source(name, rid, typed)
+            return again(tested=ok, said=text)
+        _save_source(request, name, rid, typed)
+    except settings_store.DeclarationReadError:
+        return again(409, error="Nothing was saved: patchbay can't read its settings. Try again.")
+    except HTTPException as e:
+        detail = e.detail if isinstance(e.detail, dict) else {"message": str(e.detail)}
+        return again(e.status_code, error=detail["message"], errors=detail.get("errors") or {})
+    try:
+        ok, text = source_check.run(name, load_settings())
+    except source_check.Busy:
+        ok, text = True, ""         # the poll finds out
+    if not ok:
+        return again(saved=True, error=text)
+    how = ""
+    try:
+        _run_poll()
+    except HTTPException as e:
+        if e.status_code not in (409, 503):
+            raise
+        how = "?read=busy"
+    return _see(wizard.path("controller") + how)
 
 
 # Devices and their SNMP credentials (#354, ADR-0007). Every route takes a
@@ -3823,7 +3934,8 @@ def _device_page(request: Request, status: int = 200, part: str = "", **view) ->
     # reached from the setup wizard: its steps stay on the page (#673)
     if view.get("back"):
         state = _wizard_state() or wizard.State()
-        view = {"step": view["back"].rpartition("/")[2], "order": wizard.steps(load_settings()),
+        view = {"step": view["back"].rpartition("/")[2],
+                "order": wizard.steps(load_settings(), state.runs),
                 "titles": wizard.TITLES, "seen": state.steps, "wizard_base": wizard.BASE, **view}
     response = templates.TemplateResponse(request, "device_action.html",
                                           {"heading": "Devices", "back": None, **view},

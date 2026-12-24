@@ -614,7 +614,7 @@ def waiting(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
     except (sqlite3.Error, store.DeclarationReadError):
         return None
     if not stored.doc.get("devices"):
-        return Waiting("Waiting for your first device", login=False)
+        return Waiting("No devices to back up", login=False)
     used = [e for e in stored.doc.get("device_logins", ()) if not e.get("paused")]
     if not used:
         if stored.doc.get("device_logins"):

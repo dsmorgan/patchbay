@@ -179,7 +179,10 @@ connection could read again. Never delete a `-journal` file.
   `_read_settings_page` and the shared partials (`_settings_sources.html`,
   `_device_add_form.html`, ...), and their forms post to the Settings
   routes with `next`, which `wizard.safe_return` allows only for a wizard
-  screen. Never add a save path of its own.
+  screen. Never add a save path of its own. What runs the network (#687) decides which
+  screens there are (`ORDERS`), and no answer means switches. The controller screen's form
+  posts to `/settings/source/controller`, a plain form over the same save and test as
+  `/settings/source`.
 - `attention.py` — the check rules. `alerting.py`, `transports.py`,
   `silences.py`, `expected_tunnels.py`, `known_cables.py` — the alert engine
   around them (ADR-0003).

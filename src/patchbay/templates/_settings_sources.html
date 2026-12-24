@@ -6,7 +6,7 @@
 {% from "_settings_macros.html" import box, entry, chipped, last_poll, own_field %}
 <section class="set" id="sources" data-setting="sources" aria-labelledby="h-sources">
   <h3 id="h-sources"{% if solo %} class="sr"{% endif %}>{{ "Other systems that patchbay can read" if in_setup else "Data sources" }}</h3>
-  {% if in_setup %}<p class="help">patchbay's built-in engines read your switches. If you also run one of these, patchbay can read it too, to show more on the
+  {% if in_setup %}<p class="help">{% if runs != "controller" %}patchbay's built-in engines read your switches. {% endif %}If you also run one of these, patchbay can read it too, to show more on the
     map and in its lists. It never changes anything in them. You can skip this, and add them later under
     <a href="{{ settings_url('sources') }}">Settings &gt; Sources</a>.</p>
   {% elif not solo %}<p class="help">The tools patchbay reads from. It never changes anything in them.</p>{% endif %}

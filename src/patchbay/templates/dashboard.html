@@ -27,12 +27,15 @@
   <p style="margin-top: 0.2rem">patchbay's monitoring engine has no switch to read yet. Add your first one
   {% if onboarding.setup %}in <a href="/setup/wizard/device">setup</a>{% else %}on <a href="{{ settings_url('devices') }}">Settings</a>{% endif %},
   and this page fills in over the next few minutes.</p>
+  {% elif onboarding.engine == "controller" %}
+  <p style="margin-top: 0.2rem">patchbay has no controller to read yet. Add your UniFi controller in
+  <a href="/setup/wizard/controller">setup</a>, and this page fills in.</p>
   {% elif onboarding.engine == "new" %}
   <p style="margin-top: 0.2rem">The monitoring engine is reading your switch for the first time. This page
   fills in at the poll after that, usually within 15 minutes.</p>
   {% else %}
   <p style="margin-top: 0.2rem">These sources are configured:
-    <strong>{{ onboarding.configured | join(", ") }}</strong>.
+    <strong>{{ onboarding.configured | map("source_title") | join(", ") }}</strong>.
   {% if onboarding.polled %}The last poll returned no devices — check the
   per-source results on the <a href="/ops">ops page</a> for failures.{%
   else %}No poll has run yet. Run one from the <a href="/ops">ops page</a>, or

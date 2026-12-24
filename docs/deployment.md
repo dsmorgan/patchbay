@@ -31,14 +31,16 @@ patchbay can't see which port the host gives its container.
 
 The browser takes it from there, on `http://<this host>:8113/setup`, the port
 that the stack file publishes. A new install takes 8 steps in all: the 4
-commands above, and then 4 screens.
+commands above, and then 4 screens, or 3 if a UniFi controller runs your network.
 
 5. **A password.** Enter the setup code, and choose a password. Sign-in is on
    from then. See [Set the first password](#set-the-first-password).
 6. **Your first switch.** Enter an SNMP credential, and then the switch's
    hostname or IP address. patchbay looks up the other one and shows you both,
    and **Add this device** adds the switch to the monitoring engine. If you want
-   its config backed up, enter a read-only login after that.
+   its config backed up, enter a read-only login after that. If a UniFi controller
+   runs your network, select **A UniFi controller** at the top instead: [its
+   screen](#set-up-with-a-unifi-controller) takes the place of this one and the next.
 7. **Its neighbors.** patchbay lists the devices that the switch hears over
    LLDP or CDP and that nothing monitors yet, usually within 15 minutes. You
    don't have to wait for the list: it's on **Settings** too.
@@ -480,6 +482,12 @@ leaving the screens open. An
 install that you upgraded, moved, or restored has its devices already, and
 doesn't show the wizard.
 
+The first screen asks **What runs your network?** If patchbay is to read your
+switches over SNMP, go on with the screen as it is. If a UniFi controller runs your
+network, select **A UniFi controller**, or **Both** if you also have other switches:
+see [Set up with a UniFi controller](#set-up-with-a-unifi-controller). You can change
+the answer there until you finish.
+
 1. **Your first switch.** The screen has three steps, which stay in view and
    say when they are done:
 
@@ -550,8 +558,34 @@ doesn't show the wizard.
    is on: one backup a day into the `backups` folder of the `data` volume
    (`/data/backups` in the container). **Finish setup** takes you to the map.
 
+### Set up with a UniFi controller
+
+A UniFi controller already knows its switches, access points, and clients, so patchbay
+reads them from it. They need no SNMP credential and no config backup login. With
+**A UniFi controller**, setup has these screens after the password:
+
+1. **Your UniFi controller.** Make an account for patchbay on the controller first: a
+   local one, with **View Only** access to the Network application. Enter the
+   controller's address, and the account's user name and password. If the controller has
+   a certificate that it signed itself, pick a **Certificate check** that fits:
+   a CA file, or **off**, and then nothing proves which server gets the password.
+
+   **Test connection** saves nothing. **Save and read it** saves, reads the controller at
+   once, and says what it found, or what is wrong. Correct that in the same form. Without
+   JavaScript, you enter the password again after each test.
+2. **Platforms, key file, and backups**, as above.
+
+With **Both**, the controller's screen comes after the two for your switches.
+
+The monitoring engine and the config backup engine keep running, and **Ops** says that they
+have no devices. That's normal, and nothing warns about it. To add a switch later, select
+**Both** on the first screen of setup, or after you finish, add it on **Settings** >
+**Devices**.
+
+### Set up with your own engines
+
 With engines that you run yourself (`compose.app.yaml`), patchbay adds no
-devices, so the wizard skips the first two screens: add your devices in your
+devices, so the wizard skips the first two screens and the question: add your devices in your
 own LibreNMS. On the last screen, or under **Data sources** on **Settings**,
 add your LibreNMS, with an API token that you generate at `/api-access` in
 LibreNMS (see [Least privilege per
