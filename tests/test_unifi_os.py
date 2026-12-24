@@ -303,7 +303,7 @@ def test_a_self_signed_certificate(clean_env, fake, tmp_path):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*certificate(tmp_path))
     server = fake(context=context)
-    assert "doesn't trust the server's certificate" in why(clean_env, server)
+    assert "doesn't trust the controller's certificate" in why(clean_env, server)
     assert not server.seen                                  # and it was sent nothing
     s = dataclasses.replace(settings(clean_env, server), source_verify={"unifi": False})
     assert source_check.check("unifi", s)[0]
