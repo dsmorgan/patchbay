@@ -285,6 +285,15 @@ class Single:
 
 
 TABLES: dict[str, Table] = {
+    "device_roles": Table(
+        "Device roles", "Choose a role",
+        "patchbay works out what each device is from what its sources say. If it can't, or gets "
+        "it wrong, choose the role here. Your choice wins everywhere, on the maps and in the "
+        "alerts too, and a backup keeps it. To go back to automatic, delete the entry.",
+        {"device": Field("Device", Device()),
+         "role": Field("Role", Choice((("switch", "Switch"), ("router", "Router"),
+                                       ("firewall", "Firewall"), ("ap", "Access point"),
+                                       ("hypervisor", "Hypervisor")), ""))}),
     "cables": Table(
         "Cables", "Add a cable",
         "Cables that nothing can discover, such as one to a device that reports nothing, a "
@@ -777,6 +786,8 @@ def _cell(kind: Text, value: Any, known: Known, networks: dict[str, str],
         if value.lower() not in networks:
             return {"text": value, "tag": "not discovered"}
         return {"text": value, "more": networks[value.lower()]}
+    if isinstance(kind, Choice):
+        return {"text": dict(kind.options).get(value, value)}
     if isinstance(kind, Capacity):
         return {"text": f"{value[:-1]} {value[-1]}bit/s"}
     if isinstance(kind, Size):
@@ -863,6 +874,7 @@ def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
 # can make one and get you to open it, so it names what you were looking at,
 # and no more: never a data source, a single value, or a note.
 LINKED: dict[str, tuple[str, ...]] = {
+    "device_roles": ("device",),
     "cables": ("from.device", "from.port"),
     "aliases": ("name", "device"),
     "unmanaged_switches": ("port.device", "port.port"),

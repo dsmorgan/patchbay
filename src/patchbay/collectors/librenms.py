@@ -187,7 +187,11 @@ class _Roles:
         self.conn = conn
         self.network = NETWORK_ROLES
         self.stored = stored_name_resolver(conn)
+        # both before the uncover: a chosen role counts as stated, and a device
+        # with one isn't getting its first
         self.stated = db.stated_at(conn)
+        self.chosen = db.chosen_devices(conn)
+        db.uncover_roles(conn)
         self.had: dict[str, bool] = {}   # stored name -> had a network role
         self.first: set[str] = set()
         self.down: set[str] = set()
@@ -209,7 +213,8 @@ class _Roles:
         """Call before the device is written."""
         row = self._role(name)
         if row is not None:
-            self.had.setdefault(self.stored(name), row["role"] in self.network)
+            stored = self.stored(name)
+            self.had.setdefault(stored, row["role"] in self.network or stored in self.chosen)
 
     def set(self, name: str, role: str | None, status: str, mgmt_ip: str | None) -> None:
         from ..normalize import canonical_name

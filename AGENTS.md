@@ -109,6 +109,10 @@ connection could read again. Never delete a `-journal` file.
 - `normalize.py` — one real device = one record: merges duplicates, fuses
   half-links, applies declarations, places endpoints, infers unmanaged
   switches, and expires stale evidence.
+- `chosen_roles.py` — the role someone chose for a device (#697), laid over
+  `devices.role` by each normalize and each save. A collector's writes and the merge see
+  the role that patchbay worked out (`db.uncover_roles`), so a new helper that writes or
+  reads a role during a collection calls that first.
 - `db.py` — schema and migrations (`db.init`), upserts, boot times and
   reboots (`record_boot`, #468), the poll lease, `app_state`. `config.py` — `load_settings()`: the `Settings` that collectors
   and the normalizer read, from env vars and the stored settings.

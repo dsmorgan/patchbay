@@ -5,7 +5,8 @@
 {% block breadcrumb %}<nav class="breadcrumb"><a href="/">Overview</a> / {{ d.name | devlabel }}</nav>{% endblock %}
 {% block purpose %}{{ d.role | role_label }}{% if d | hw %} · {{ d | hw }}{% endif %}{% endblock %}
 {% block controls %}
-<a href="/topology?focus={{ d.name | urlencode }}">show on map</a>
+{% if map_name %}<a href="/topology?focus={{ map_name | urlencode }}">show on map</a>{% endif %}
+{% if shortcuts and shortcuts.role %}<a href="{{ shortcuts.role.href }}" class="muted">{{ shortcuts.role.text | lower }}</a>{% endif %}
 {% if shortcuts and shortcuts.own %}<a href="{{ shortcuts.own.href }}" class="muted">{{ shortcuts.own.text[0] | lower }}{{ shortcuts.own.text[1:] }}</a>{% endif %}
 {% if hidden %}<a href="{{ idle_href }}">show all</a>
 {% elif show_all %}<a href="{{ idle_off_href }}">hide idle logical ports</a>{% endif %}

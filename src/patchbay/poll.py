@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
-from . import alerting, db, dns_fallback, managed, settings_store, source_kinds
+from . import alerting, chosen_roles, db, dns_fallback, managed, settings_store, source_kinds
 from .collectors import PLUGIN_ERRORS, log_plugin_error, poll_mode
 from .config import Settings, environment, load_settings
 from .sources import hide, masker
@@ -432,6 +432,8 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
                 ok = False
                 record_failure(name, collector, started)
                 continue
+            with contextlib.suppress(Exception):    # it may be what failed
+                chosen_roles.apply(conn)
             report.say(f"[warn] normalize after {name}: {e}", err=True)
         if _commit(conn, report, name):   # each source lands atomically
             landed.add(name)

@@ -183,15 +183,15 @@
   <p class="muted">Servers, storage, printers, devices that patchbay can't
   place, and the second record of a device that another source shows under a different
   name. They raise no alert when they go down, and the count of devices in the menu
-  leaves them out. If one is a switch, router, firewall, or access point, set its
-  <strong>Type</strong> in LibreNMS to network, firewall, or wireless. The next poll
-  adds it to this page and the map.</p>
+  leaves them out. If one is a switch, router, firewall, access point, or
+  hypervisor, choose its role. That adds it to this page, the map, and the alerts.</p>
   <div class="scroll">
   <table>
-    <tr><th>Device</th><th>IP</th><th>Hardware</th><th>OS</th><th>State</th></tr>
+    <tr><th>Device</th>{% if roles %}<th>Role</th>{% endif %}<th>IP</th><th>Hardware</th><th>OS</th><th>State</th></tr>
     {% for d in others %}
     <tr>
       <td><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></td>
+      {% if roles %}<td>{% if roles[d.name] %}<a href="{{ roles[d.name].href }}" aria-label="{{ roles[d.name].text }}: {{ d.name }}">{{ "choose" if roles[d.name].text.startswith("Choose") else "change" }}</a>{% endif %}</td>{% endif %}
       <td class="mono">{{ d.mgmt_ip or '-' }}</td>
       <td class="muted">{{ d | hw or '-' }}</td>
       <td class="muted">{{ d.os or '-' }}</td>

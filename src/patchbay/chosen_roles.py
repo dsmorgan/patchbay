@@ -1,0 +1,55 @@
+"""The role that someone chose for a device (#697), over the one that patchbay
+works out from its sources.
+
+The choices are a setting, `device_roles`, so backups, restores, and the settings
+file carry them, and no poll writes them. `apply` lays them over `devices.role`,
+which every page, alert, and MCP tool reads, and keeps the role that was there in
+`app_state` (`db.uncover_roles`). A collector's write and the merge of duplicate
+records work on that one, so a choice changes nothing about who owns a record,
+and an entry's removal brings the automatic role back at once.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+
+from . import db
+
+
+def _choices(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """(device, role) of each entry, read now: a poll can be older than the last save."""
+    return [(e["device"], e["role"]) for e in (json.loads(r[0]) for r in conn.execute(
+        "SELECT entry FROM settings WHERE setting = 'device_roles' ORDER BY position"))]
+
+
+def apply(conn: sqlite3.Connection) -> None:
+    """Give each device its chosen role, by any name that patchbay knows it by.
+    Two entries for one device: the last one counts. Call it after the merge and
+    rename passes, once the aliases table is final. Never commits."""
+    from . import known_cables
+    from .normalize import NETWORK_ROLES, declared_name_resolver
+
+    db.uncover_roles(conn)
+    before = db.chosen_devices(conn)
+    entries = _choices(conn)
+    if not entries and not before:
+        db.drop_doubled_roles(conn)
+        return
+    resolve = declared_name_resolver(conn)
+    was, first = {}, set()
+    for name, role in {resolve(device): role for device, role in entries}.items():
+        row = conn.execute("SELECT role, role_guess FROM devices WHERE name = ?",
+                           (name,)).fetchone()
+        # an inferred switch is patchbay's own guess, and lives by its role
+        if row is None or row["role"] == "unmanaged-switch":
+            continue
+        was[name] = [row["role"], row["role_guess"]]
+        conn.execute("UPDATE devices SET role = ?, role_guess = NULL WHERE name = ?", (role, name))
+        if name not in before and row["role"] not in NETWORK_ROLES:
+            first.add(name)
+    db.set_state(conn, db.CHOSEN_ROLES, json.dumps({"on": True, "was": was}))
+    # after the choices: one counts as stated, so the same box under another
+    # name gives up a role that was only worked out
+    db.drop_doubled_roles(conn)
+    if first:       # a cable that was pulled before must not alert now
+        known_cables.forget_unstated(conn, first)

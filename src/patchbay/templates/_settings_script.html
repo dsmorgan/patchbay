@@ -248,6 +248,8 @@
     row.classList.add("fresh");
     setTimeout(() => row.classList.remove("fresh"), 2500);
   }
+  const when = section => section.id === "device_roles" ? "It applies now."
+    : "It applies from the next poll.";
   async function saveEntry(form) {
     const section = form.closest(".set");
     const kind = form.dataset.kind;
@@ -258,7 +260,7 @@
     if (!r) return;
     close(form);
     await refresh();
-    say(section, "Saved. It applies from the next poll.");
+    say(section, `Saved. ${when(section)}`);
     const row = document.getElementById(`row-${kind ?? r.id}`), stay = !idle();
     if (!row) { if (!stay) $("[data-do=add]", section)?.focus(); return; }
     point(row);
@@ -295,7 +297,7 @@
       await refresh();
       return answer;
     });
-    say(section, r.ok ? "Deleted. It applies from the next poll."
+    say(section, r.ok ? `Deleted. ${when(section)}`
       : r.stale ? `${r.message} Nothing was deleted, and the list is now up to date.` : r.message, !r.ok);
     if (idle()) $("[data-do=add]", section)?.focus();
   }

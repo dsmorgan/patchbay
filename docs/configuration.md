@@ -68,6 +68,7 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | SNMP credentials | `[[snmp_credentials]]` | `name`, `version` (`"v2c"` or `"v3"`), and for v3 `user`, `level`, `auth_protocol`, `privacy_protocol`; optional `community_env`, `auth_password_env`, `privacy_password_env` | None. See [Devices](#devices) |
 | Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) and `enable_env` (the variable an import reads the enable password from, under the same rule) | None. See [Config backup logins](#config-backup-logins) |
 | The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`), optional `paused = true` | None. See [Config backup logins](#config-backup-logins) |
+| Device roles | `[[device_roles]]` | `device`, `role` (`"switch"`, `"router"`, `"firewall"`, `"ap"`, or `"hypervisor"`) | None. See [Device roles](#device-roles) |
 | Cables | `[[cables]]` | `from`, `to` | `PATCHBAY_LINKS` |
 | Same device, different name | `[[aliases]]` | `name`, `device` | `PATCHBAY_ALIASES` |
 | Unmanaged switches | `[[unmanaged_switches]]` | `port`, optional `name` | `PATCHBAY_UNMANAGED` |
@@ -1246,6 +1247,31 @@ use makes the import refuse the whole file.
 The import reads each secret from the variable that `community_env`,
 `auth_password_env`, or `privacy_password_env` names. The name must end in
 `_PASSWORD`, `_SECRET`, or `_COMMUNITY`, and can't be one of patchbay's own variables.
+
+### Device roles
+
+patchbay works out what a device is from what its sources say. LibreNMS doesn't
+recognize every switch, and a device without a role isn't on the map as a device,
+raises no alert when it goes down, and is on **Overview** under **Other monitored
+devices**. Choose its role there, on the device's own page, or in **Settings >
+Devices > Device roles**: switch, router, firewall, access point, or hypervisor.
+
+- Your choice wins over the role that patchbay works out, on every page, in the
+  alerts, and in the MCP tools. No poll changes it. It applies when you save it. If
+  the device is down then, the next poll raises an alert. Hosts that patchbay
+  places from a new switch's MAC table appear with the next poll.
+- To go back to automatic, delete the entry. The device gets the role that patchbay
+  works out right away.
+- Database backups and the exported settings file keep your choices. Nothing in LibreNMS changes, so a
+  new monitoring engine loses nothing.
+- An entry names a device, by any name that patchbay knows it by. If two entries
+  reach one device, the last one counts.
+- If you remove a device and add it again under the same name, it gets the role
+  again. If a device gets a new name, its entry says **not discovered**. Change the
+  entry's name.
+- If one device is in patchbay twice, under two names, don't choose a role for the
+  second record: the device would be on the map, and alert, twice.
+  [Device roles for collectors](collectors.md#device-roles) says what to do instead.
 
 ### Config backup logins
 

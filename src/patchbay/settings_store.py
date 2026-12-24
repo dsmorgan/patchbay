@@ -46,11 +46,12 @@ from collections import ChainMap, Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from . import db, pins, plugin_settings, sources as src, wizard
+from . import chosen_roles, db, pins, plugin_settings, sources as src, wizard
 from .retention import parse_keep_spec
 from .sources import FALSE, SOURCES, TRUE
 from .timefmt import local_time
 from .vault import CLEANUP, KeyProblem, Scratch, Vault, holds_sealed
+from .words import role_label
 
 SEEDED = "settings_seeded"      # the app_state row that says seeding happened
 SOURCES_MOVED = "sources_moved"     # ... that the database owns the sources
@@ -228,6 +229,9 @@ def _flag(v: Any) -> bool:
 
 # --- devices and their SNMP credentials (#354, ADR-0007) --------------------------
 
+# the roles that can be chosen for a device (#697): each is on the map and in
+# the device-down rule
+DEVICE_ROLES = ("switch", "router", "firewall", "ap", "hypervisor")
 SNMP_VERSIONS = ("v2c", "v3")
 POLLING = ("paused",)       # a device's `polling` (#552); absent: the engine polls it
 SNMP_LEVELS = ("authPriv", "authNoPriv", "noAuthNoPriv")     # the form starts at the first (#695)
@@ -674,6 +678,11 @@ SETTINGS: dict[str, Value | Rows] = {
         ("PATCHBAY_ALIASES",), {"name": _text, "device": _text}, _by("name"),
         lambda e: f"{e['name']} is {e['device']}",
         lambda t: _pair(t, "name", "device", "must be reported=canonical"), unique=True),
+    # the role someone chose for a device, over the one patchbay works out
+    # (#697, chosen_roles.py). No entry: automatic
+    "device_roles": Rows(
+        (), {"device": _text, "role": _choice(DEVICE_ROLES)}, _by("device"),
+        lambda e: f"{e['device']}: {role_label(e['role'])}", unique=True),
     "cables": Rows(
         ("PATCHBAY_LINKS",), {"from": _port, "to": _far_end}, _by("from", "to"),
         lambda e: f"{e['from']} to {e['to']}",
@@ -2091,6 +2100,8 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
             if built_in and ("sources" not in doc or "sources" not in new):
                 raise SourcesLocked("Data sources are in your env file.")
         _store(conn, doc, new)
+        if any(c.setting == "device_roles" for c in changes):
+            chosen_roles.apply(conn)
         if any(merged.values()):
             may_create(any(c and n in saved for n, c in merged.items()))
         for entry in source_entries(new):
