@@ -16,8 +16,7 @@ to go on, or the exit status to stop with:
   fails, the backup goes back.
   Either way the start stops with status 1.
 * A release record that can't be read takes the same path, because the database
-  may be an older release's; one that lacks columns that the floor's have is, and
-  is refused as such. Otherwise the record locks nobody out (#441): if that
+  may be an older release's. But the record locks nobody out (#441): if that
   backup can't be written, the start says so and goes on, as a start of the
   same release would.
 
@@ -311,23 +310,26 @@ def openable(directory: str) -> str | None:
 
 
 def _way_back(db_path: str, start: release.Start) -> str | None:
-    """For a database that a later release opened: the one restore that gets it
-    to a state this release opens, as the steps for this install. None for any
-    other start."""
+    """For a database that a later release opened, or that lacks columns: the one
+    restore that gets it to a state this release opens, as the steps for this
+    install. None for any other start."""
     later = release.parse(start.recorded or "")
-    if start.supported or not later or later <= release.parse(start.running):
+    if not start.incomplete and (
+            start.supported or not later or later <= release.parse(start.running)):
         return None
     directory = backup_dir(db_path)
     backup = openable(directory)
     if backup is None:
+        if start.incomplete:
+            return None
         return (f"Nothing was changed. {directory} holds no backup that this release can open, "
                 f"so install patchbay {'.'.join(map(str, later))} or a later release.")
     from .config import environment
     from .stack import restore_here
     steps = restore_here(environment(), f"patchbay restore {shlex.quote(backup)}",
                          start.running)
-    return ("Nothing was changed. To go back instead, and lose what changed since the newest "
-            f"backup that this release can open: {steps}")
+    return (("To do that" if start.incomplete else "Nothing was changed. To go back instead")
+            + f", and lose what changed since the newest backup that this release can open: {steps}")
 
 
 def _sync_dir(directory: str) -> None:
@@ -734,32 +736,15 @@ def _info(what: str, message: str) -> None:
 
 
 def _refused(what: str, start: release.Start, db_path: str) -> int:
-    """Log a refused start. For a database from before the floor (#441), or from
-    a later release (#714), with the steps for how this process was started."""
-    if start.incomplete:
-        return _refused_incomplete(what, start, db_path)
+    """Log a refused start. For a database from before the floor or without columns
+    (#441), or from a later release (#714), with the steps for how this process
+    was started."""
     if not start.too_old:
         back = _way_back(db_path, start)
         return _fail(what, f"{start.refusal} {back}" if back else start.refusal)
     from .config import environment
     from .stack import run_earlier
     return _fail(what, f"{start.refusal} {run_earlier(environment(), release.FLOOR_TAG)}")
-
-
-def _refused_incomplete(what: str, start: release.Start, db_path: str) -> int:
-    """A database that lacks columns (#441): the release that adds them comes
-    first, since it keeps the data, and then the newest backup that has them."""
-    from .config import environment
-    from .stack import restore_here, run_earlier
-    env = environment()
-    said = [start.refusal]
-    if release.can_add_columns(start.recorded):
-        said.append(run_earlier(env, release.LAST_ADDING_TAG))
-    if backup := openable(backup_dir(db_path)):
-        steps = restore_here(env, f"patchbay restore {shlex.quote(backup)}", start.running)
-        said.append("To restore the newest backup that has the columns, and lose what changed "
-                    f"since then: {steps}")
-    return _fail(what, " ".join(said))
 
 
 def refusal(path: str, what: str) -> int | None:
@@ -928,6 +913,9 @@ def _recover(path: str, what: str) -> int | None:
             f"{release.FLOOR_MINOR}: its start puts that backup back and upgrades it. Let it "
             f"poll once, then install {release.__version__} again. "
             f"{run_earlier(environment(), release.FLOOR_TAG)}"))
+    if taken.incomplete:
+        return _fail(what, f"{cut}, and the backup it took can't replace it. {backup}: "
+                           f"{taken.refusal}")
     try:
         restore(backup, path)
     except OSError as e:
@@ -1338,6 +1326,8 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
             f"{backup} {release.why_too_old(start.recorded)}. Nothing was changed. Restore it "
             f"with patchbay {release.FLOOR_MINOR}, start that, and let it poll once. Then install "
             f"{release.__version__} again. {steps}"))
+    if start.incomplete:
+        return _fail(what, f"{backup}: {start.refusal}")
     stop = ("Stop the web service and the poller, then run it again: "
             f"`{stop_command(environment())}`.")
     try:

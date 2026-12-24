@@ -1105,45 +1105,28 @@ def _schema_columns() -> dict[str, set[str]]:
         conn.close()
 
 
-def missing_columns(conn: sqlite3.Connection,
-                    besides: Iterable[tuple[str, str]] = ()) -> dict[str, list[str]]:
-    """The columns of SCHEMA that this database's tables lack, by table, but
-    not those in `besides`. A table that isn't there lacks none: SCHEMA makes
-    it whole. Only reads."""
-    out = {}
-    for table, columns in _schema_columns().items():
-        have = _columns(conn, table)
-        lacks = sorted(c for c in columns - have if (table, c) not in besides)
-        if have and lacks:
-            out[table] = lacks
-    return out
-
-
-def _refuse_incomplete(lacks: dict[str, list[str]], came_from: str | None) -> None:
-    if lacks:
-        raise release.Incomplete(release.why_incomplete(lacks, came_from))
+def missing_columns(conn: sqlite3.Connection) -> list[str]:
+    """The columns of SCHEMA that this database lacks and no migration adds, as
+    `table.column`. A table that isn't there lacks none: SCHEMA makes it whole.
+    Only reads."""
+    return [f"{table}.{c}" for table, columns in _schema_columns().items()
+            if (have := _columns(conn, table))
+            for c in sorted(columns - have) if (table, c) not in ADDED_SINCE_FLOOR]
 
 
 def _drop_unfinished(conn: sqlite3.Connection) -> None:
-    """A first start of an earlier release that was cut off left tables without
-    the columns that its migrations added next (SCHEMA lacked some until
-    0.51.0). Drop those, so that SCHEMA makes them again. The database counts as
-    new, so they are empty; one that isn't is never dropped."""
-    if not missing_columns(conn, ADDED_SINCE_FLOOR):
-        return
+    """A first start of an earlier release that was cut off left empty tables
+    without the columns that its migrations added next (SCHEMA lacked some until
+    0.51.0). Drop those, so that SCHEMA makes them again; none if one has rows."""
     if conn.in_transaction:   # as executescript would: never nest
         conn.commit()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        lacks = missing_columns(conn, ADDED_SINCE_FLOOR)    # a peer may have finished it
-        _refuse_incomplete({t: c for t, c in lacks.items() if conn.execute(
-            f'SELECT 1 FROM "{t}" LIMIT 1').fetchone()}, None)
-        for table in lacks:
-            conn.execute(f'DROP TABLE "{table}"')
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # looked up under the lock: a peer may have finished it
+        tables = {name.split(".")[0] for name in missing_columns(conn)}
+        if not any(conn.execute(f'SELECT 1 FROM "{t}" LIMIT 1').fetchone() for t in tables):
+            for table in tables:
+                conn.execute(f'DROP TABLE "{table}"')
 
 
 def init(conn: sqlite3.Connection) -> None:
@@ -1153,13 +1136,14 @@ def init(conn: sqlite3.Connection) -> None:
     # a file that lost its tables is a missing database too (#716)
     if _started and not conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
         raise Missing(conn.execute("PRAGMA database_list").fetchone()[2])
-    # Only a complete database gets the record (#441). First what no migration
-    # below adds, before anything is written; then, before the record, everything
-    records = release.will_record(came_from)
-    if came_from is None:
-        _drop_unfinished(conn)
-    elif records:
-        _refuse_incomplete(missing_columns(conn, ADDED_SINCE_FLOOR), came_from)
+    # Only a complete database gets the record (#441): what the steps below don't
+    # add must be there. premigrate.prepare refuses first, but the file can be
+    # replaced under a running service
+    if release.will_record(came_from) and missing_columns(conn):
+        if came_from is None:
+            _drop_unfinished(conn)
+        if lacks := missing_columns(conn):
+            raise sqlite3.DatabaseError(release.why_incomplete(lacks))
     conn.executescript(SCHEMA)
     _mark_guessed_roles(conn)
     _drop_removed_expect(conn)
@@ -1167,8 +1151,6 @@ def init(conn: sqlite3.Connection) -> None:
     _name_row_sources(conn, came_from)
     _repair_once(conn)
     _reredact_config_revisions(conn)
-    if records:
-        _refuse_incomplete(missing_columns(conn), came_from)
     upgrade_notes.on_migrated(conn, came_from)
     release.record(conn)   # last: only a database that migrated has a record (#324)
 

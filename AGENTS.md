@@ -280,8 +280,8 @@ connection could read again. Never delete a `-journal` file.
   `db.init` itself (`release.TooOld`). So add no migration, shim, or check for
   a database from before 0.49.0, and keep each one that a later release needs.
   A new column goes into `db.SCHEMA`, a migration, and `db.ADDED_SINCE_FLOOR`:
-  `db.init` records a release only in a database with every column, and refuses
-  one that lacks a column not listed there (`release.Incomplete`).
+  a database, or a backup, that lacks a column not listed there is refused as
+  damaged (`db.missing_columns`).
   A test that needs an older database gives it a record from the floor on
   (`db.set_state(conn, release.STATE_KEY, "0.49.0")`), and deletes the
   record only to test the refusal. What `db.init` stores before the record goes in

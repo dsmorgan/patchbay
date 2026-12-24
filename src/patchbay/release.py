@@ -11,11 +11,12 @@ further is the pre-upgrade backup.
 `FLOOR` is the oldest release whose database this one upgrades (#441). An
 older database is refused, and so is one that holds data and no record: the
 releases before 0.35.0 wrote none. A record that can't be parsed says nothing
-about its database, so the columns decide (`db.missing_columns`). With every
-column that FLOOR's have, it locks nobody out: it counts as this release's,
+about its database, so it locks nobody out: it counts as this release's,
 `premigrate.prepare` takes a backup first in case it was older, and `db.init`
-warns and writes it again (`upgrade_notes.on_migrated`). Without them, it is
-from before FLOOR, and refused as such: nothing here can add them.
+warns and writes it again (`upgrade_notes.on_migrated`).
+
+Whatever the record says, a database that lacks columns which no migration adds
+(`db.missing_columns`) is refused as damaged, and so is such a backup.
 
 This module is the API for the other upgrade steps (a backup before a
 migration, the notes for each release crossed, the model diff after an
@@ -56,12 +57,6 @@ FLOOR: tuple[int, int, int] = (0, 49, 0)
 FLOOR_TAG = f"{FLOOR[0]}.{FLOOR[1]}"
 FLOOR_MINOR = f"{FLOOR_TAG}.x"
 
-# The last minor whose `db.init` adds the columns from before FLOOR to a database
-# that lost them: 0.52.0 removed those migrations (#441). It never changes, and it
-# opens no database that a later release has run on.
-LAST_ADDING: tuple[int, int] = (0, 51)
-LAST_ADDING_TAG = f"{LAST_ADDING[0]}.{LAST_ADDING[1]}"
-
 # What app_state can hold before `record` runs for the first time: what
 # db.init writes on the way, and what premigrate marks a new stack install
 # with before it (the setup code's row, and the wizard's). A database with
@@ -85,13 +80,6 @@ class TooOld(sqlite3.DatabaseError):
     """The database is from before FLOOR: `db.init` changed nothing."""
 
 
-class Incomplete(sqlite3.DatabaseError):
-    """The database lacks columns that no migration here adds, whatever its
-    record says: `db.init` doesn't record this release in it. `assess` refuses
-    one at each start; a database that changes under a running service is only
-    checked again when `db.init` is about to record a release."""
-
-
 @dataclass(frozen=True)
 class Start:
     kind: Kind
@@ -99,7 +87,7 @@ class Start:
     recorded: str | None = None     # the release that last migrated the database
     refusal: str | None = None      # the message to log, for a refused start
     too_old: bool = False           # refused because it is from before FLOOR
-    incomplete: bool = False        # refused because it lacks columns (`why_incomplete`)
+    incomplete: bool = False        # refused because it lacks columns
 
     @property
     def is_upgrade(self) -> bool:
@@ -176,10 +164,7 @@ def why_too_old(recorded: str | None, running: str | None = None) -> str:
     its name. The caller adds what to do."""
     v = parse(recorded or "")       # never the stored text itself
     was = (f"was last migrated by patchbay {_text(v)}" if v else
-           "has no record of the release that last migrated it, as before 0.35.0"
-           if recorded is None else
-           "has a damaged record of the release that last migrated it and lacks columns that "
-           f"every database from {_text(FLOOR)} on has")
+           "has no record of the release that last migrated it, as before 0.35.0")
     return (f"{was}, and patchbay {running or __version__} upgrades only a database "
             f"that {_text(FLOOR)} or later has run on")
 
@@ -190,26 +175,11 @@ def _start_first(recorded: str | None, running: str) -> str:
             f"Then install {running} again.")
 
 
-def can_add_columns(recorded: str | None) -> bool:
-    """Whether LAST_ADDING opens a database that records `recorded`."""
-    v = parse(recorded or "")
-    return v is None or v[:2] <= LAST_ADDING
-
-
-def why_incomplete(lacks: dict[str, list[str]], recorded: str | None,
-                   running: str | None = None) -> str:
-    """The refusal of a database that lacks columns (`db.missing_columns`), with
-    the ways on: the one that keeps the data first."""
-    running = running or __version__
-    names = ", ".join(f"{t}.{c}" for t, columns in lacks.items() for c in columns)
-    why = (f"the database lacks columns that patchbay {running} needs and can't add: {names}. "
-           "Something damaged or changed it. Nothing was changed.")
-    backup = "restore a backup from before the damage with `patchbay restore`."
-    if not can_add_columns(recorded):
-        return f"{why} To go on, {backup}"
-    return (f"{why} patchbay {LAST_ADDING_TAG}.x can add them and keep your data: install it, start "
-            f"it, and let it poll once. Then install {running} again. If this message comes back, "
-            f"{backup}")
+def why_incomplete(lacks: list[str], running: str | None = None) -> str:
+    """The refusal of a database, or of a backup, that lacks columns."""
+    return (f"the database is damaged: it lacks columns that patchbay {running or __version__} "
+            f"needs and can't add ({', '.join(lacks)}). Nothing was changed. Restore a backup "
+            "from before the damage.")
 
 
 def _newer(recorded: Version) -> str:
@@ -264,9 +234,6 @@ def judge(conn: sqlite3.Connection, running: str | None = None) -> Start:
             return Start("refused", running, None, _start_first(None, running), too_old=True)
     rec, own = parse(text), parse(running)
     if rec is None or own is None:  # a damaged record can't be judged; don't lock out
-        from . import db            # it imports this module
-        if rec is None and db.missing_columns(conn, db.ADDED_SINCE_FLOOR):
-            return Start("refused", running, text, _start_first(text, running), too_old=True)
         return Start("same", running, text)
     kind, why = move(rec, own)
     return Start(kind, running, text, why, too_old=rec < FLOOR and rec <= own)
@@ -294,7 +261,7 @@ def will_record(recorded: str | None, running: str | None = None) -> bool:
 def record(conn: sqlite3.Connection, running: str | None = None) -> None:
     """Record the running release unless the database already records a later
     or equal one. Called by `db.init`, after the migrations and the check that
-    every column is there (`db.missing_columns`)."""
+    no column is missing (`db.missing_columns`)."""
     running = running or __version__
     if will_record(recorded_release(conn), running):
         conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) "
@@ -320,11 +287,10 @@ def assess(path: str, running: str | None = None) -> Start:
         if start.kind in ("new", "refused"):    # db.init makes a new one's tables whole
             return start
         # not in `judge`: each request calls that, and a start is often enough
-        from . import db
-        lacks = db.missing_columns(conn, db.ADDED_SINCE_FLOOR)
-        return start if not lacks else Start(
-            "refused", running, start.recorded, incomplete=True,
-            refusal=why_incomplete(lacks, start.recorded, running))
+        from . import db            # it imports this module
+        lacks = db.missing_columns(conn)
+        return start if not lacks else Start("refused", running, start.recorded,
+                                             why_incomplete(lacks, running), incomplete=True)
     except sqlite3.Error as e:  # locked past the timeout, or not a database:
         # never guess "new" and migrate on a database that can't be judged
         if isinstance(e, readonly.CantRollBack):

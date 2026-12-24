@@ -467,6 +467,8 @@ def _unchanged(new, key_before, db_before):
     (lambda b: "0.48.0", "was last migrated by patchbay 0.48.0"),
     (lambda b: "0.48.0", "make a new install of patchbay 0.49.x"),
     (lambda b: "no record", "has no record of the release"),
+    (lambda b: "damaged", "lacks columns that patchbay"),
+    (lambda b: "damaged", "Restore a backup from before the damage"),
 ])
 def test_a_backup_this_release_cant_use_changes_nothing(tmp_path, new, make, why):
     backup, key = _old_install(tmp_path, new.env)
@@ -479,6 +481,10 @@ def test_a_backup_this_release_cant_use_changes_nothing(tmp_path, new, make, why
     elif body == "newer":
         with sqlite3.connect(backup) as c:
             c.execute("UPDATE app_state SET value = '99.0.0' WHERE key = 'db_release'")
+        body = backup.read_bytes()
+    elif body == "damaged":
+        with sqlite3.connect(backup) as c:
+            c.execute("ALTER TABLE devices DROP COLUMN serial")
         body = backup.read_bytes()
     elif isinstance(body, str):     # from before the floor (#441)
         with sqlite3.connect(backup) as c:
