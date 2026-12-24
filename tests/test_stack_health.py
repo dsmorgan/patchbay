@@ -637,3 +637,40 @@ def test_only_a_list_that_patchbay_writes_is_said_to_come_back(writes):
     out = {"parts": [], "problems": []}
     stack_health._config_backup_nodes(out, [], expect=1, writes=writes)
     assert ("next poll writes" in out["problems"][0]) is writes
+
+
+def test_a_restore_dated_in_the_future_is_ignored(clean_env):
+    with db.connect(settings_now().db_path) as c:
+        db.init(c)
+        db.set_state(c, db.RESTORED_KEY, str(db.now() + 3600))
+        assert not db.before_restore(c, db.now())
+        assert not db.before_restore(c, None)
+
+
+def test_the_overview_stays_quiet_about_a_list_from_before_a_restore(stack_dirs):
+    with db.connect(settings_now().db_path) as c:
+        db.init(c)
+        settings_store.change_devices(c, environment(), "test", lambda d: {
+            **d, "snmp_credentials": [{"name": "public", "version": "v2c"}],
+            "devices": [{"name": "sw1", "address": "192.0.2.1", "snmp": "public"}]})
+        db.save_raw(c, source="librenms", endpoint="devices", payload=[])
+        assert stack_health.lost(c, environment(), settings_now())[1]
+        db.note_restored(c)
+        assert stack_health.lost(c, environment(), settings_now()) == ({}, [])
+
+
+def test_an_emptied_list_that_patchbay_writes_is_said_to_come_back(stack_dirs, monkeypatch):
+    class Reader:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def nodes(self):
+            return []
+
+    monkeypatch.setattr(stack_health.config_backup, "reads_repo", lambda *a: True)
+    monkeypatch.setattr(stack_health.config_repo, "RepoReader", Reader)
+    found = stack_health._config_backup(settings_now(), NOW, expect=1)
+    assert "the next poll writes its device list again" in found["problems"][0]

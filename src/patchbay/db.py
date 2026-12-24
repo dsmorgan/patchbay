@@ -1470,14 +1470,17 @@ def note_restored(conn: sqlite3.Connection) -> None:
 
 def before_restore(conn: sqlite3.Connection, fetched_at: float | None) -> bool:
     """Whether a list stored at `fetched_at`, or no list, says nothing since
-    the last restore."""
+    the last restore. A restore dated in the future says nothing: the clock
+    was ahead then, and it would hide a really empty engine until it passes."""
     row = conn.execute("SELECT value FROM app_state WHERE key = ?",
                        (RESTORED_KEY,)).fetchone()
     try:
         restored = float(row[0]) if row else None
     except ValueError:
         return False
-    return restored is not None and (fetched_at is None or fetched_at < restored)
+    if restored is None or restored > now():
+        return False
+    return fetched_at is None or fetched_at < restored
 
 
 def get_state(conn: sqlite3.Connection, key: str) -> str | None:
