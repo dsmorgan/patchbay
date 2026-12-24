@@ -85,20 +85,69 @@ def test_a_minor_back_is_refused_before_anything_changes(home, monkeypatch, caps
     monkeypatch.setattr(release, "__version__", "1.4.2")
     assert premigrate.prepare(path, "web") == 1
     err = capsys.readouterr().err
-    assert "1.5.0 or a later release" in err and "`patchbay restore --pre-upgrade`" in err
+    assert "1.5.0 or a later release" in err and "holds no backup that this release can open" in err
+    assert "patchbay restore" not in err
     assert fingerprint(path) == before and backups(tmp) == []
 
 
-def test_the_command_that_the_refusal_names_goes_back(home, monkeypatch, capsys):
+def after_patches(path, monkeypatch):
+    """1.5.0, then 1.6.0, 1.6.1, and 1.6.2, and back to 1.5.0."""
+    make(path, "1.5.0")
+    for version in ("1.6.0", "1.6.1", "1.6.2", "1.5.0"):
+        monkeypatch.setattr(release, "__version__", version)
+        if version != "1.5.0":
+            assert premigrate.prepare(path, "web") is None
+
+
+@pytest.mark.parametrize("env, steps", [
+    ({"PATCHBAY_STACK": "3"}, ["`docker compose stop patchbay poller`",
+                               "`docker compose run --rm patchbay patchbay restore {}`",
+                               "`docker compose up -d`"]),
+    ({"container": "podman", "PATCHBAY_STACK": "3"},
+     ["`systemctl --user stop patchbay`",
+      "`podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:{v} patchbay restore {}`",
+      "`systemctl --user start patchbay`", "rootful"]),
+    ({}, ["run `patchbay restore {}` with this release",
+          "`docker compose stop patchbay patchbay-poller`"])])
+def test_the_refusal_gives_the_steps_and_names_the_backup(home, monkeypatch, capsys, env, steps):
     tmp, path = home
-    make(path, "1.4.0")
-    monkeypatch.setattr(release, "__version__", "1.5.0")
-    assert premigrate.prepare(path, "web") is None and len(backups(tmp)) == 1
-    monkeypatch.setattr(release, "__version__", "1.4.2")
+    for key in ("container", "PATCHBAY_STACK"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    after_patches(path, monkeypatch)
+    [from_minor] = [p for p in backups(tmp) if "1.5.0-to-1.6.0" in p]
+    capsys.readouterr()
     assert premigrate.prepare(path, "web") == 1
-    assert premigrate.run_restore(path, None, True) == 0
-    assert release.assess(path).recorded == "1.4.0"
+    err = capsys.readouterr().err
+    for step in steps:
+        assert step.replace("{}", str(from_minor)).replace("{v}", "1.5.0") in err
+    assert "--pre-upgrade" not in err and err.count("[fail]") == 1
+    assert premigrate.run_restore(path, str(from_minor), False) == 0
+    assert "still refuses" not in capsys.readouterr().out
     assert premigrate.prepare(path, "web") is None
+
+
+def test_a_restore_that_is_still_refused_names_the_one_that_is_not(home, monkeypatch, capsys):
+    tmp, path = home
+    after_patches(path, monkeypatch)
+    [from_minor] = [p for p in backups(tmp) if "1.5.0-to-1.6.0" in p]
+    capsys.readouterr()
+    assert premigrate.run_restore(path, None, True) == 0    # 1.6.1's state
+    out = capsys.readouterr().out
+    assert "still refuses" in out and f"patchbay restore {from_minor}" in out
+
+
+def test_the_newest_backup_of_any_kind_that_opens_is_named(tmp_path, monkeypatch):
+    monkeypatch.setattr(release, "__version__", "1.5.0")
+    for name, recorded in (("pre-upgrade-1.5.0-to-1.6.0-20260101T000000Z.db", "1.5.0"),
+                           ("scheduled-20260102T000000Z.db", "1.5.0"),
+                           ("scheduled-20260103T000000Z.db", "1.6.0"),      # too new
+                           ("on-demand-20260104T000000Z.db", "damaged")):
+        make(str(tmp_path / name), recorded)
+    (tmp_path / "scheduled-20260105T000000Z.db").write_bytes(b"not a database" * 100)
+    assert premigrate.openable(str(tmp_path)) == str(tmp_path / "scheduled-20260102T000000Z.db")
+    assert premigrate.openable(str(tmp_path / "none")) is None
 
 
 def test_only_three_upgrade_backups_are_kept_and_others_never_removed(home):

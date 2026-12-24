@@ -96,10 +96,11 @@ becomes the managed engine, and **Ops** says so. Device sections on
 Each new write has one entry on the list that `tests/test_read_only.py`
 checks, in the change that adds it. An API request not on the list fails
 the test. For a file write, the issue that adds it names the module allowed
-to write there, and the test checks it. The file formats follow
-[ADR-0006](0006-upgrades.md): a minor only adds, and the request volume
-is part of the stack layout that 1.0.0 freezes. A write that you start in the UI needs a signed-in session and the
-existing cross-origin check.
+to write there, and the test checks it. The files that patchbay and the
+engines share are part of the stack layout that 1.0.0 freezes
+([ADR-0006](0006-upgrades.md#the-layout)): a minor only adds keys to them. A
+write that you start in the UI needs a signed-in session and the existing
+cross-origin check.
 
 ## Why
 

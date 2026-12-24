@@ -2846,3 +2846,13 @@ def test_a_database_from_before_the_floor_answers_nothing(demo_db, recorded):
     with pytest.raises(mcp_server.ToolError, match="Install patchbay 0.49.x first"):
         mcp_server.freshness()
     assert hashlib.sha256(demo_db.read_bytes()).hexdigest() == before
+
+
+def test_a_database_from_a_later_release_answers_nothing(demo_db):
+    """It may hold what this release can't read right (#714)."""
+    with sqlite3.connect(demo_db) as c:
+        c.execute("UPDATE app_state SET value = '99.0.0' WHERE key = ?", (release.STATE_KEY,))
+    before = hashlib.sha256(demo_db.read_bytes()).hexdigest()
+    with pytest.raises(mcp_server.ToolError, match="99.0.0 or a later release"):
+        mcp_server.freshness()
+    assert hashlib.sha256(demo_db.read_bytes()).hexdigest() == before

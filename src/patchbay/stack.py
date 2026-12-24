@@ -181,6 +181,25 @@ def run_earlier(env: Mapping[str, str], tag: str, first: str = "") -> str:
             "poller.")
 
 
+def restore_here(env: Mapping[str, str], command: str, running: str) -> str:
+    """How to run `command`, a `patchbay restore`, with release `running`, for
+    the refusal of a database from a later one (#714). As in `run_earlier`, the
+    log line has to be enough by itself: nothing runs in a container that
+    restarts in a loop."""
+    if under_podman(env):
+        image = f"ghcr.io/dsmorgan/patchbay:{running}"
+        return (f"`systemctl --user stop patchbay`, `podman run --rm -v patchbay-data:/data {image} "
+                f"{command}`, then `systemctl --user start patchbay` (for a rootful install, run "
+                "each with sudo, and systemctl without --user).")
+    if revision(env) is not None:
+        return (f"`{stop_command(env)}`, `docker compose run --rm patchbay {command}`, then "
+                "`docker compose up -d`.")
+    return (f"stop the web service and the poller, run `{command}` with this release, and start "
+            "them again. With a compose file of your own, that's `docker compose stop patchbay "
+            f"patchbay-poller`, `docker compose run --rm patchbay {command}`, then `docker compose "
+            "up -d`.")
+
+
 def init(directory: str, adopt: str | None) -> str:
     """Write the monitoring database's password into DIRECTORY once, and say
     what happened (never the password). A password already there stays: the

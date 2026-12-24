@@ -173,8 +173,8 @@ def _start_first(recorded: str | None, running: str) -> str:
 def _newer(recorded: Version) -> str:
     return (f"the database was last migrated by patchbay {_text(recorded)}, "
             f"and this release ({__version__}) can't go back to it. Install "
-            f"patchbay {_text(recorded)} or a later release, or restore the backup "
-            "made before that upgrade with `patchbay restore --pre-upgrade`.")
+            f"patchbay {_text(recorded)} or a later release, or restore a backup "
+            "of the database made before that upgrade.")
 
 
 def recorded_release(conn: sqlite3.Connection) -> str | None:

@@ -76,7 +76,7 @@ def test_a_refusal_names_the_release_to_install():
     for back in ((1, 5, 9), (1, 4, 0)):
         kind, why = move((1, 6, 0), back)
         assert kind == "refused" and "1.6.0 or a later release" in why
-        assert "restore the backup" in why and "`patchbay restore --pre-upgrade`" in why
+        assert "restore a backup" in why
 
 
 def test_a_database_from_before_the_floor_names_the_release_to_run_first():

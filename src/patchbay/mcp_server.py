@@ -118,7 +118,7 @@ def _read_only(settings):
         # `patchbay mcp` prepares no database: it can meet one that no start
         # of this release would accept, and old columns make wrong answers
         start = release.judge(conn)
-        if start.too_old:
+        if start.refusal:
             raise ToolError(start.refusal)
         yield conn
     except sqlite3.OperationalError as e:
