@@ -1956,66 +1956,72 @@ def _without(path, table, column):
         conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
 
 
-def test_a_damaged_record_without_the_floors_columns_is_refused_everywhere(home, capsys):
-    """Nothing here can add them (#441): the way on is 0.49.x, as for any
-    database from before it, and a restore of it says the same."""
-    tmp, path = home
-    make(path, "garbage")
-    _without(path, "alerts", "receivers")
-    before = bytes_of(path)
-    assert premigrate.prepare(path, "web") == 1
-    err = capsys.readouterr().err
-    assert "damaged record" in err and "Install patchbay 0.49.x first" in err
-    assert "Nothing was changed" in err and bytes_of(path) == before and backups(tmp) == []
-    live = str(tmp / "live.db")
-    make(live, release.__version__)
-    before = bytes_of(live)
-    assert premigrate.run_restore(live, path, False) == 1
-    assert "Nothing was changed" in capsys.readouterr().err and bytes_of(live) == before
-
-
-@pytest.mark.parametrize("env, steps", [
-    ({"PATCHBAY_STACK": "3"}, "set PATCHBAY_VERSION=0.51 in the .env file"),
-    ({"container": "podman", "PATCHBAY_STACK": "3"}, "set Image=ghcr.io/dsmorgan/patchbay:0.51 in"),
-    ({}, "the image tag 0.51 for both")])
-def test_an_incomplete_database_is_refused_with_the_way_that_keeps_the_data_first(
-        home, capsys, monkeypatch, env, steps):
+@pytest.mark.parametrize("env, stop", [
+    ({"PATCHBAY_STACK": "3"}, "docker compose stop"),
+    ({"container": "podman", "PATCHBAY_STACK": "3"}, "systemctl --user stop"),
+    ({}, "stop the web service")])
+@pytest.mark.parametrize("recorded", ["0.49.0", "garbage", release.__version__])
+def test_an_incomplete_database_is_refused_with_the_backup_that_works(
+        home, capsys, monkeypatch, recorded, env, stop):
+    """Whatever it records (#441), and the command that the message gives works."""
     tmp, path = home
     for key in ("container", "PATCHBAY_STACK"):
         monkeypatch.delenv(key, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     good = _old_backup(tmp, "0.49.0", "0.49.1", "20260101T000000Z")
-    make(path, "0.49.0")
+    make(path, recorded)
     _without(path, "alerts", "receivers")
     worse = str(tmp / "backups" / "patchbay-20260201T000000Z.db")
     db.backup(path, worse)                              # newer, but it lacks the column too
     before = bytes_of(path)
     assert premigrate.prepare(path, "web") == premigrate.prepare(path, "poller") == 1
     err = capsys.readouterr().err
-    assert "alerts.receivers" in err and "Nothing was changed" in err
-    assert err.index("0.51.x can add them") < err.index(steps) < err.index(good)
-    assert worse not in err
+    assert "alerts.receivers" in err and "Nothing was changed" in err and stop in err
+    assert f"patchbay restore {good}`" in err and worse not in err
     assert bytes_of(path) == before and backups(tmp) == [good]      # no copy of the damage
     assert not os.path.exists(premigrate.marker_path(path))
-    with db.connect(path) as conn:                      # as 0.51.x adds it
-        conn.execute("ALTER TABLE alerts ADD COLUMN receivers TEXT")
+    assert premigrate.run_restore(path, good, False) == 0
     assert premigrate.prepare(path, "web") is None
-    assert release.assess(path).kind == "same" and "'marker','kept'" in fingerprint(path)
+    assert release.assess(path).kind == "same"
+    os.remove(good)
+    for b in backups(tmp):
+        os.remove(b)
+    _without(path, "alerts", "receivers")               # with no backup to name
+    capsys.readouterr()
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert err.endswith("Restore a backup from before the damage.\n")
 
 
-def test_a_start_checks_a_database_that_records_this_release(home, capsys, monkeypatch):
-    """0.51.x opens no database from a later release, so only a backup is left."""
+@pytest.mark.parametrize("recorded", ["0.49.0", "garbage", release.__version__])
+def test_an_incomplete_backup_never_replaces_the_database(home, capsys, recorded):
     tmp, path = home
-    monkeypatch.setattr(release, "__version__", "0.52.0")
-    make(path, "0.52.0")
-    assert premigrate.prepare(path, "web") is None
-    _without(path, "alerts", "receivers")
+    make(path, release.__version__)
+    bad = str(tmp / "bad.db")
+    make(bad, recorded)
+    _without(bad, "devices", "serial")
+    before = bytes_of(path)
+    assert premigrate.run_restore(path, bad, False) == 1
+    err = capsys.readouterr().err
+    assert f"{bad}: the database is damaged" in err and "devices.serial" in err
+    assert "Nothing was changed" in err and bytes_of(path) == before
+
+
+def test_a_cut_off_migration_never_puts_back_an_incomplete_backup(home, capsys):
+    """One that 0.51.x took, which could still add the columns."""
+    tmp, path = home
+    make(path, "0.49.0")
+    bad = _old_backup(tmp, "0.49.0", "0.51.0", "20260201T000000Z")
+    _without(bad, "devices", "serial")
+    good = _old_backup(tmp, "0.49.0", "0.49.1", "20260101T000000Z")
+    premigrate._write_marker(path, bad, release.Start("upgrade", "0.51.0", "0.49.0"))
     before = bytes_of(path)
     assert premigrate.prepare(path, "web") == 1
     err = capsys.readouterr().err
-    assert "alerts.receivers" in err and "0.51" not in err and "`patchbay restore`" in err
-    assert bytes_of(path) == before
+    assert f"{bad}: the database is damaged" in err and bytes_of(path) == before
+    assert premigrate.run_restore(path, good, False) == 0
+    assert premigrate.prepare(path, "web") is None
 
 
 def test_a_start_with_a_damaged_record_waits_for_a_peer(home, capsys):

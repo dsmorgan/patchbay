@@ -177,10 +177,11 @@ def _dump(c: sqlite3.Connection) -> list[str]:
 def test_a_database_lacks_only_the_columns_that_a_migration_adds(version):
     """ADDED_SINCE_FLOOR is exact: a column missing there would refuse every
     database of the floor, and one too many would let an incomplete one by."""
-    lacks = {(t, c) for t, columns in pdb.missing_columns(_made_by(version)).items()
-             for c in columns}
+    old, whole = _made_by(version), FRESH["schema"]
+    lacks = {(t, c) for t in TABLES if _columns(old, t)
+             for c in pdb._columns(whole, t) - pdb._columns(old, t)}
     assert lacks == pdb.ADDED_SINCE_FLOOR if version == FLOOR else lacks <= pdb.ADDED_SINCE_FLOOR
-    assert pdb.missing_columns(_upgraded(version)) == {}
+    assert pdb.missing_columns(old) == []
 
 
 @pytest.mark.parametrize("version", sorted(RELEASES))
@@ -205,43 +206,20 @@ def test_an_unfinished_table_that_holds_rows_is_never_dropped():
     c.execute("INSERT INTO interfaces (device_id, name) VALUES (1, '1/0/1')")
     c.commit()
     before = _dump(c)
-    with pytest.raises(release.Incomplete, match="interfaces.ip6"):
+    with pytest.raises(sqlite3.DatabaseError, match="interfaces.ip6"):
         pdb.init(c)
     assert _dump(c) == before and not c.in_transaction
 
 
-def test_an_upgrade_of_an_incomplete_database_is_refused_before_it_changes_anything():
-    c = _made_by(FLOOR, ("devices", "serial"), ("alerts", "receivers"))
+@pytest.mark.parametrize("recorded", [FLOOR, "garbage"])
+def test_an_upgrade_of_an_incomplete_database_is_refused_before_it_changes_anything(recorded):
+    c = _made_by(FLOOR, ("devices", "serial"), ("alerts", "receivers"), recorded=recorded)
     c.execute("INSERT INTO devices (name, source) VALUES ('sw1', 'librenms')")
     c.commit()
     before = _dump(c)
-    with pytest.raises(release.Incomplete, match="devices.serial, alerts.receivers"):
+    with pytest.raises(sqlite3.DatabaseError, match="devices.serial, alerts.receivers"):
         pdb.init(c)
     assert _dump(c) == before
-
-
-def test_a_migration_that_adds_no_column_leaves_no_record(monkeypatch):
-    c = _made_by(FLOOR)
-    monkeypatch.setattr(pdb, "_mark_guessed_roles", lambda conn: None)
-    with pytest.raises(release.Incomplete, match="devices.role_guess"):
-        pdb.init(c)
-    assert release.recorded_release(c) == FLOOR
-    assert not c.execute("SELECT 1 FROM app_state WHERE key = 'last_upgrade'").fetchone()
-    monkeypatch.undo()
-    pdb.init(c)                             # the next start does it all
-    assert release.judge(c).kind == "same"
-
-
-def test_a_damaged_record_on_a_database_from_before_the_floor_is_too_old():
-    whole, old = (_made_by(FLOOR, *lacks, recorded="garbage")
-                  for lacks in ((), (("fdb", "seen_at"),)))
-    assert release.judge(whole).damaged and not release.judge(whole).refusal
-    start = release.judge(old)
-    assert start.too_old and "damaged record" in start.refusal and "0.49.x first" in start.refusal
-    before = _dump(old)
-    with pytest.raises(release.TooOld):
-        pdb.init(old)
-    assert _dump(old) == before
 
 
 @pytest.mark.parametrize("was, now", [

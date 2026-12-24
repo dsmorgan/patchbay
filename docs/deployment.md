@@ -2072,14 +2072,16 @@ every command that can migrate the database, and in a backup that you restore.
 
 A database from before 0.35.0 has no record, so patchbay refuses it as one
 from before 0.49.0. A new, empty database has none either, and starts. If the
-record is there but damaged, patchbay looks at the tables. Without the columns
-that 0.49.0 has, the database is refused as one from before it. Otherwise,
-patchbay treats the database as one of the running release. It takes
-[the automatic backup](#the-automatic-backup) first, in case the database is
-older, then writes the record again, and says so in the log and in the
-**To review** panel on **Ops**. If it can't write that backup, it logs
+record is there but damaged, patchbay treats the database as one of the running
+release. It takes [the automatic backup](#the-automatic-backup) first, in case
+the database is older, then writes the record again, and says so in the log and
+in the **To review** panel on **Ops**. If it can't write that backup, it logs
 `[warn]` and starts anyway. A backup that you upload on the setup page gets no
 such copy, because you have the file.
+
+Whatever the record says, patchbay refuses a database that is damaged so that it
+lacks columns, and a backup of one. [Restore](#restore) a backup from before the
+damage.
 
 ### When patchbay refuses
 
