@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from patchbay import access, auth, cli, premigrate
 from patchbay.config import load_settings
+from tests.test_auth import _dropped_post
 
 SAME = {"Origin": "http://testserver"}
 CODE_RE = re.compile(r"^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$")
@@ -223,6 +224,14 @@ def test_a_too_large_setup_form_is_refused(client, stack):
     assert access.HASH_KEY not in _state(stack)
     longest = "\U0001F511" * access.MAX_LENGTH
     assert _setup(client, code, longest).headers["location"] == "/setup/wizard"
+
+
+def test_a_dropped_setup_form_takes_no_turn(client, stack, monkeypatch):
+    """#701: or dropped forms would leave the right code "busy"."""
+    monkeypatch.setattr(auth, "_login_next_slot", 0.0)
+    _code(stack)
+    _dropped_post("/setup", [(b"origin", b"http://testserver")])
+    assert auth._login_next_slot == 0.0
 
 
 def test_wrong_codes_meet_the_sign_in_brake(client, stack, monkeypatch):
