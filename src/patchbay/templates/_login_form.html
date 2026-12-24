@@ -5,7 +5,7 @@
    `simple`: the wizard's third step (#677), a new login for the devices that have none, without the
    names of variables, which only an import reads. #}
 {% from "_field_error.html" import bad, why as fwhy %}
-{% from "_login_pick.html" import model_hint %}
+{% from "_login_pick.html" import model_hint, privileged_note %}
 {% macro login_form(r, L, next='', edit_row='', simple=false) %}
 {% set keep = r and (r.keep | default(true)) %}
 <form method="post" action="/settings/logins" autocomplete="off" class="devform loginform edbox">
@@ -57,6 +57,7 @@
   {% if L.ask_public.get(d.name) %}<label class="check"><input type="checkbox" name="confirm_public" value="{{ d.address }}"{{ " checked" if r and d.address in (r.confirmed or []) }}> Send the password to {{ d.name }} at <span class="mono">{{ d.address }}</span>, an address on the internet</label>{% endif %}
   {% endfor %}
   {% if free | length > 1 %}</fieldset>{% endif %}
+  {{ privileged_note((free | map(attribute="suggested") | list) + (r.models.values() | list if r and r.models else [])) }}
   <p class="hint">The model tells the config backup engine, Oxidized, which commands to use.
     {% if free | selectattr("suggested") | list %}patchbay filled in the one for the system that the monitoring engine found. Change it if it is wrong.
     {% else %}patchbay doesn't know the one for this device: pick it from the list, or from
@@ -66,6 +67,7 @@
     <p class="hint">Pick several, and you enter the password once for all of them. Later, change a device's login on
       <a href="{{ settings_url('devices') }}">Devices</a>.</p>
     {% if L.devices | rejectattr("suggested") | list %}{{ model_hint() }}{% endif %}
+    {{ privileged_note((L.devices | map(attribute="suggested") | list) + (r.models.values() | list if r and r.models else [])) }}
     <div class="tbl"><table class="rows fit" aria-label="Devices to give this login to"><thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Oxidized model</th></tr></thead><tbody>
     {% for d in L.devices %}
     {% set mine = r and d.name in r.picked %}

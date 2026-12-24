@@ -286,7 +286,8 @@ def test_a_slow_first_backup_is_said_and_the_model_offered(client, conn, env, en
     assert not bs.warnings({"sw1": got})
     page = client.get("/setup/wizard/device").text
     assert "Change the model of sw1" in page and "data-trying>" in page
-    assert "taking longer than usual" in page and "If the model is wrong, change it below." in page
+    assert "one is taking long" in page and "You can change the model below." in page
+    assert "supported systems" in page.split("Change the model of sw1")[1].split("</form>")[0]
     assert "needs a look" not in page and "hasn&#39;t tried it" not in page
     # patchbay just wrote the list again, and the engine may not have read it yet
     os.utime(engine.configs / "router.db", (now,) * 2)
@@ -318,6 +319,77 @@ def test_a_model_the_engine_lacks_is_corrected_at_once(client, conn, env, engine
     _engine(engine, sw1={"address": "192.0.2.10", "state": "unknown_model", "model": "ios"})
     page = client.get("/setup/wizard/device?saved=login").text
     assert "The engine has no such model" in page and "Change the model of sw1" in page
+
+
+def test_one_stuck_device_doesnt_put_the_blame_on_the_others(client, conn, env, engine,
+                                                             requests_dir):
+    """The engine tries one at a time, so while two wait, nothing says which is stuck."""
+    _written(conn, env, engine)
+    now = time.time()
+    _engine(engine, listed=now - 130)
+    os.utime(engine.configs / "router.db", (now - 130,) * 2)
+    got = bs.read(conn, env, load_settings())
+    assert [got[n].why for n in ("sw1", "sw2")] == [bs.SHARED, bs.SHARED]
+    for path in ("/configs", "/settings/devices"):
+        page = client.get(path).text
+        assert "tries one device at a time" in page and "Its model may be wrong" not in page, path
+        # not a failure, so not in the warning color
+        said = re.search(r"<span([^>]*)>The engine tries one device", page)
+        assert "warn" not in said[1], path
+    # the only one that waits
+    _run(engine, "sw2", "success", now - 125)
+    got = bs.read(conn, env, load_settings())["sw1"]
+    assert got.why == bs.SLOW and "earlier try" in got.text
+
+
+def test_slow_devices_that_finish_one_by_one_arent_doubted(conn, env, engine, requests_dir):
+    """Listed long ago, but a run ended just now: the engine was busy until then."""
+    _written(conn, env, engine)
+    now = time.time()
+    _engine(engine, listed=now - 500)
+    os.utime(engine.configs / "router.db", (now - 500,) * 2)
+    _run(engine, "sw1", "success", now - 60)
+    assert bs.read(conn, env, load_settings())["sw2"].why is None
+
+
+def test_a_corrected_device_is_left_alone_when_the_old_try_ends(conn, env, engine, requests_dir):
+    _written(conn, env, engine)
+    now = time.time()
+    _engine(engine, listed=now - 150)
+    os.utime(engine.configs / "router.db", (now - 150,) * 2)
+    _run(engine, "sw2", "success", now - 400)
+    # the old try may still hold the engine: the words allow for it
+    assert "earlier try" in bs.read(conn, env, load_settings())["sw1"].text
+    _run(engine, "sw1", "timelimit", now - 5)
+    got = bs.read(conn, env, load_settings())["sw1"]
+    assert (got.state, got.why) == (bs.AGAIN, None)
+
+
+def test_a_try_stopped_before_the_engine_read_the_save_is_the_old_one(engine, requests_dir):
+    from patchbay import web
+
+    engine.configs.mkdir(exist_ok=True)
+    (engine.configs / "router.db").write_text("")
+    now = time.time()
+    why = bs.reason("timelimit")
+
+    def older(saved):
+        os.utime(engine.configs / "router.db", (saved,) * 2)
+        state = bs.State("sw1", bs.FAILED, why, end=saved + 2)
+        return web._older_tries({"logins": {"by_device": {"sw1": {"state": state}}}})
+    assert older(now - 5) == ["sw1"]
+    assert older(now - 60) == []
+
+
+@pytest.mark.parametrize("system, said", [("netgear", True), ("tplink", True), ("ios", False)])
+def test_netgear_and_tp_link_say_where_the_login_must_land(client, conn, env, engine, monkeypatch,
+                                                           system, said):
+    from patchbay import devices
+
+    _set(conn, env, {"devices": [{"name": "sw1", "address": "192.0.2.10"}]})
+    monkeypatch.setattr(devices, "systems", lambda conn: {"sw1": {"os": system}})
+    for path in ("/settings/devices", "/settings/logins"):
+        assert ("the login must land in privileged mode" in client.get(path).text) == said, path
 
 
 # --- the engine's side ---------------------------------------------------------------

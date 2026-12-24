@@ -168,7 +168,8 @@ def test_every_model_in_the_table_is_one_that_the_page_or_the_engine_knows():
 
 
 @pytest.mark.parametrize("state,said", [
-    ("written", "Saved. The config backup engine tries the login within a minute or so."),
+    ("written", "Saved. The config backup engine tries the login within a minute or so, or later "
+                "while other devices wait: it tries one at a time."),
     ("hand-written", "Saved, but patchbay doesn't write the config backup engine's files Because of this."),
     ("unreachable", "Saved, but patchbay doesn't write the config backup engine's files Because of this."),
     ("off", "so the login waits for one.")])

@@ -1285,7 +1285,8 @@ password, so Oxidized connects by address and keeps backing up while DNS is
 down. The config names no secret. Both files are mode 0440 in the engine's
 group, so only the engine's user and patchbay can read them. The engine picks
 up a change by itself within a few seconds, and tries each device whose login,
-model, or address changed again within a minute or so. While the list has no device, the
+model, or address changed again within a minute or so. It usually tries one device
+at a time, so while other devices wait, that can take five minutes or more. While the list has no device, the
 engine stops Oxidized and waits, instead of restarting it in a loop.
 
 ##### When a backup fails
@@ -1293,10 +1294,12 @@ engine stops Oxidized and waits, instead of restarting it in a loop.
 **Configs**, **Settings** > **Devices**, **Ops**, and setup say why a device has
 no good backup, with a link to what to fix. A device says **backing up** only
 once its last backup succeeded, and **waiting for its first backup** before its
-first try. When the engine has had a device for two minutes and no try has ended,
-patchbay says that **the backup is taking longer than usual**: its model may be
-wrong, though a slow device can take that long too. Setup offers the model to
-change right there.
+first try. When a device has waited two minutes and no try of any device has
+ended, **Configs**, **Settings** > **Devices**, and setup say that **the backup is
+taking longer than usual**: its model may be wrong, though a slow device can take
+that long too. While more than one device waits, they say that **one is taking
+long**, because patchbay can't tell which. Setup offers the model to change right
+there.
 
 | What it says | What to check |
 |---|---|
@@ -1510,6 +1513,11 @@ You can change it. The box stays empty for a system whose name covers products t
 different models, such as `powerconnect`. Then look the device up in
 [Oxidized's list of supported systems](https://github.com/ytti/oxidized/blob/master/docs/Supported-OS-Types.md),
 and enter the name in its **oxidized model** column.
+
+**With `netgear` or `tplink`, check where the login lands.** It must land in
+privileged mode (a prompt that ends in `#`), or have an
+[enable password](#enable-passwords). Otherwise the backup can look fine and
+hold only an error message.
 
 ### Config history from the engine's files
 

@@ -24,7 +24,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping
 from urllib.parse import quote
 
@@ -33,8 +33,8 @@ from . import config_backup, config_repo, host_keys
 # How long a device that the engine just got, or got again after a change,
 # may take to run before that counts as trouble: Oxidized's own interval
 GRACE_S = 3600
-# how long after the engine got a device's line, with no run of it ended, before
-# patchbay says that it is slow (#699): a normal run takes well under this
+# how long with no run ended, of any device, before patchbay says that a device
+# that waits is slow (#699): a normal run takes well under this
 SLOW_S = 120
 # Oxidized's `timelimit`, which patchbay's config leaves as it is: a run that it
 # stopped began this long before it ended
@@ -128,7 +128,12 @@ def reason(status: str, error: str = "", hint: str = "", login: str = "",
 
 # not a failure yet: a run that hasn't ended says nothing (#699)
 SLOW = Reason("model", "the backup is taking longer than usual",
-              "Its model may be wrong, though a slow device can take this long too.", "device")
+              "Its model may be wrong, though a slow device, or an earlier try that the engine "
+              "is still finishing, can take this long too.", "device")
+# the same while more than one device waits: Oxidized usually tries one at a
+# time, and nothing says which one holds up the others
+SHARED = Reason("model", "the engine tries one device at a time, and one is taking long",
+                "If this device's model is wrong, change it.", "device")
 
 
 @dataclass(frozen=True)
@@ -158,7 +163,7 @@ class State:
         if self.why is None:
             return {FIRST: "The engine hasn't tried it yet.",
                     AGAIN: "Something changed since its last try, which failed. The engine "
-                           "tries it again now."}.get(self.state, "")
+                           "tries it again soon."}.get(self.state, "")
         s = self.why.short
         return f"{s[:1].upper()}{s[1:]}." + (f" {self.why.more}" if self.why.more else "")
 
@@ -189,9 +194,10 @@ def _links(doc: Mapping[str, Any], device: str, login: str) -> dict[str, tuple[s
 
 def one(name: str, run: config_repo.Run | None, key: host_keys.Device | None = None,
         login: str = "", enable: bool | None = None, written: float | None = None,
-        now: float | None = None, links: Mapping[str, tuple[str, str]] | None = None) -> State:
+        now: float | None = None, links: Mapping[str, tuple[str, str]] | None = None,
+        ended: float | None = None) -> State:
     """The state of one device of the engine's list. WRITTEN: when patchbay
-    last changed that list."""
+    last changed that list. ENDED: when the newest run of any device ended."""
     now = time.time() if now is None else now
     listed = key.listed if key is not None else None
     end = run.end if run is not None else None
@@ -202,9 +208,10 @@ def one(name: str, run: config_repo.Run | None, key: host_keys.Device | None = N
 
     def pending(state: str) -> State:
         """No run of the line that the engine has now has ended: say so
-        sooner than GRACE_S when it takes long. An engine image that doesn't
-        say `listed` may not have the device at all."""
-        if listed is not None and now - max(listed, written or 0) >= SLOW_S:
+        sooner than GRACE_S when it takes long. Another device's run that
+        ended shows that the engine was busy until then. An engine image that
+        doesn't say `listed` may not have the device at all."""
+        if listed is not None and now - max(listed, written or 0, ended or 0) >= SLOW_S:
             return told(state, SLOW)
         return State(name, state, end=end)
 
@@ -276,11 +283,14 @@ def read(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
     logins = {e["device"]: e["login"] for e in stored.doc.get("device_logins", ())}
     enables = _enables(conn, stored.login_secrets, env)
     written = config_backup.list_written(folder_path)
+    ended = max((r.end for r in runs.values() if r.end is not None), default=None)
     out = {}
     for d in keys.devices:
         login = logins.get(d.name, "")
         out[d.name] = one(d.name, runs.get(d.name), d, login, enables.get(login), written, now,
-                          _links(stored.doc, d.name, login))
+                          _links(stored.doc, d.name, login), ended)
+    if sum(s.state in (FIRST, AGAIN) for s in out.values()) > 1:
+        out = {n: replace(s, why=SHARED) if s.why is SLOW else s for n, s in out.items()}
     return out
 
 

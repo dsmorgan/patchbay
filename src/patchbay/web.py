@@ -2704,11 +2704,20 @@ def _older_tries(view: Mapping[str, Any]) -> list[str]:
     written = config_backup.list_written()
     if written is None:
         return []
+
+    def older(s) -> bool:
+        if s.state == backup_state.WAITING and s.why.kind == "model":
+            return False
+        if s.state != backup_state.FAILED or s.end is None:
+            return db.now() - written < 120
+        # For a few seconds after a save, the engine hasn't read the list: a run
+        # that it stops for its time then began before the save, too
+        stopped = s.why.kind == "timeout" and s.why.fix == "device"
+        lead = backup_state.RUN_LIMIT_S if stopped and db.now() - written < 30 else 0
+        return s.end - lead <= written
+
     return [name for name, b in view.get("logins", {}).get("by_device", {}).items()
-            if (s := b["state"]) and s.bad
-            and not (s.state == backup_state.WAITING and s.why.kind == "model") and (
-                s.end <= written if s.state == backup_state.FAILED and s.end is not None
-                else db.now() - written < 120)]
+            if (s := b["state"]) and s.bad and older(s)]
 
 
 def _wizard_backup(request: Request, settings, env) -> dict | None:
