@@ -148,6 +148,102 @@ def test_the_oldest_release_that_can_upgrade_has_its_schema_here():
     assert ".".join(map(str, release.FLOOR)) in RELEASES
 
 
+# --- only a complete database records a release (#441) ------------------------
+
+FLOOR = ".".join(map(str, release.FLOOR))
+# what 0.49.0's and 0.50.0's own SCHEMA lacked, and their migrations added next
+ADDED_BY_INIT = ("in_bps", "out_bps", "ip", "ip6", "last_speed_bps", "rated_speed_bps",
+                 "last_speed_at")
+
+
+def _made_by(version: str, *without: tuple[str, str], recorded: str | None = FLOOR
+             ) -> sqlite3.Connection:
+    """The database that `version` made, without some columns."""
+    c = sqlite3.connect(":memory:")
+    c.executescript(RELEASES[version].read_text(encoding="utf-8"))
+    for table, column in without:
+        c.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    if recorded is not None:
+        pdb.set_state(c, release.STATE_KEY, recorded)
+    c.commit()
+    return c
+
+
+def _dump(c: sqlite3.Connection) -> list[str]:
+    return list(c.iterdump())
+
+
+@pytest.mark.parametrize("version", sorted(RELEASES))
+def test_a_database_lacks_only_the_columns_that_a_migration_adds(version):
+    """ADDED_SINCE_FLOOR is exact: a column missing there would refuse every
+    database of the floor, and one too many would let an incomplete one by."""
+    lacks = {(t, c) for t, columns in pdb.missing_columns(_made_by(version)).items()
+             for c in columns}
+    assert lacks == pdb.ADDED_SINCE_FLOOR if version == FLOOR else lacks <= pdb.ADDED_SINCE_FLOOR
+    assert pdb.missing_columns(_upgraded(version)) == {}
+
+
+@pytest.mark.parametrize("version", sorted(RELEASES))
+def test_a_first_start_that_an_earlier_release_did_not_finish_is_made_again(version):
+    """Cut off between that release's SCHEMA and its migrations: no record, no
+    data, and `interfaces` without seven columns."""
+    c = _made_by(version, *(("interfaces", col) for col in ADDED_BY_INIT), recorded=None)
+    wizard.mark_new(c)
+    access.mark_setup(c)
+    marks = dict(c.execute("SELECT key, value FROM app_state"))
+    assert release.judge(c).kind == "new"
+    pdb.init(c)
+    assert _shape(c) == _shape(FRESH["schema"])
+    assert release.judge(c).kind == "same"
+    now = dict(c.execute("SELECT key, value FROM app_state"))
+    assert marks and marks.items() <= now.items()       # still in setup mode
+
+
+def test_an_unfinished_table_that_holds_rows_is_never_dropped():
+    c = _made_by(FLOOR, ("interfaces", "ip6"), recorded=None)
+    c.execute("DROP TABLE devices")         # so it counts as new, whatever it holds
+    c.execute("INSERT INTO interfaces (device_id, name) VALUES (1, '1/0/1')")
+    c.commit()
+    before = _dump(c)
+    with pytest.raises(release.Incomplete, match="interfaces.ip6"):
+        pdb.init(c)
+    assert _dump(c) == before and not c.in_transaction
+
+
+def test_an_upgrade_of_an_incomplete_database_is_refused_before_it_changes_anything():
+    c = _made_by(FLOOR, ("devices", "serial"), ("alerts", "receivers"))
+    c.execute("INSERT INTO devices (name, source) VALUES ('sw1', 'librenms')")
+    c.commit()
+    before = _dump(c)
+    with pytest.raises(release.Incomplete, match="devices.serial, alerts.receivers"):
+        pdb.init(c)
+    assert _dump(c) == before
+
+
+def test_a_migration_that_adds_no_column_leaves_no_record(monkeypatch):
+    c = _made_by(FLOOR)
+    monkeypatch.setattr(pdb, "_mark_guessed_roles", lambda conn: None)
+    with pytest.raises(release.Incomplete, match="devices.role_guess"):
+        pdb.init(c)
+    assert release.recorded_release(c) == FLOOR
+    assert not c.execute("SELECT 1 FROM app_state WHERE key = 'last_upgrade'").fetchone()
+    monkeypatch.undo()
+    pdb.init(c)                             # the next start does it all
+    assert release.judge(c).kind == "same"
+
+
+def test_a_damaged_record_on_a_database_from_before_the_floor_is_too_old():
+    whole, old = (_made_by(FLOOR, *lacks, recorded="garbage")
+                  for lacks in ((), (("fdb", "seen_at"),)))
+    assert release.judge(whole).damaged and not release.judge(whole).refusal
+    start = release.judge(old)
+    assert start.too_old and "damaged record" in start.refusal and "0.49.x first" in start.refusal
+    before = _dump(old)
+    with pytest.raises(release.TooOld):
+        pdb.init(old)
+    assert _dump(old) == before
+
+
 @pytest.mark.parametrize("was, now", [
     ("    ip6 TEXT,\n", ""),
     ("ip6 TEXT,", "ip6 BLOB,"),

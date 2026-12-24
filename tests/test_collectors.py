@@ -1634,49 +1634,6 @@ def test_fdb_cross_source_rows_coexist_and_die_independently(conn):
     assert [r["source"] for r in left] == ["librenms"]
 
 
-def test_fdb_pk_migration_rebuilds_old_table(tmp_path):
-    """A database whose fdb PRIMARY KEY predates the source column (or has
-    source outside the key) is rebuilt in place, keeping its rows."""
-    import sqlite3 as s3
-    from patchbay import db as pdb
-    p = str(tmp_path / "old.db")
-    c = s3.connect(p)
-    c.execute("CREATE TABLE fdb (device TEXT NOT NULL, interface TEXT NOT NULL, "
-              "mac TEXT NOT NULL, PRIMARY KEY (device, interface, mac))")
-    c.execute("INSERT INTO fdb VALUES ('sw1', '1/0/2', '02:00:00:00:07:01')")
-    c.commit()
-    pdb.init(c)
-    pk = {r[1]: r[5] for r in c.execute("PRAGMA table_info(fdb)")}
-    assert pk["source"] > 0 and pk["vlan"] > 0, pk
-    row = c.execute("SELECT * FROM fdb").fetchone()
-    assert row[:5] == ("sw1", "1/0/2", "02:00:00:00:07:01", "librenms", 0)
-    pdb.init(c)  # idempotent
-    assert c.execute("SELECT COUNT(*) FROM fdb").fetchone()[0] == 1
-
-
-def test_fdb_vlan_migration_keys_rows_by_learned_vlan(tmp_path):
-    """A database from before fdb carried the learned VLAN gains the column
-    in the key (0 = not reported) and keeps its rows; afterwards one MAC on
-    a trunk can hold a row per VLAN it was learned in."""
-    import sqlite3 as s3
-    from patchbay import db as pdb
-    p = str(tmp_path / "old.db")
-    c = s3.connect(p)
-    c.execute("CREATE TABLE fdb (device TEXT NOT NULL, interface TEXT NOT NULL, "
-              "mac TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'librenms', "
-              "PRIMARY KEY (device, interface, mac, source))")
-    c.execute("INSERT INTO fdb VALUES ('sw1', '1/0/11', '02:00:00:00:07:02', 'librenms')")
-    c.commit()
-    pdb.init(c)
-    pk = {r[1]: r[5] for r in c.execute("PRAGMA table_info(fdb)")}
-    assert pk["vlan"] > 0, pk
-    assert c.execute("SELECT vlan FROM fdb").fetchone()[0] == 0
-    c.executemany("INSERT OR IGNORE INTO fdb (device, interface, mac, source, vlan) "
-                  "VALUES ('sw1', '1/0/11', '02:00:00:00:07:02', 'librenms', ?)",
-                  [(1,), (24,), (73,)])
-    assert c.execute("SELECT COUNT(*) FROM fdb").fetchone()[0] == 4
-
-
 class _OnsClientEmptyExport(_OnsClient):
     """interfaces export answers 200 with an empty list."""
     def get(self, url, **kw):
@@ -4264,22 +4221,6 @@ def test_wireguard_allowed_ips_normalize_to_cidr_list():
     assert _cidr_list("") is None and _cidr_list(None) is None
 
 
-def test_tunnels_table_gains_allowed_ips_on_upgrade(tmp_path):
-    import sqlite3 as s3
-    from patchbay import db as pdb
-    c = s3.connect(str(tmp_path / "old.db"))
-    c.execute("CREATE TABLE tunnels (id INTEGER PRIMARY KEY, device TEXT NOT NULL, "
-              "type TEXT NOT NULL, name TEXT NOT NULL, peer TEXT, interface TEXT, "
-              "status TEXT, last_handshake REAL, detail TEXT, source TEXT NOT NULL, "
-              "last_seen REAL, UNIQUE (device, type, name))")
-    c.execute("INSERT INTO tunnels (device, type, name, source) "
-              "VALUES ('fw1', 'wireguard', 'site-b', 'opnsense')")
-    pdb.init(c)
-    assert c.execute("SELECT name, allowed_ips FROM tunnels").fetchall() == \
-        [("site-b", None)]
-    pdb.init(c)  # idempotent
-
-
 def test_opnsense_absent_tunnel_endpoints_keep_rows(conn, clean_env, monkeypatch):
     """A firewall without the endpoints (older release) answers nothing —
     previously collected tunnel rows must stand, and the poll must not
@@ -6607,37 +6548,6 @@ def test_a_lower_clock_for_several_polls_is_no_reboot(conn):
         pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=up, ts=ts + 300 * i)
     assert _reboots(conn) == []
     assert abs(pdb.boot_info(conn, "sw1")["booted_at"] - (ts - 86_400)) < pdb.BOOT_STICKY_S
-
-
-@pytest.mark.parametrize("old,row", [
-    ("CREATE TABLE device_boot (device TEXT NOT NULL, source TEXT NOT NULL, "
-     "uptime_s INTEGER, booted_at REAL NOT NULL, seen_at REAL NOT NULL, "
-     "PRIMARY KEY (device, source))",
-     "INSERT INTO device_boot VALUES ('sw1', 'librenms', 100, 1.0, 2.0)"),
-    ("CREATE TABLE device_boot (device TEXT NOT NULL, source TEXT NOT NULL, "
-     "ref TEXT NOT NULL, uptime_s INTEGER, booted_at REAL NOT NULL, "
-     "seen_at REAL NOT NULL, PRIMARY KEY (source, ref))",
-     "INSERT INTO device_boot VALUES ('sw1', 'librenms', '1', 100, 1.0, 2.0)"),
-])
-def test_init_recreates_a_development_device_boot_table(tmp_path, old, row):
-    """#468: device_boot changed shape before its release; a development
-    database's earlier table is dropped (derived data only) and recreated."""
-    import sqlite3
-    path = tmp_path / "dev.db"
-    c = sqlite3.connect(path)
-    c.execute(old)
-    c.execute(row)
-    c.commit()
-    c.close()
-    with pdb.connect(str(path)) as c:
-        pdb.init(c)
-        cols = {r[1] for r in c.execute("PRAGMA table_info(device_boot)")}
-        assert cols == pdb.DEVICE_BOOT_COLUMNS
-        assert c.execute("SELECT count(*) FROM device_boot").fetchone()[0] == 0
-        assert pdb.record_boot(c, "sw1", "librenms", ref=1, uptime_s=60, ts=1000.0) == 940.0
-    with pdb.connect(str(path)) as c:   # a second start keeps the rows
-        pdb.init(c)
-        assert c.execute("SELECT count(*) FROM device_boot").fetchone()[0] == 1
 
 
 def test_librenms_no_last_change_past_the_uptime_wrap(conn, clean_env, monkeypatch):

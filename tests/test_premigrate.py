@@ -1951,6 +1951,45 @@ def test_a_damaged_record_starts_even_without_its_backup(home, capsys, monkeypat
     assert not release.assess(path).damaged             # repaired under the lock
 
 
+def _without(path, table, column):
+    with db.connect(path) as conn:
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+
+
+def test_a_damaged_record_without_the_floors_columns_is_refused_everywhere(home, capsys):
+    """Nothing here can add them (#441): the way on is 0.49.x, as for any
+    database from before it, and a restore of it says the same."""
+    tmp, path = home
+    make(path, "garbage")
+    _without(path, "alerts", "receivers")
+    before = bytes_of(path)
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert "damaged record" in err and "Install patchbay 0.49.x first" in err
+    assert "Nothing was changed" in err and bytes_of(path) == before and backups(tmp) == []
+    live = str(tmp / "live.db")
+    make(live, release.__version__)
+    before = bytes_of(live)
+    assert premigrate.run_restore(live, path, False) == 1
+    assert "Nothing was changed" in capsys.readouterr().err and bytes_of(live) == before
+
+
+def test_an_incomplete_database_goes_back_as_it_was(home, capsys):
+    """With a record of the floor, but not its columns: the upgrade fails as a
+    migration that fails does, and records nothing."""
+    tmp, path = home
+    make(path, "0.49.0")
+    _without(path, "alerts", "receivers")
+    before = fingerprint(path)
+    for _ in range(2):                                  # a restart reuses the backup
+        assert premigrate.prepare(path, "web") == 1
+        err = capsys.readouterr().err
+        assert "alerts.receivers" in err and "Nothing changed" in err
+        assert fingerprint(path) == before and len(backups(tmp)) == 1
+    assert not os.path.exists(premigrate.marker_path(path))
+    assert release.assess(path).recorded == "0.49.0"
+
+
 def test_a_start_with_a_damaged_record_waits_for_a_peer(home, capsys):
     tmp, path = home
     make(path, "garbage")

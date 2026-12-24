@@ -15,7 +15,8 @@ to go on, or the exit status to stop with:
   fails, the backup goes back.
   Either way the start stops with status 1.
 * A release record that can't be read takes the same path, because the database
-  may be an older release's. But the record locks nobody out (#441): if that
+  may be an older release's; one that lacks columns that the floor's have is, and
+  is refused as such. Otherwise the record locks nobody out (#441): if that
   backup can't be written, the start says so and goes on, as a start of the
   same release would.
 
