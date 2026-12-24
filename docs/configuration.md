@@ -1040,8 +1040,11 @@ then outlives the engine: a new host gets its devices back from a backup.
 - **An internet address** takes a yes (#673): before patchbay sends an SNMP
   credential to one, or a config backup login's password to one that no saved
   password goes to yet, you select a box that names the address. This holds for
-  **Add a device**, a row's **Edit**, and the Logins form, however the address got
-  there. A 6to4, Teredo, or NAT64 address counts as one, because it can lead to any
+  **Add a device**, a row's **Edit**, and the Logins form, in setup too, however the
+  address got there. The first password of a login goes to every device that uses the
+  login, not only to the one on the form, so the form has a box for each of them that
+  is on the internet. `patchbay settings import` doesn't ask: your file names each
+  address. A 6to4, Teredo, or NAT64 address counts as one, because it can lead to any
   IPv4 address. `100.64.0.0/10`, which carriers and VPNs use inside their own
   networks, counts as private.
 - **Deleting** a device asks first, because the engine deletes its graphs, ports,

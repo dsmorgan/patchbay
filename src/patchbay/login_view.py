@@ -17,6 +17,7 @@ the page opened is no longer found.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -58,6 +59,19 @@ def login_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name:
 
 class Mismatch(Refused):
     """A password typed on a device's form that isn't the login's saved one."""
+
+
+class Internet(Refused):
+    """A change that needs a yes first: it sends a login's password to
+    addresses on the internet. `why` is the sentence without what to do next."""
+
+    def __init__(self, ask: list[list[str]]) -> None:
+        *others, last = [f"{device} at {address}" for device, address in ask]
+        self.why = (f"{', '.join(others)} and {last} are on the internet, and the login's password "
+                    "goes there. If they are your devices, select the box of each" if others else
+                    f"{last} is on the internet, and the login's password goes there. If it is "
+                    "your device, select its box")
+        super().__init__(f"Nothing was saved: {self.why}, and save again.")
 
 
 def _keeps(form: Mapping[str, list[str]]) -> bool:
@@ -223,23 +237,25 @@ def confirm_public(old: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
                    vault: Vault | None) -> None:
     """Refuse a change that sends a login's password to an internet address
     that no saved password goes to yet, unless that address is in
-    `confirmed` (#673): the engine signs in wherever the address leads."""
-    reached: list[list[str]] = []
+    `confirmed` (#673): the engine signs in wherever the address leads. The
+    one rule for every form: a password that is entered counts for each
+    device that it is saved for, not only the one on the form, and a device
+    that gets a login counts also before the login has a password. A form has
+    a box for each address that this can ask about (`_ask_public`, `_asks`)."""
+    was_for: dict[str, list[list[str]]] = {}
     for name in saved:
-        try:
-            reached += store.open_login_all(vault, name, saved[name][0])[0] if vault else []
-        except KeyProblem:
-            pass
-    ask = sorted({f"{device} at {address}"
-                  for name in {e["login"] for e in new.get("device_logins", ())}
-                  for device, address in store.login_targets(new, name)
-                  if name_lookup.public(address) and address not in confirmed
-                  and [device, address] not in reached
-                  and (name in entered or [device, address] not in store.login_targets(old, name))})
+        with contextlib.suppress(KeyProblem):
+            if vault:
+                was_for[name] = store.open_login_all(vault, name, saved[name][0])[0]
+    reached = [t for targets in was_for.values() for t in targets]
+    ask = []
+    for name in {e["login"] for e in new.get("device_logins", ())}:
+        targets, had = store.login_targets(new, name), store.login_targets(old, name)
+        ask += [t for t in (store.login_goes(entered[name], targets, was_for.get(name))
+                            if name in entered else [t for t in targets if t not in had])
+                if name_lookup.public(t[1]) and t[1] not in confirmed and t not in reached]
     if ask:
-        raise Refused(f"Nothing was saved: {', '.join(ask)} is on the internet, and the login's "
-                      "password goes there. If it is your device, select the box for that "
-                      "address, and save again.")
+        raise Internet(sorted(ask))
 
 
 def remove(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
@@ -270,7 +286,8 @@ def retry(form: Mapping[str, list[str]], shown: Mapping[str, Any]) -> dict[str, 
             "saved": bool(was and was["saved"]), "enable": bool(was and was["enable"]),
             "state": was["state"] if was else "none",
             "devices": was["devices"] if was else [],
-            "picked": picked, "models": {k[6:]: v[0] for k, v in form.items() if k.startswith("model.") and v}}
+            "picked": picked, "models": {k[6:]: v[0] for k, v in form.items() if k.startswith("model.") and v},
+            "confirmed": form.get("confirm_public", [])}
 
 
 def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
@@ -323,10 +340,10 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         engine = config_backup.status(conn, env, settings)
     except (sqlite3.Error, store.DeclarationReadError):
         engine = config_backup.Status("unreachable", "patchbay can't read its settings.")
-    editable = signed_in and not blocked
+    editable, out = signed_in and not blocked, _ask_public(addresses, opened)
     return {
-        "boxes": _boxes(doc, opened) if editable else {},
-        "boxes_new": _asks(doc, opened, None) if editable else {}, "new": NEW,
+        "boxes": _boxes(doc, opened, out) if editable else {},
+        "boxes_new": _asks(doc, opened, None, out) if editable else {}, "new": NEW,
         "rows": rows, "editable": editable, "signed_in": signed_in,
         "engine_nodes": engine_nodes(conn) if engine.state == "hand-written" else [],
         "devices": [{"name": d["name"], "address": d["address"],
@@ -336,7 +353,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                     for d in doc.get("devices", ())],
         "engine": engine, "models": MODELS, "host_keys": keys,
         "by_device": devices_column(conn, doc, engine, keys),
-        "ask_public": _ask_public(addresses, opened),
+        "ask_public": out,
     }
 
 
@@ -351,12 +368,14 @@ def _ask_public(addresses: Mapping[str, str],
 
 
 def _asks(doc: Mapping[str, Any], opened: Mapping[str, tuple[list[list[str]], bool] | None],
-          device: list[str] | None) -> dict[str, dict[str, str]]:
+          device: list[str] | None, public: Mapping[str, str]) -> dict[str, dict[str, str]]:
     """What a device's form says and asks for each login (#637), for `device`
     ([name, address]), or None for one that isn't on the list yet. `asks`
     names the boxes that the form shows: `password`, `enable` for an enable
-    password that the login has, `optional` for one that it may have. It
-    is empty when a save without them keeps a password that goes to this
+    password that the login has, `optional` for one that it may have, and
+    `to:NAME` for the yes of each other device, of those in `public`, that a
+    password entered on this form goes to as well (confirm_public). It is
+    empty when a save without them keeps a password that goes to this
     device: the device has the login now (`save` asks again for a new one), at
     the address it was saved for (config_backup.nodes). Words only: nothing
     of a password, not its length."""
@@ -385,14 +404,19 @@ def _asks(doc: Mapping[str, Any], opened: Mapping[str, tuple[list[list[str]], bo
                         f"device at its address. Enter {'them' if enable else 'it'} again.")
             else:
                 says = f"{name} is new to this device. Enter its {both}."
+        if asks:
+            here, got = device[0] if device else "", opened.get(name)
+            goes = store.login_goes(store.Typed("what you enter", only=here),
+                                    store.login_targets(doc, name), got[0] if got else None)
+            asks = " ".join([asks, *(f"to:{n}" for n, _ in goes if n in public and n != here)])
         out[name] = {"says": says, "asks": asks}
     return out
 
 
 def _boxes(doc: Mapping[str, Any], opened: Mapping[str, tuple[list[list[str]], bool] | None],
-           ) -> dict[str, dict[str, dict[str, str]]]:
+           public: Mapping[str, str]) -> dict[str, dict[str, dict[str, str]]]:
     """`_asks` for each device on the list."""
-    return {d["name"]: _asks(doc, opened, [d["name"], d["address"]])
+    return {d["name"]: _asks(doc, opened, [d["name"], d["address"]], public)
             for d in doc.get("devices", ())}
 
 

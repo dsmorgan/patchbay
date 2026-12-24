@@ -36,10 +36,9 @@ even if you add the device again.</p>
   <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off">
     <fieldset class="f"><legend>Config backup for {{ login_for }}</legend>
     <input type="hidden" name="device" value="{{ login_for }}">
-    {{ login_pick(logins, logins.boxes.get(login_for, {}), typed.login, typed.model, "oxidized-models-dev", typed) }}
+    {{ login_pick(logins, logins.boxes.get(login_for, {}), typed.login, typed.model, "oxidized-models-dev", typed, login_for) }}
     <datalist id="oxidized-models-dev">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
-    {% set out = logins.ask_public.get(login_for) %}
-    {% if out %}<label class="check" data-for="password"><input type="checkbox" name="confirm_public" value="{{ out }}"> Send the password to <span class="mono">{{ out }}</span>, an address on the internet</label>{% endif %}
+    {% if retype %}<p class="hint said no">Enter the password again. patchbay never sends a password back to the page.</p>{% endif %}
     <p class="foot"><button type="submit" class="go">Save</button></p></fieldset>
   </form>
 </section>

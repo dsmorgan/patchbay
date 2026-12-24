@@ -12,10 +12,10 @@
 {% set found = lookup if lookup is defined and lookup else none %}
 {% set both = found or t.name or t.address %}
 {% set shown = typed or adder_open %}
-{% set out = public_address(t.address) %}
+{% set out, yes = public_address(t.address), (t.confirm_public or "").split() %}
 {% set focus = none if not found or found.ask else "pick" if found.picks else "address" if not t.address
    else "name" if not t.name else "snmp" if dv.usable | length > 1 and t.snmp not in dv.usable
-   else "password" if retype else "public" if out and t.confirm_public != out else "add" %}
+   else "password" if retype else "public" if out and out not in yes else "add" %}
 {% macro here(what) %}{{ " autofocus" if focus == what }}{% endmacro %}
 {% if shown %}<div class="adder" id="add-device">{% else %}
 <details class="adder" id="add-device">
@@ -54,7 +54,7 @@
         <option{{ " selected" if n == t.snmp }}>{{ n }}</option>{% endfor %}</select></label>
       <label class="in">Note (optional) <input name="note" value="{{ t.note }}"></label>
     </div>
-    {% if out %}<label class="check warn"><input type="checkbox" name="confirm_public" value="{{ out }}"{{ " checked" if t.confirm_public == out }}{{ here("public") }}> Send the credentials to <span class="mono">{{ out }}</span>, an address on the internet</label>{% endif %}
+    {% if out %}<label class="check warn"><input type="checkbox" name="confirm_public" value="{{ out }}"{{ " checked" if out in yes }}{{ here("public") }}> Send the credentials to <span class="mono">{{ out }}</span>, an address on the internet</label>{% endif %}
     </fieldset>
     {% if logins is defined and logins and logins.editable %}
     {# its config backup login (#552): optional, saved with the device #}

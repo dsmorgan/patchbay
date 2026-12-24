@@ -618,6 +618,21 @@ def seeded_page(signed_in, *names):
     return signed_in.get("/settings/devices").text
 
 
+def test_the_page_marks_a_possible_duplicate(engine, signed_in, dns):
+    from patchbay import db
+    from patchbay.config import load_settings
+    seeded_page(signed_in, "sw3", "sw5")
+    with db.connect(load_settings().db_path) as c:
+        heard(c, "core", "Gi0", "4gx1234567890")
+        protocols(c, {"sw3": "lldp", "4gx1234567890": "cdp"})
+        c.commit()
+    page = signed_in.get("/settings/devices").text
+    assert page.count('<span class="tag warn">possible duplicate</span>') == 2
+    assert page.count("May be the same device as ") == 2 and "maybe" not in page
+    # discovered neighbors come before the devices
+    assert page.index('id="h-neighbors"') < page.index('id="h-devices"')
+
+
 def test_dismiss_hides_its_own_neighbor(engine, signed_in, dns):
     names = ["sw 1", "sw-1", "sw(1", "\uc2a4\uc704", "\u30d7\u30ea"]
     page = seeded_page(signed_in, *names)

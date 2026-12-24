@@ -3,8 +3,10 @@
    hidden and disabled, so nothing is posted from them. Without a script, they are right for the
    login that the form first shows, and a refused save shows the form again with the picked one's.
    L: login_view.page. boxes: what to say and ask for each login. picked: a login's name, L.new,
-   or "" for none. t: what was typed before a refused save, and `focus`, the field to start in. #}
-{% macro login_pick(L, boxes, picked, model, list, t={}) %}
+   or "" for none. t: what was typed before a refused save, and `focus`, the field to start in.
+   own: the form's device, when it is on the list. A password that is entered here can go to other
+   devices of the login too, so each one on the internet has its box (login_view.confirm_public). #}
+{% macro login_pick(L, boxes, picked, model, list, t={}, own="") %}
 {% set now = boxes.get(picked, {}) %}
 {% set asks = ("name password optional" if picked == L.new else now.asks or "").split(" ") %}
 {% macro box(what) %}data-for="{{ what }}"{% if not (what.split(" ") | select("in", asks) | list) %} hidden{% endif %}{% endmacro %}
@@ -27,4 +29,9 @@
   <label class="in" {{ box("enable optional") }}><span>Enable password<span {{ box("optional") }}> (optional)</span></span>
     <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ off("enable optional") }}></label>
 </div>
+{% set all = (boxes.values() | map(attribute="asks") | join(" ")).split(" ") %}
+{% for name, address in L.ask_public | dictsort if name == own or "to:" ~ name in all %}
+{% set what = "password" if name == own else "to:" ~ name %}
+<label class="check" {{ box(what) }}><input type="checkbox" name="confirm_public" value="{{ address }}"{{ " checked" if address in (t.confirm_public or "").split() }}{{ off(what) }}> Send the password to {{ name }} at <span class="mono">{{ address }}</span>, an address on the internet</label>
+{% endfor %}
 {% endmacro %}

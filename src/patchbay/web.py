@@ -21,7 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 import httpx
@@ -3435,13 +3435,15 @@ def _login_change(request: Request, edit, back: str | None = None, form=None,
     """Save a change to the logins, then write the engine's files at once,
     so the engine needn't wait for the next poll. `back`: the setup wizard's
     screen that posted it (#358). A refusal answers with the page again, and
-    with `form`, the form as typed (#554)."""
+    with `form`, the form as typed (#554), which also has the yes for each
+    internet address (`_confirmed_public`)."""
     from . import config_backup
 
     settings = load_settings(read_db=False)
     try:
         with _saving_settings() as (conn, env):
-            settings_store.change_logins(conn, env, _author(request, settings), edit)
+            settings_store.change_logins(conn, env, _author(request, settings), _confirmed_public(
+                edit, (form or {}).get("confirm_public", ())))
             # the poll writes them too, and says why it can't. The change is
             # saved by now, so nothing here may turn the answer into an error
             try:
@@ -3461,16 +3463,17 @@ def _login_change(request: Request, edit, back: str | None = None, form=None,
                                               "Cache-Control": "no-store"})
 
 
-def _confirmed_public(edit, form: dict[str, list[str]]):
+def _confirmed_public(edit, confirmed: Iterable[str]):
     """`edit` of the logins, refused when it would send a password to a device
-    at an internet address that none went to before, without a yes for that
-    address (`confirm_public`, #673)."""
+    at an internet address that none went to before, unless that address is in
+    `confirmed`, the form's `confirm_public` (#673). Every save here that can
+    enter a login's password or give a device a login goes through this:
+    _login_change, _device_login_change, and devices_add."""
     from . import login_view
 
     def checked(doc, saved):
         new, entered = edit(doc, saved)
-        login_view.confirm_public(doc, saved, new, entered,
-                                  set(form.get("confirm_public", ())), Vault(environment()))
+        login_view.confirm_public(doc, saved, new, entered, set(confirmed), Vault(environment()))
         return new, entered
     return checked
 
@@ -3480,8 +3483,8 @@ def settings_logins(request: Request, form: dict = Depends(_login_editor)):
     """Add a config backup login, or with `old` and `rid`, change it."""
     from . import login_view
 
-    return _login_change(request, _confirmed_public(lambda doc, saved: login_view.save(
-        doc, saved, form, Vault(environment())), form), _back(form.get("next", [""])[0]), form)
+    return _login_change(request, lambda doc, saved: login_view.save(
+        doc, saved, form, Vault(environment())), _back(form.get("next", [""])[0]), form)
 
 
 @app.post("/settings/logins/delete")
@@ -3913,14 +3916,19 @@ def devices_credential_rotate(request: Request, _: None = Depends(_device_editor
                             "patchbay.")
 
 
+def _device_fields(form: Mapping[str, list[str]]) -> dict[str, str]:
+    """A device's form, each field stripped but a login's passwords (#552): a
+    space can be part of one. `confirm_public` keeps every address that it
+    has, with spaces between."""
+    return {k: v[0] if k in ("password", "enable") else
+            " ".join(v) if k == "confirm_public" else v[0].strip() for k, v in form.items()}
+
+
 async def _device_form(request: Request) -> dict[str, str]:
-    """The posted form, each field stripped but a login's passwords (#552): a
-    space can be part of one."""
     from urllib.parse import parse_qs
 
     body = (await _bounded_body(request)).decode("utf-8", "replace")
-    return {k: v[0] if k in ("password", "enable") else v[0].strip()
-            for k, v in parse_qs(body, keep_blank_values=True).items()}
+    return _device_fields(parse_qs(body, keep_blank_values=True))
 
 
 def _write_backup_files() -> None:
@@ -3974,7 +3982,8 @@ def _log_mismatch(request: Request, e: Exception, login: str, device: str) -> No
 
 def _refill(f: dict[str, str], fields: tuple[str, ...], **view) -> dict:
     """What a device's form needs to show again, with what was typed. Only
-    `fields` go back to the browser: never a password."""
+    `fields` go back to the browser: never a password. `retype` says that one
+    was there."""
     from . import login_view
 
     try:
@@ -3991,19 +4000,18 @@ def _refill(f: dict[str, str], fields: tuple[str, ...], **view) -> dict:
     except Exception as e:  # the message alone, with the way back
         logging.getLogger(__name__).warning("device form not refilled: %s", type(e).__name__)
         return {}
-    return {"typed": {k: f.get(k, "") for k in fields}, "dv": dv, "logins": logins, **view}
+    return {"typed": {k: f.get(k, "") for k in fields}, "dv": dv, "logins": logins,
+            "retype": bool(f.get("password") or f.get("enable")), **view}
 
 
 # a device's config backup login, on both of its forms: never a password
-LOGIN_FIELDS = ("login", "model", "login_name", "login_user")
+LOGIN_FIELDS = ("login", "model", "login_name", "login_user", "confirm_public")
 
 
 def _refill_device(f: dict[str, str], back: str | None, **view) -> dict:
-    """The add form again. A login's password never goes back to the page:
-    `retype` says that one was there."""
-    return _refill(f, ("host", "name", "address", "snmp", "note", "pick", "confirm_public",
-                       *device_form.MARKERS, *LOGIN_FIELDS), next=back,
-                   retype=bool(f.get("password") or f.get("enable")), **view)
+    """The add form again."""
+    return _refill(f, ("host", "name", "address", "snmp", "note", "pick",
+                       *device_form.MARKERS, *LOGIN_FIELDS), next=back, **view)
 
 
 @app.post("/settings/devices/add")
@@ -4072,13 +4080,20 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
             why = "That SNMP credential has no saved secret. Add a new one."
     login, vault = login_view.login_of(f), Vault(env)
     wants = bool(f.get("login"))        # a new login without a name is refused, not skipped
-
-    def with_login(doc: dict, saved) -> tuple[dict, dict]:
-        return login_view.give(doc, saved, entry["name"], f, vault)
+    # the credential goes to this address, and a login's password goes there and to the
+    # login's other devices: each one on the internet takes a yes for that very address (#673)
+    address, confirmed = entry["address"], f.get("confirm_public", "").split()
+    ask = [f"{address} is an address on the internet, and the device's credentials go to it. If "
+           "it is your device, select the box under the address"] if (
+               name_lookup.public(address) and address not in confirmed) else []
+    with_login = _confirmed_public(lambda doc, saved: login_view.give(
+        doc, saved, entry["name"], f, vault), [*confirmed, address])
     if why is None and wants:
         try:        # what the save checks again, before the engine is asked
             with_login({**doc, "devices": [*doc.get("devices", ()), entry]},
                        stored.login_secrets)
+        except login_view.Internet as e:
+            ask.append(e.why)
         except settings_view.Refused as e:
             _log_mismatch(request, e, login, entry["name"])
             why = f"Its config backup login: {str(e).removeprefix('Nothing was saved: ')}"
@@ -4086,13 +4101,8 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
             why = f"patchbay can't read the login's saved password. {e}"
     if why:
         return refused(409, f"Nothing was saved. {why}")
-    # the credential, and a login's password, go to this address: one on the
-    # internet takes a yes for that very address (#673)
-    address = entry["address"]
-    if name_lookup.public(address) and f.get("confirm_public") != address:
-        return refused(409, f"Nothing was saved. {address} is an address on the internet, and "
-                            "the device's credentials go to it. If it is your device, select "
-                            "the box under the address, and add it again.")
+    if ask:
+        return refused(409, f"Nothing was saved. {'. '.join(ask)}, and add the device again.")
 
     def edit(doc: dict) -> dict:
         # read again under the write lock: a change asked for since the check
@@ -4267,8 +4277,9 @@ def _device_login_change(request: Request, name: str, edit, heading: str,
 
     try:
         with _saving_settings() as (conn, env):
-            settings_store.change_logins(conn, env, _author(request, load_settings(read_db=False)),
-                                         edit)
+            settings_store.change_logins(
+                conn, env, _author(request, load_settings(read_db=False)), _confirmed_public(
+                    edit, (typed or {}).get("confirm_public", "").split()))
     except settings_view.Refused as e:
         _log_mismatch(request, e, (typed or {}).get("login", ""), name)
         return refused(409 if e.stale else 400, str(e), not e.stale)
@@ -4303,11 +4314,10 @@ def devices_login(request: Request, form: dict = Depends(_login_editor)):
     login's password again (ADR-0007)."""
     from . import login_view
 
-    # a space can be part of a password
-    f = {k: v[0] if k in ("password", "enable") else v[0].strip() for k, v in form.items()}
+    f = _device_fields(form)
     name = f.get("device", "")
-    return _device_login_change(request, name, _confirmed_public(lambda doc, saved: login_view.give(
-        doc, saved, name, f, Vault(environment())), form), "Login not saved", "login=saved", f)
+    return _device_login_change(request, name, lambda doc, saved: login_view.give(
+        doc, saved, name, f, Vault(environment())), "Login not saved", "login=saved", f)
 
 
 # Neighbors that switches hear and nothing monitors yet (#355). The add goes
