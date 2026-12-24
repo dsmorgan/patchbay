@@ -324,6 +324,10 @@ document.getElementById("review").addEventListener("click", async e => {
     <a href="{{ settings_url('backups') }}">Backups on Settings</a></div>
 </div>
 {% endif %}
+<section id="backups" class="opsline">
+  <h2 style="margin-bottom: 0.2rem">Backups</h2>
+  {% include "_backup_now.html" %}
+</section>
 {% if update %}
 <div id="version" data-live style="margin: 0.8rem 0; max-width: 62ch">
   <h2 style="margin-bottom: 0.2rem">Version</h2>

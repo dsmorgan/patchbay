@@ -371,7 +371,8 @@ Three settings, under **Backups** on **Settings**:
   keeps all of them. Each backup is as large as the database.
 
 The pruning removes only files with the `scheduled-<time>.db` name. It never removes
-a backup that an upgrade took (`pre-upgrade-*`) or a file that you wrote with
+a backup that an upgrade took (`pre-upgrade-*`), one that **Back up now** made
+(`on-demand-*`), or a file that you wrote with
 `patchbay backup`. A backup never goes to `PATCHBAY_SNAPSHOT_DELIVER_DIR`, because
 that directory is meant for a sync client: if the delivery directory holds the
 backup folder, the backup fails and says so.
@@ -379,11 +380,25 @@ backup folder, the backup fails and says so.
 **Settings** shows when the last backup ran, its size, and whether it failed. A
 failed backup also shows on **Ops**, and never fails a poll. With sign-in on,
 **Settings** links to **Download a backup**, which lists the scheduled backups, the
-ones an upgrade took, and the files that `patchbay backup` named itself
+ones that **Back up now** made, the ones an upgrade took, and the files that `patchbay backup` named itself
 (`patchbay-*.db`), and says what the file holds, that you need the key file to restore
 the credentials, and when TLS is off. With sign-in off, patchbay offers no download:
 copy the files from `data/backups/`. See
 [Back up and restore](deployment.md#back-up-and-restore).
+
+#### Back up now
+
+**Back up now** on **Ops**, and on the last screen of setup, makes a backup at once,
+`on-demand-<UTC time>.db` in the same folder. It takes a signed-in session, and it
+works with scheduled backups off. It doesn't count as the day's scheduled backup.
+
+patchbay keeps the newest three of these and the first one of each of the last seven
+days, so selecting the button several times never removes a scheduled backup or one
+from an earlier day. There is no setting for this.
+
+The page says so when it makes no backup: another one is running, the disk is
+full or would have less than 64 MiB left, patchbay can't write to the folder, or the
+folder is inside `PATCHBAY_SNAPSHOT_DELIVER_DIR`.
 
 ### Update check
 

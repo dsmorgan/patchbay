@@ -1,7 +1,7 @@
-{# The way to a backup (#341, #542): the top of the Backups card on Settings, and in the status
-   where the setup wizard shows it. #}
+{# The way to a backup (#341, #542): the top of the Backups card on Settings. #}
     {% if backups.signed_in %}
-    <p><a href="/backups">Download a backup</a>{% if backups.count %} ({{ backups.count }} in the folder){% endif %}</p>
+    <p><a href="/backups">Download a backup</a>{% if backups.count %} ({{ backups.count }} in the folder){% endif %},
+      or <a href="/ops#backups">make one now on Ops</a>.</p>
     {% else %}
     <p>Sign-in is off, so patchbay offers no download. The backups are in the
       <span class="mono">backups</span> folder of the data directory.</p>

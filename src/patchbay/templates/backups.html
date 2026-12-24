@@ -10,7 +10,7 @@ reverse proxy or with <span class="mono">PATCHBAY_TLS=direct</span>.</p>
 {% endif %}
 <p style="max-width: 70ch">A backup is a copy of patchbay's database. It holds your settings, your
 data sources' credentials and your webhook URLs (encrypted with the key file), the key that signs
-sessions, and the history of your configs. Treat it like a password.</p>
+sessions, your password (hashed), and the history of your configs. Treat it like a password.</p>
 <p style="max-width: 70ch">To restore the credentials, you also need the key file,
 <span class="mono">{{ key_file }}</span>, which is <strong>not</strong> in the backup. Without it a
 restore brings back everything else, and you enter the credentials again. See
@@ -23,7 +23,7 @@ somewhere else.</p>
 <div class="scroll"><table>
   <tr><th>file</th><th>kind</th><th>taken</th><th>size</th><th></th></tr>
   {% for b in backups %}
-  <tr><td class="mono">{{ b.name }}</td><td>{{ b.kind_text }}</td><td>{{ b.when }}</td>
+  <tr><td class="mono">{{ b.name }}</td><td>{{ b.kind_text }}{% if b.early %}<br><strong>from before you set anything up</strong>{% endif %}</td><td>{{ b.when }}</td>
     <td>{{ b.size | size }}</td>
     <td><a href="/backups/download?name={{ b.name | urlencode }}" download>Download</a></td></tr>
   {% endfor %}

@@ -1,0 +1,35 @@
+{# Back up now (#698), on Ops and on the last screen of setup (`in_setup`), from web._backup_now_view
+   as `backup_now`. A plain form, so it works without a script. Setup never offers a backup that
+   lacks what was set up, such as the one that the first poll makes. #}
+{% set b = backup_now %}
+{% set newest = b.newest if b else none %}
+{% if not b %}
+<p class="warn">patchbay can't read its database. Reload this page in a minute.</p>
+{% elif not b.signed_in %}
+<p class="help">Sign-in is off, so patchbay makes and offers no backup here. Run
+  <span class="mono">patchbay backup {{ b.dir }}/</span> in the container instead.</p>
+{% else %}
+{% if b.problem %}<p role="alert" class="warn" style="color: var(--warn)">⚠ {{ b.problem }}</p>
+{% elif b.made %}<p role="status" style="color: var(--ok)">Backup made.</p>{% endif %}
+{% if in_setup and not (newest and newest.holds == "all") %}
+<p class="help"><strong>There is no backup yet that has everything you set up.</strong> Select
+  <strong>Back up now</strong> to make one.</p>
+{% elif not newest %}
+<p class="help">There is no backup yet.</p>
+{% else %}
+<p class="help">Newest backup: made {{ newest.when }}, {{ newest.ago }} ago ({{ newest.kind_text }},
+  {{ newest.size | size }}).
+  {% if newest.holds == "all" %}It has every change that you made to your settings, devices, and password so far.
+  {% elif newest.holds == "some" %}<strong>It lacks your latest changes to the settings, devices, or password.</strong>
+  {% elif newest.holds == "none" %}<strong>It's from before you set anything up.</strong>{% endif %}
+  <a href="/backups">Download a backup</a></p>
+{% endif %}
+<form method="post" action="/backups/now">
+  {% if in_setup %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  <button type="submit" class="go">Back up now</button>
+</form>
+<p class="help muted">A backup holds your password, settings, devices, and history, and your saved
+  credentials, encrypted. It doesn't hold the key file that decrypts them, or the engines' graphs and
+  config repository.{% if b.mode == "off" and not in_setup %} Scheduled backups are off, so patchbay makes one only when you
+  ask. <a href="{{ settings_url('backups') }}">Turn them on in Settings</a>.{% endif %}</p>
+{% endif %}

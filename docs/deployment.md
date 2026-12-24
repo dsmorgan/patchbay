@@ -251,8 +251,12 @@ docker compose cp config-backup:/home/oxidized/.config/oxidized/repo configs-bac
 To put it back, for example on a new host after a restore, copy the `repo`
 folder into the engine's folder, and restart the engine. It gives the files
 back to its own user when it starts Oxidized, and that start needs a device
-in the list. Until then patchbay may not be able to read the copy. A copy over
-an existing `repo` merges with it instead of replacing it:
+in the list. Until then patchbay may not be able to read the copy.
+
+**The copy replaces the history that's there.** If the engine already has a
+`repo`, its history goes back to where the copy ends, and the commits made since
+are lost. To keep them, first copy the current `repo` out to another folder, as
+above:
 
 ```sh
 docker compose cp configs-backup/repo config-backup:/home/oxidized/.config/oxidized/
@@ -557,7 +561,14 @@ the answer there until you finish.
    The screen asks you to confirm that you saved
    it, and has the switch for [scheduled backups](#scheduled-backups), which
    is on: one backup a day into the `backups` folder of the `data` volume
-   (`/data/backups` in the container). **Finish setup** takes you to the map.
+   (`/data/backups` in the container).
+
+   When you have everything set up, select **Back up now**, and then **Download
+   a backup**. The backup has your password, devices, and settings, so with the
+   key file it restores the install. If you change something afterward, the
+   screen says that no backup has everything yet: make another one. The poller's
+   first backup can be from before you set anything up, so the screen doesn't
+   offer it. **Finish setup** takes you to the map.
 
 ### Set up with a UniFi controller
 
@@ -1495,7 +1506,12 @@ read by a sync client. Encrypt a backup before it leaves your control.
 
 ### Back up
 
-Run the command inside the container. It runs as uid 10001, the owner of
+With sign-in on, select **Back up now** on **Ops**, under **Backups**, and then
+**Download a backup**. **Ops** says when the newest backup was made, and whether
+it has your latest changes. [Back up now](configuration.md#back-up-now) has the
+details.
+
+To back up from the command line, or with sign-in off, run the command inside the container. It runs as uid 10001, the owner of
 `/data`, and the stack keeps running:
 
 ```sh
@@ -1538,8 +1554,8 @@ holds `compose.yaml`.
 
 patchbay backs up its database every day, so you need no cron job. The poller
 writes `scheduled-<UTC time>.db` into `data/backups/` at 03:00 in the container's
-`TZ`, keeps the newest seven, and never removes a backup that an upgrade took or
-one that you wrote with `patchbay backup`. A new install has it on. On an
+`TZ`, keeps the newest seven, and never removes a backup that an upgrade took,
+one that **Back up now** made, or one that you wrote with `patchbay backup`. A new install has it on. On an
 upgraded install, **Ops** asks "Turn on scheduled backups?" first. **Settings**,
 under **Backups**, sets the time and the number to keep, shows when the last
 backup ran and how big it was, and, when you sign in, links to **Download a
