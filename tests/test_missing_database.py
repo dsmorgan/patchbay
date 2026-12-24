@@ -171,6 +171,16 @@ def test_a_start_that_cannot_make_the_database_says_why(clean_env, tmp_path, mon
     assert "database or disk is full" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("command", [["web"], ["poller"], ["poll"], ["show", "devices"]])
+def test_a_start_without_the_data_folder_names_it(clean_env, tmp_path, capsys, command):
+    folder = tmp_path / "data"
+    clean_env.setenv("PATCHBAY_DB", str(folder / "test.db"))
+    assert cli.main(command) == 1
+    err = capsys.readouterr().err
+    assert f"the folder {folder} doesn't exist" in err and db.MISSING_TEXT not in err
+    assert not folder.exists()
+
+
 @pytest.mark.parametrize("stack", [True, False])
 def test_the_two_services_start_together_on_an_empty_folder(tmp_path, stack):
     """Each through its own start, in processes of their own."""

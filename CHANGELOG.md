@@ -8,15 +8,6 @@ put.
 
 ## [Unreleased]
 
-### Added
-- With single sign-on and no `PATCHBAY_OIDC_ALLOWED`, every account at the identity provider can sign in. `patchbay web` now logs a warning about it at startup, and **Ops** shows one. (#716)
-
-### Changed
-- Only starting up creates the database. A running service reports a missing one with `503` on every page and in the log, and goes on when the file is back. To begin with a new database, restart patchbay. (#716)
-
-### Fixed
-- When a reverse proxy doesn't pass on the browser's host name, the refusal of a form now says which header the proxy must send, and the configuration guide has the lines for nginx. When `X-Forwarded-Host` holds several names, patchbay takes the first. (#716)
-
 ## [0.50.0] — 2026-12-23
 
 ### Added

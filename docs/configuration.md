@@ -588,10 +588,11 @@ install whose env file sets a password (`PATCHBAY_PASSWORD_HASH` or
 Its database still waits for a password of its own, so if that variable
 later leaves the env file, the install starts in setup mode, not open.
 
-Only starting up creates the database. If the file goes missing while patchbay
-runs, every page answers `503` and says so, and polls fail, until you put it
-back or restart the web service and the poller. A restart with no database
-makes a new one, which in the stack begins setup.
+A running service never creates the database: only its start does, or a command
+that you run, such as `patchbay show`. If the file goes missing while patchbay
+runs, every page behind sign-in answers `503` and says so, and polls fail, until
+you put it back or restart the web service and the poller. A restart with no
+database makes a new one, which in the stack begins setup.
 
 Each start in setup mode makes a setup code, such as `4F7K-92QM`, and prints
 it in the log with the address:

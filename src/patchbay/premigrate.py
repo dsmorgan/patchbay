@@ -733,6 +733,9 @@ def prepare(path: str, what: str, *, create: bool = True,
         return _refused(what, start)
     # A database that exists and counts as new may be one that a peer is making
     # right now, so a command that makes none waits for the lock too.
+    if start.kind == "new" and create and not os.path.isdir(directory):
+        return _fail(what, f"can't create the database: the folder {directory} doesn't "
+                           "exist. Create it, or mount it, and start again.")
     new = (start.kind == "new" and os.path.isdir(directory)
            and (create or os.path.exists(path)))
     if not (start.is_upgrade or start.damaged or unreadable or new or cut_off):
