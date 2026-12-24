@@ -570,8 +570,8 @@ def test_the_overview_says_that_a_device_gives_no_details(client, stack, monkeyp
             {"hostname": "nas1", "sysName": "nas1", "os": "dsm"}])
         c.commit()
     page = client.get("/").text
-    assert text(page).count("but it gives no details over SNMP") == 1
-    assert "but it gives no details" in page.split("/device/sw1")[1].split("</tr>")[0]
+    assert text(page).count("up · gives no details over SNMP") == 1      # also right for "down"
+    assert "gives no details" in page.split("/device/sw1")[1].split("</tr>")[0]
 
 
 def test_a_community_that_reads_too_little_is_corrected_on_the_same_form(client, stack, monkeypatch):

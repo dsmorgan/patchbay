@@ -4094,7 +4094,7 @@ SNMP_USES = {"v2c": (), "noAuthNoPriv": ("user", "level"),
 
 # what an add form keeps while you add a credential for it (#695): the device, and the
 # credential that it had, `again`. No secret
-AGAIN = ("again", "name", "address", "note", "login", "model")
+AGAIN = ("again", "name", "address", "note", "login", "model", "login_name", "login_user", "snmp")
 
 
 def _add_again(device: Mapping[str, str]) -> dict[str, str]:

@@ -2,6 +2,7 @@
 wording that was wrong (#700). Every name, address, and secret is invented."""
 
 import dataclasses
+import re
 import socket
 import ssl
 import threading
@@ -12,8 +13,9 @@ import pytest
 from patchbay import alert_view, db, source_check, wizard
 from patchbay.config import load_settings
 from tests.page_forms import forms
+from tests.test_devices import DEVICE
 from tests.test_neighbors import device, heard
-from tests.test_setup_flow import added, text
+from tests.test_setup_flow import add, added, says_nothing, text, v3_credential
 from tests.test_setup_flow import send as send_form
 from tests.test_unifi_setup import (CONTROLLER, PASSWORD, USER, answer, connect,  # noqa: F401
                                     engine_api, send, unifi)
@@ -73,6 +75,24 @@ def test_setup_asks_before_a_button_drops_an_unsaved_form(client, stack):
     assert """e.target.matches('form[action="/backups/now"]')""" in page
     assert '(go === "next" || go === "finish")' in page
     assert "so the backup won't have it. Back up" in page
+
+
+def test_a_refused_credential_beside_add_it_again_keeps_the_pick(client, stack, monkeypatch):
+    v3_credential(client, level="noAuthNoPriv")
+    says_nothing(monkeypatch, stack)
+    r = add(client, back="", **{**DEVICE, "snmp": "core"})
+    r = send_form(client, r.text, "/settings/devices/remove")
+    stack.nothing = False
+    r = send_form(client, r.text, "/settings/devices/remove")
+    kept = forms(r.text, "/settings/devices/credential")[0].fields
+    assert kept["add_snmp"] == "core" and "add_login_name" in kept
+    # the script that carries your edits along; no test here runs it
+    assert """device.elements.namedItem(kept.name.slice(4))""" in r.text
+    r = send_form(client, r.text, "/settings/devices/credential", name="better", version="v3",
+                  user="monitor", level="authPriv", auth_password="authCANARY1",
+                  privacy_password="short")
+    assert r.status_code == 400 and "authCANARY1" not in r.text
+    assert re.search(r'<option value="core" selected>', r.text)
 
 
 @pytest.mark.parametrize("listed, claimed", [([], False), ([{"hostname": "sw1"}], True)])
