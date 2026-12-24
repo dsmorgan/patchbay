@@ -317,17 +317,18 @@ here, and everything on these screens is on Settings too.</p>
 </style>
 {% if readable %}{% include "_settings_script.html" %}{% endif %}
 <script>
-// Next and Finish would drop a controller or source form that isn't saved: ask first (#700)
+// Next, Finish, and Back up now would drop a controller or source form that isn't saved: ask first (#700)
 (() => {
   const forms = "#controller-form, form.ed.source";
   document.addEventListener("input", e => e.target.closest?.(forms)?.setAttribute("data-unsaved", ""));
   document.addEventListener("submit", e => {
-    const go = e.submitter?.value;
-    if (!e.target.matches(".wnav") || go !== "next" && go !== "finish") return;
+    const go = e.submitter?.value, backup = e.target.matches('form[action="/backups/now"]');
+    if (!backup && !(e.target.matches(".wnav") && (go === "next" || go === "finish"))) return;
     const form = [...document.querySelectorAll(forms)].find(f => f.hasAttribute("data-unsaved"));
     if (!form) return;
     const what = form.id === "controller-form" ? "The controller" : form.querySelector("p b").textContent.replace(/\.$/, "");
-    if (!confirm(`${what} isn't saved. ${go === "finish" ? "Finish setup" : "Go on"} without it?`)) e.preventDefault();
+    const ask = backup ? ", so the backup won't have it. Back up" : go === "finish" ? ". Finish setup" : ". Go on";
+    if (!confirm(`${what} isn't saved${ask} without it?`)) e.preventDefault();
   });
 })();
 </script>

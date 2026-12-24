@@ -67,6 +67,14 @@ def test_devices_with_only_a_controller_asks_for_no_credential_first(client, sta
     assert "To also monitor a device over SNMP, add an SNMP credential" in page
 
 
+def test_setup_asks_before_a_button_drops_an_unsaved_form(client, stack):
+    # the asking is the page's script, which no test here runs: this says which buttons it covers
+    page = client.get(wizard.path("finish")).text
+    assert """e.target.matches('form[action="/backups/now"]')""" in page
+    assert '(go === "next" || go === "finish")' in page
+    assert "so the backup won't have it. Back up" in page
+
+
 @pytest.mark.parametrize("listed, claimed", [([], False), ([{"hostname": "sw1"}], True)])
 def test_pins_match_dns_only_when_there_is_a_device(client, stack, monkeypatch, listed, claimed):
     from patchbay import pins
