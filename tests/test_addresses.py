@@ -175,14 +175,6 @@ def test_no_rows_reads_nothing(conn, monkeypatch):
     assert addresses.for_endpoints(conn, []) == {}
 
 
-def test_a_database_without_the_table_lists_what_it_has(conn):
-    """The MCP server opens the database without migrating it: one from
-    before #579 has no nic_addresses, and the lists read the rest."""
-    conn.execute("DROP TABLE nic_addresses")
-    pdb.save_sightings(conn, source="opnsense", kind="arp", rows=[(VM, "192.0.2.21")])
-    assert [a["ip"] for a in addresses.Book(conn).for_mac(VM)] == ["192.0.2.21"]
-
-
 # --- shown, never judged -----------------------------------------------------
 
 # the modules that may name the table: its schema and writer, the

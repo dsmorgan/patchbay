@@ -9,10 +9,8 @@ lists use), `address_sightings` (the ones drift judges, #198), and the
 endpoint rows, so each address says which sources report it.
 
 It only reads, and nothing here feeds drift, placement, the maps, or a
-count: those read endpoints and address_sightings as before. The MCP server
-opens the database without migrating it, so a table that an older release
-didn't make reads as empty. Link-local addresses are never listed
-(`db.shown_address`).
+count: those read endpoints and address_sightings as before. Link-local
+addresses are never listed (`db.shown_address`).
 """
 
 from __future__ import annotations
@@ -25,11 +23,6 @@ from . import db
 from .normalize import canon_mac
 
 FAMILY = {4: "IPv4", 6: "IPv6"}
-
-
-def _has(conn: sqlite3.Connection, table: str) -> bool:
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-                        (table,)).fetchone() is not None
 
 
 class Book:
@@ -50,11 +43,10 @@ class Book:
 
         # canonical MAC -> address -> {"sources": set, "nic", "last_seen"}
         self.by_mac: dict[str, dict[str, dict]] = {}
-        if _has(conn, "nic_addresses"):
-            for r in conn.execute(
-                    "SELECT mac, ip, how, source, nic, last_seen FROM nic_addresses"):
-                self._add(r["mac"], r["ip"], f"{r['source']} {r['how']}", r["last_seen"],
-                          r["nic"])
+        for r in conn.execute(
+                "SELECT mac, ip, how, source, nic, last_seen FROM nic_addresses"):
+            self._add(r["mac"], r["ip"], f"{r['source']} {r['how']}", r["last_seen"],
+                      r["nic"])
         # ip -> its holder's canonical MAC
         held = {db.shown_address(ip): canon_mac(h["mac"])
                 for ip, h in address_holders(conn).items()}

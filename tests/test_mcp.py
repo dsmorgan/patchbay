@@ -940,8 +940,8 @@ def test_device_says_when_the_vlans_were_backed_up(mcp_client, demo_db):
     _seed(demo_db, ("UPDATE config_backups SET backed_up_at = NULL WHERE device = 'core1'", ()))
     unknown = vlans("core1")["1/0/1"]
     assert unknown["config_backed_up_at"] is None and unknown["config_backup_old"]
-    # a database from before the table: no time, no error
-    _seed(demo_db, ("DROP TABLE config_backups", ()))
+    # no backup recorded for the device: no time, no error
+    _seed(demo_db, ("DELETE FROM config_backups", ()))
     unknown = vlans("edge1")["e1/0/2"]
     assert unknown["config_backed_up_at"] is None and unknown["config_backup_old"]
     assert not vlans("fw1")["vmx2"]["config_backup_old"]
@@ -1097,9 +1097,8 @@ def test_guests_and_endpoints_list_every_address(mcp_client, demo_db):
     core = _call(mcp_client, "device", {"name": "core1", "port": "1/0/1"})
     eps = {e["mac"]: e for p in core["ports"] for e in p["endpoints"]}
     assert all(e["addresses"] for e in eps.values())
-    # a database from before #579, which the MCP server never migrates,
-    # answers with the addresses it has
-    _seed(demo_db, ("DROP TABLE nic_addresses", ()))
+    # with no further addresses reported, it answers with the ones it has
+    _seed(demo_db, ("DELETE FROM nic_addresses", ()))
     guest = next(g for g in _call(mcp_client, "device", {"name": "hyp1"})["guests"]
                  if g["name"] == "vm-web1")
     assert [a["ip"] for a in guest["addresses"]] == ["198.51.100.11"]

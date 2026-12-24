@@ -1054,9 +1054,6 @@ def port_counters(conn: sqlite3.Connection, device: str, iface: str, *,
     at = now() if at is None else at
     since = at - max(COUNTER_WINDOWS.values())
     cols = ", ".join(RATE_COUNTERS)
-    have = {r[1] for r in conn.execute("PRAGMA table_info(rate_history)")}
-    if not set(RATE_COUNTERS) <= have:    # a database from before #64
-        return {}
     rows = conn.execute(
         f"SELECT ts, {cols} FROM rate_history WHERE device = ? AND interface = ? "
         "AND ts <= ? ORDER BY ts DESC LIMIT 1", (device, iface, since)).fetchall()
