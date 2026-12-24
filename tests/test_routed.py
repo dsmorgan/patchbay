@@ -910,7 +910,9 @@ def test_inactive_statuses_match_the_rails_in_any_case(conn, status):
     hid = dev(conn, "hyp1", role="hypervisor")
     iface(conn, hid, "vmk0", ip="192.0.2.9")
     off = pdb.upsert_device(conn, name="sleeper9", source="test", role="vm",
-                            parent="hyp1", status=status)
+                            parent="hyp1")
+    # as an earlier release stored it: upsert_device takes only its own words (#717)
+    conn.execute("UPDATE devices SET status = ? WHERE id = ?", (status, off))
     iface(conn, off, "Network adapter 1", mac="00:00:5e:00:53:90")
     conn.execute("INSERT INTO vnic_vlans (mac, vid, portgroup, source) "
                  "VALUES ('00:00:5e:00:53:90', 20, 'servers', 'test')")
