@@ -570,6 +570,58 @@ def known_as(name: str, row: Mapping[str, Any], resolve: Callable[[str], str]) -
     return resolve(str(row.get("sysName") or name))
 
 
+def unread(conn: sqlite3.Connection, stored: store.Stored, settings: Any,
+           overdue: bool = False) -> dict[str, list[str]]:
+    """The devices on Settings that patchbay has yet to read, by name, so that
+    the Overview and the map can say why they aren't there (#727): "waiting" for
+    a poll, "failing" when the engine's polls fail or have stopped (`overdue`),
+    and "problem" when Settings > Devices says why. A paused device, one for
+    config backups only, and an install without a managed engine have none."""
+    out: dict[str, list[str]] = {"waiting": [], "failing": [], "problem": []}
+    if not managed(settings):
+        return out
+    have, new = engine_devices(conn) or {}, just_added(conn)
+    refused, adds = _refusals(conn), _refusals(conn, BUSY_KEY)
+    resolve = chosen_roles.resolver(conn)
+    source = next(m.source for m in settings.managed if m.role == "monitor")
+    failing = overdue or db.poll_times(conn).get(source, {}).get("ok") is False
+    now, grace = db.now(), max(FIRST_POLL_GRACE, 2 * settings.poll_interval)
+    for d in stored.doc.get("devices", ()):
+        if "snmp" not in d or d.get("polling") == "paused":
+            continue
+        name = d["name"]
+        mine = new.get(name_key(name))
+        # an older list can have the device as it was before you added it again
+        there = None if mine is not None else have.get(name_key(name))
+        # another source can know it by its address before the engine names it
+        record = conn.execute(
+            "SELECT role FROM devices WHERE source != 'inference' AND (name = ? OR mgmt_ip = ?) "
+            "ORDER BY role IS NULL",
+            (known_as(name, there or {}, resolve), d.get("address"))).fetchone()
+        if record is not None and record[0]:
+            continue        # it's on the page
+        up = there is not None and there.get("status") in (1, True, "1")
+        never = (there is not None and not up and "last_polled" in there
+                 and not there["last_polled"])
+        if (mine or {}).get(NOTHING) or there is not None and (
+                gave_nothing(there) or not up and not never):
+            out["problem"].append(name)
+            continue
+        if not never and (record is not None or there is not None):
+            continue        # read: of a kind that the map doesn't draw, or stored under another name
+        entry = adds.get(name, {})
+        done = entry.get("done") if isinstance(entry.get("found"), dict) else None
+        if there is None and mine is None and name in refused:
+            out["problem"].append(name)
+        elif failing:
+            out["failing"].append(name)
+        elif now - done >= grace if isinstance(done, (int, float)) else never:
+            out["problem"].append(name)
+        else:
+            out["waiting"].append(name)
+    return out
+
+
 def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
          settings: Any, signed_in: bool, env: Mapping[str, str]) -> dict[str, Any]:
     """The Devices section of Settings: no secret, only whether one is saved."""
