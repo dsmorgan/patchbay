@@ -451,6 +451,8 @@ not.
 
 ## Serving the UI
 
+For the steps, see [Use HTTPS or a reverse proxy](deployment.md#use-https-or-a-reverse-proxy).
+
 ### TLS
 
 | Variable | Default | Meaning |
