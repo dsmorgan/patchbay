@@ -481,6 +481,36 @@ for example `PATCHBAY_ALLOWED_HOSTS=patchbay.example.net`, and restart the
 your browser, and `/ops` shows a warning saying so.
 [configuration.md](configuration.md#allowed-hosts) covers reverse proxies.
 
+### Reset a lost password
+
+If you set the password on the setup page or on **Settings**, patchbay stores
+its hash in the database. To replace it, run this where `compose.yaml` is:
+
+```sh
+docker compose exec patchbay patchbay access set-password
+```
+
+With Podman:
+
+```sh
+podman exec -it patchbay patchbay access set-password
+```
+
+For a [rootful install](podman.md#rootful-install), put `sudo` first. The
+command asks for the new password twice, and signs everyone out. You don't need
+to restart anything.
+
+If the command names `PATCHBAY_PASSWORD_HASH`, `PATCHBAY_PASSWORD`, or
+`PATCHBAY_AUTH` and refuses, sign-in comes from the environment: `/data/.env`,
+or the service's own settings, such as `compose.override.yaml`. patchbay ignores
+the stored password then. Change or remove the variable there, and apply the
+change: `docker compose restart patchbay` for `/data/.env`, or
+`docker compose up -d` for the override.
+`docker compose exec patchbay patchbay hash-password` prints a new
+`PATCHBAY_PASSWORD_HASH` line. In `compose.override.yaml`, write each `$` in
+the hash as `$$`. With `PATCHBAY_AUTH=oidc`, reset the password at your sign-in
+provider.
+
 ## Finish the setup
 
 On its first start, the monitoring engine sets itself up for patchbay: it
@@ -771,7 +801,99 @@ discover (cables to dumb devices, patch panels, internet connections) on the
 lists what you can add. To load them all from a file instead, see
 [The settings file](configuration.md#the-settings-file).
 
+## Use HTTPS or a reverse proxy
+
+patchbay serves plain HTTP at first: anyone who can watch your network traffic
+can read your password and what the pages show. To use HTTPS, choose one of the
+two ways below. The commands are for Docker Compose, where `compose.yaml` is.
+If your `compose.override.yaml` already has a `patchbay` service, such as for a
+[plugin](#install-a-plugin), add these keys to it. In place of `patchbay: *plugins`,
+write `patchbay:` with `<<: *plugins` under it.
+
+### patchbay's own TLS
+
+1. Put your certificate chain and private key, in PEM format, in the `data`
+   volume. Both commands give the file to uid 10001, with mode 600:
+
+   ```sh
+   docker compose run --rm --no-deps -T --entrypoint sh patchbay \
+     -c 'umask 077; mkdir -p /data/tls; cat > /data/tls/fullchain.pem' < fullchain.pem
+   docker compose run --rm --no-deps -T --entrypoint sh patchbay \
+     -c 'umask 077; mkdir -p /data/tls; cat > /data/tls/privkey.pem' < privkey.pem
+   ```
+
+1. Add this to `compose.override.yaml`, and run `docker compose up -d`:
+
+   ```yaml
+   services:
+     patchbay:
+       environment:
+         PATCHBAY_TLS: direct
+         PATCHBAY_TLS_CERT: /data/tls/fullchain.pem
+         PATCHBAY_TLS_KEY: /data/tls/privkey.pem
+   ```
+
+Open `https://<name>:8113`. To renew, run the two commands again: patchbay loads
+the new files within about a minute.
+
+### A reverse proxy
+
+This example runs [Caddy](https://caddyserver.com/) beside patchbay.
+
+1. In the `.env` beside `compose.yaml`, set `PATCHBAY_BIND=127.0.0.1`, so that
+   the network can't reach the plain HTTP port.
+1. Create `Caddyfile`, with your name for patchbay:
+
+   ```text
+   patchbay.example.net {
+       tls internal
+       reverse_proxy patchbay:8080
+   }
+   ```
+
+   `tls internal` signs the certificate with Caddy's own authority, which your
+   browser doesn't trust until you add it. For a public name that Caddy can get
+   a certificate for, delete the line.
+1. Add this to `compose.override.yaml`, and run `docker compose up -d`:
+
+   ```yaml
+   services:
+     caddy:
+       image: caddy:2
+       ports: ["80:80", "443:443"]
+       volumes:
+         - ./Caddyfile:/etc/caddy/Caddyfile:ro
+         - caddy_data:/data
+       restart: unless-stopped
+
+   volumes:
+     caddy_data:
+   ```
+
+With another proxy:
+
+- Pass on the browser's `Host` header, and set `X-Forwarded-Proto`. See
+  [Behind a reverse proxy](configuration.md#behind-a-reverse-proxy).
+- Serve patchbay at the root of a name. A sub-path, such as `/patchbay/`,
+  doesn't work.
+- For [restore on the setup page](#restore-on-a-new-host-from-the-setup-page),
+  allow large uploads. nginx stops at 1 MB unless you raise
+  `client_max_body_size`.
+
+MCP clients use `https://<name>/mcp`, with your port if it isn't 443, and must
+trust the certificate.
+
+### If a request is refused
+
+- `400`, `host not allowed`: `PATCHBAY_ALLOWED_HOSTS` is set, and the name that
+  you used isn't in it. Add the name. See
+  [Allowed hosts](configuration.md#allowed-hosts).
+- `403`, `cross-origin request rejected`: a form arrived with a host name other
+  than the one in your browser. Make the proxy pass on `Host`, with the port.
+
 ## Troubleshoot
+
+If you forgot the password, [reset it](#reset-a-lost-password). For `400` or `403` behind HTTPS or a proxy, see [If a request is refused](#if-a-request-is-refused).
 
 Each level needs less of patchbay to work than the one before it. Start at
 the first and go down only as far as you need.
