@@ -5,13 +5,14 @@ on 127.0.0.1, the engine a recording fake, and everything in both is invented.""
 import json
 import re
 import shutil
+import ssl
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from patchbay import attention, db, managed, stack_health, wizard
+from patchbay import attention, db, managed, source_check, stack_health, wizard
 from patchbay.config import load_settings
 from tests.page_forms import forms
 from tests.test_setup_flow import text
@@ -287,6 +288,13 @@ def test_a_login_in_the_address_never_comes_back(client, stack, unifi, go, schem
     assert "in their own fields" in r.text
     assert forms(r.text, FORM)[0].fields["address"] == scheme + host
     assert unifi.sign_ins == 0 and not load_settings().unifi_url
+
+
+def test_a_certificate_that_the_controller_signed_leads_to_the_usual_choice():
+    e = ssl.SSLCertVerificationError("self-signed certificate")
+    said = source_check.explain("unifi", e, "UniFi")
+    assert said.index("off: accept any certificate") < said.index("on, with a CA file")
+    assert "nothing proves which server gets the password" in said
 
 
 def test_a_failed_poll_is_said_in_plain_words(client, stack, unifi):

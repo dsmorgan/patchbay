@@ -222,10 +222,16 @@ def explain(name: str, e: BaseException, title: str) -> str:
         return "The server answered, and refused the credential."
     if "SSLCertVerificationError" in kinds or any(
             "CERTIFICATE_VERIFY_FAILED" in str(c) for c in chain):
-        return ("patchbay doesn't trust the server's certificate. If the server signed it itself, "
-                "as most do at home, pick off: accept any certificate, under Certificate check. "
-                "Then nothing proves which server gets the credential. To keep the check, pick "
-                "on, with a CA file, and enter the name that's in the certificate.")
+        if name == "unifi":     # it signs its own unless someone changed that (#687)
+            return ("patchbay doesn't trust the controller's certificate. Most controllers at "
+                    "home sign their own: under Certificate check, pick off: accept any "
+                    "certificate. Then nothing proves which server gets the password. To keep "
+                    "the check, pick on, with a CA file, and enter the name that's in the "
+                    "certificate.")
+        return ("patchbay doesn't trust the server's certificate. Enter the name that's in the "
+                "certificate, and under Certificate check, pick on, with a CA file, for the CA "
+                "that signed it. If it is self-signed and you have no CA file, pick off: accept "
+                "any certificate. Then nothing proves which server gets the credential.")
     if "SSLError" in kinds or any("[SSL" in str(c) for c in chain):
         return "The server doesn't answer with HTTPS there. Check the port, and http or https."
     if "TimeoutException" in kinds or "TimeoutError" in kinds:
