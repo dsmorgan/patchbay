@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .. import db, limits, source_kinds
+from .. import db, limits, passed_on, source_kinds
 from ..ports import link_rate, rated_speed
 from ..sources import SOURCES
 from ..words import counted
@@ -833,6 +833,7 @@ class LibreNmsCollector:
 
         links = fetched["links"]
         db.save_raw(conn, source=NAME, endpoint="resources/links", payload=links)
+        heard = []
         for l in links:
             if l.get("local_device_id") in failed:
                 # without its ports listing the local port has only its id
@@ -857,7 +858,11 @@ class LibreNmsCollector:
                 conn, a_device=local_dev, a_interface=local_if,
                 b_device=str(remote), b_interface=str(remote_if), source="lldp",
             )
+            heard.append((local_dev, local_if, str(remote), str(remote_if),
+                          l.get("protocol")))
             n_links += 1
+        # which protocol heard each: a switch can pass CDP on (#678)
+        passed_on.save(conn, heard)
         vlans = fetched["vlans"]
         db.save_raw(conn, source=NAME, endpoint="resources/vlans", payload=vlans)
         found = [(dev, vid, v.get("vlan_name")) for v in vlans

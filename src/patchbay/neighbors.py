@@ -35,7 +35,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
-from . import db, link_sources, name_lookup
+from . import db, link_sources, name_lookup, passed_on
 from .dns_fallback import ip_text, name_key
 from .find import classify
 from .link_sources import marks
@@ -58,6 +58,13 @@ def identity(remote: Any) -> tuple[str, str] | None:
     if kind == "mac" and real_mac(key) is None:
         return None
     return (kind, key) if key else None
+
+
+def short_name(name: Any) -> str:
+    """How a neighbor's name compares with others: the identity key, or a
+    device's name without its domain."""
+    ident = identity(name)
+    return ident[1] if ident else canonical_name(name_key(name))
 
 
 def _mac(value: Any) -> str | None:
@@ -233,6 +240,17 @@ def _heard(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
         item["last_seen"] = max(item["last_seen"], r[5] or 0.0)
         item["sources"].add(r[4])
         item.setdefault("remote_port", remote_port if remote_port != "?" else "")
+    # those behind another device on the port (#678), which have no cable there
+    for r in passed_on.behind(conn):
+        kind, key = identity(r["neighbor"])
+        item = heard.setdefault(key, {
+            "key": key, "kind": kind, "name": name_key(r["neighbor"]), "seen": [],
+            "last_seen": 0.0, "sources": set(), "cables": [],
+            "remote_port": r["neighbor_interface"]})
+        item["seen"].append({"device": r["device"], "port": r["interface"],
+                             "behind": name_key(r["via"])})
+        item["last_seen"] = max(item["last_seen"], r["last_seen"])
+        item["sources"].add(link_sources.DEVICE[0])
     for key, item in heard.items():
         item.update(extra.get(key, {}))
     return heard
@@ -257,7 +275,7 @@ def _platforms(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             continue
         got = out.setdefault(ident[1], {"protocols": set()})
         if isinstance(l.get("protocol"), str):
-            got["protocols"].add(l["protocol"].strip().lower())
+            got["protocols"].add(passed_on.protocol(l["protocol"]))
         for src, dst in (("remote_platform", "platform"), ("protocol", "protocol")):
             if isinstance(l.get(src), str) and l[src].strip():
                 got.setdefault(dst, l[src].strip()[:80])
@@ -356,7 +374,7 @@ SEP = re.compile(r"sep([0-9a-f]{4,12})(\..*)?", re.IGNORECASE)
 PHONE = re.compile(r"phone\b|\bcp-\d{4}|\b(yealink|polycom|snom)\b", re.IGNORECASE)
 
 
-def _far_port(text: str) -> tuple[str, tuple[str, ...]] | None:
+def far_port(text: str) -> tuple[str, tuple[str, ...]] | None:
     """A far-end port as (type, numbers), so that "Gi1/0/1" is
     "GigabitEthernet1/0/1". None for one that names no port: nothing, or the
     MAC or address that some devices give as their port's ID."""
@@ -368,7 +386,7 @@ def _far_port(text: str) -> tuple[str, tuple[str, ...]] | None:
     return (m[1][:2], tuple(re.split("[/:]", m[2]))) if m else (text, ())
 
 
-def _one_port(a: tuple[str, tuple[str, ...]], b: tuple[str, tuple[str, ...]]) -> bool:
+def one_port(a: tuple[str, tuple[str, ...]], b: tuple[str, tuple[str, ...]]) -> bool:
     """Whether two far-end ports can be one: the type may be left out, and so
     may the stack unit (1/0/14 is 0/14)."""
     if a[0] and b[0] and a[0] != b[0]:
@@ -405,10 +423,10 @@ def _look_alike(a: Mapping[str, Any], b: Mapping[str, Any], port: tuple[str, str
     if {frozenset(i.get("protocols", ())) for i in (a, b)} != {
             frozenset({"lldp"}), frozenset({"cdp"})}:
         return False
-    ports = [_far_port(c["remote_port"]) for i in (a, b) for c in i["cables"]
+    ports = [far_port(c["remote_port"]) for i in (a, b) for c in i["cables"]
              if (c["device"], c["port"]) == port]
     given = [p for p in ports if p]
-    if len(given) == 2 and not _one_port(*given):
+    if len(given) == 2 and not one_port(*given):
         return False
     return (a["kind"] != "name" or b["kind"] != "name"
             or any(len(numbers) > 1 for _, numbers in given))

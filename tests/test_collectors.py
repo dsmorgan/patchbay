@@ -5763,6 +5763,23 @@ def _lldp_rows(conn):
             for r in conn.execute("SELECT * FROM links WHERE source = 'lldp'")}
 
 
+def test_librenms_keeps_which_protocol_heard_a_neighbor(conn, clean_env, monkeypatch):
+    # sw2 passes srv1's CDP on (#678)
+    link = {"local_device_id": 1, "local_port_id": 11}
+    _lnms_collect(conn, clean_env, monkeypatch, _lnms_routes(
+        [(1, "sw1")], {1: [_lnms_port(11, "1/0/1")]}, links=[
+            {**link, "remote_hostname": "sw2", "remote_port": "1/0/2", "protocol": "lldp"},
+            {**link, "remote_hostname": "srv1", "remote_port": "vmnic0", "protocol": "cdp"}]))
+    assert {tuple(r) for r in conn.execute(
+        "SELECT device, interface, neighbor, neighbor_interface, protocol "
+        "FROM neighbor_reports")} == {
+            ("sw1", "1/0/1", "sw2", "1/0/2", "lldp"),
+            ("sw1", "1/0/1", "srv1", "vmnic0", "cdp")}
+    from patchbay.normalize import normalize
+    normalize(conn)
+    assert _lldp_rows(conn) == {("sw1", "1/0/1", "sw2", "1/0/2")}
+
+
 def test_librenms_lldp_links_are_ingested(conn, clean_env, monkeypatch):
     """Each LLDP row becomes a links row: the local port resolved through
     the ports listing (its id when the listing lacks it), the remote named

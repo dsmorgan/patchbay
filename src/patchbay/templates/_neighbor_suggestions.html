@@ -28,7 +28,7 @@
   <div class="nbs" role="list" aria-label="Discovered neighbors">
   {% for n in nb.shown %}
   {% set line %}<span class="mono nm">{{ n.name }}{% if n.kind != "name" %} <span class="tag">{{ n.kind }}</span>{% endif %}{% if n.same %} <span class="tag warn">possible duplicate</span>{% endif %}</span>
-      <span class="on">{% for s in n.seen[:nb.max_seen] %}{{ s.device }} <span class="mono">{{ s.port }}</span>{{ ", " if not loop.last }}{% endfor %}{% if n.seen | length > nb.max_seen %}, and {{ n.seen | length - nb.max_seen }} more{% endif %}</span>
+      <span class="on">{% for s in n.seen[:nb.max_seen] %}{{ s.device }} <span class="mono">{{ s.port }}</span>{% if s.behind %} (behind {{ s.behind }}){% endif %}{{ ", " if not loop.last }}{% endfor %}{% if n.seen | length > nb.max_seen %}, and {{ n.seen | length - nb.max_seen }} more{% endif %}</span>
       <span class="muted pf" title="{{ n.platform or '' }}">{{ n.platform or "" }}{% if n.protocol %} <span class="tag">{{ n.protocol }}</span>{% endif %}</span>{% endset %}
   {# the id is inside the details: a link to it, as the Topology panel has, opens them #}
   <div role="listitem">{% if dv.editable or n.same or n.esxi %}<details class="nb"><summary>{{ line }}</summary>

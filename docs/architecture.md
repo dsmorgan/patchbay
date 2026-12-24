@@ -58,7 +58,9 @@ the host has other duties, such as serving datastores.
 
 No single source sees the whole network; correlation across four does:
 
-1. **LLDP** (via LibreNMS) — switch↔switch, switch↔AP, switch↔hypervisor links.
+1. **LLDP** (via LibreNMS) — switch↔switch, switch↔AP, switch↔hypervisor links. LibreNMS
+   gives CDP neighbors too, and some switches pass CDP on: a neighbor heard only over CDP
+   on a port where LLDP names a switch is behind that switch, not on the port.
 2. **FDB/MAC tables** — places every endpoint MAC on a physical port. A port with many
    learned MACs and no LLDP neighbor ⇒ an inferred unmanaged switch. An entry counts from
    when the switch last reported it: an old one keeps a quiet host in place, as unknown,
