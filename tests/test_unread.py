@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from patchbay import db, devices, stack_health, web
+from patchbay import db, devices, mcp_server, stack_health, web
 from tests.test_neighbors import heard
 from tests.test_setup_flow import add, added, credential, text
 from tests.test_wizard import client, stack  # noqa: F401
@@ -193,3 +193,60 @@ def test_the_name_that_the_switch_reports_counts_as_it(ui):
     read(ui.path, "SW1-reported")
     for where in PAGES:
         assert "is added" not in said(ui, where)
+
+
+@pytest.mark.parametrize("role", [None, "switch"])
+def test_one_that_was_read_and_goes_down_has_no_line(ui, role):
+    added(ui)
+    read(ui.path, "sw1.example.net", "192.0.2.10", role=role)
+    engine_row(ui.path, "sw1.example.net", status=0, last_polled="2026-01-01 00:00:00", os="linux")
+    for where in PAGES:
+        assert "is added" not in said(ui, where)
+
+
+@pytest.mark.parametrize("why,note", [
+    ("waiting", "added, not read yet"), ("problem", "added, can't be read")])
+def test_the_box_of_an_added_neighbor_says_so_everywhere(ui, monkeypatch, why, note):
+    credential(ui)
+    read(ui.path, "core.example.net")
+    with db.connect(ui.path) as c:
+        heard(c, "core.example.net", "Gi0/2", "access.example.net")
+        c.commit()
+    assert add(ui, name="access.example.net", address="192.0.2.12").status_code == 303
+    if why == "problem":
+        later(monkeypatch, stack_health.FIRST_POLL_GRACE + 1)
+    page = ui.get("/topology").text
+    assert f'"added": "{why}"' in page and f'"sub": "{note}"' in page
+    # the panel's own words and its link: a browser shows them on a click
+    assert 'd.added ? "/settings/devices"' in page
+    assert "See it under Settings > Devices" in page
+    found = mcp_server.links()
+    assert [e.note for e in found.links] == [f"discovered neighbor, {note}"]
+
+
+def test_one_that_the_engine_lacks_takes_two_polls(ui):
+    added(ui)
+    read(ui.path, "sw1.example.net", "192.0.2.10")
+    assert add(ui, name="sw2.example.net", address="192.0.2.11").status_code == 303
+    with db.connect(ui.path) as c:
+        db.set_state(c, devices.BUSY_KEY, "{}")    # as a settings import leaves it
+        c.commit()
+    for where in PAGES:
+        assert ("sw2.example.net is added. It appears after the next two polls, within 10 minutes."
+                in said(ui, where))
+
+
+def test_a_first_switch_that_gave_nothing_has_one_message(ui):
+    added(ui)
+    with db.connect(ui.path) as c:
+        db.set_state(c, devices.BUSY_KEY, json.dumps({"sw1.example.net": {
+            "at": db.now(), "done": db.now(), "found": {"os": "generic", "nothing": "yes"}}}))
+        c.commit()
+    for where in PAGES:
+        page = said(ui, where)
+        assert PROBLEM in page and "for the first time" not in page
+
+
+def test_no_empty_line_box(ui):
+    added(ui)
+    assert 'class="not-read"' not in ui.get("/").text

@@ -574,10 +574,10 @@ def unread(conn: sqlite3.Connection, stored: store.Stored, settings: Any,
            overdue: bool = False) -> dict[str, list[str]]:
     """The devices on Settings that patchbay has yet to read, by name, so that
     the Overview and the map can say why they aren't there (#727): "waiting" for
-    a poll, "failing" when the engine's polls fail or have stopped (`overdue`),
+    a poll, "adding" when a poll has yet to add it to the engine, "failing" when the engine's polls fail or have stopped (`overdue`),
     and "problem" when Settings > Devices says why. A paused device, one for
     config backups only, and an install without a managed engine have none."""
-    out: dict[str, list[str]] = {"waiting": [], "failing": [], "problem": []}
+    out: dict[str, list[str]] = {"waiting": [], "adding": [], "failing": [], "problem": []}
     if not managed(settings):
         return out
     have, new = engine_devices(conn) or {}, just_added(conn)
@@ -603,12 +603,15 @@ def unread(conn: sqlite3.Connection, stored: store.Stored, settings: Any,
         up = there is not None and there.get("status") in (1, True, "1")
         never = (there is not None and not up and "last_polled" in there
                  and not there["last_polled"])
-        if (mine or {}).get(NOTHING) or there is not None and (
-                gave_nothing(there) or not up and not never):
+        # down, after a poll of the engine's, and no record of it from any read
+        unseen = record is None and there is not None and not up and not never
+        if (mine or {}).get(NOTHING) or unseen or there is not None and gave_nothing(there):
             out["problem"].append(name)
             continue
         if not never and (record is not None or there is not None):
-            continue        # read: of a kind that the map doesn't draw, or stored under another name
+            # read, whether it's up now or not: of a kind that the map doesn't
+            # draw, or stored under another name
+            continue
         entry = adds.get(name, {})
         done = entry.get("done") if isinstance(entry.get("found"), dict) else None
         if there is None and mine is None and name in refused:
@@ -618,7 +621,8 @@ def unread(conn: sqlite3.Connection, stored: store.Stored, settings: Any,
         elif now - done >= grace if isinstance(done, (int, float)) else never:
             out["problem"].append(name)
         else:
-            out["waiting"].append(name)
+            # one that the engine lacks takes a poll to add and another to read
+            out["adding" if there is None and mine is None else "waiting"].append(name)
     return out
 
 

@@ -595,7 +595,9 @@ node.on("mouseenter", (e, d) => { hovNode = d; showPortNames(); })
 const hasPage = d => !["cloud", "host", "tunnel", "neighbor"].includes(d.role);
 // a discovered neighbor has no device page: its row under Settings > Devices
 // lets you add it (not in a snapshot, which has no Settings)
-const settingsUrl = d => {% if snapshot %}null{% else %}`/settings/devices#neighbor-${encodeURIComponent(d.key)}`{% endif %};
+// (one that you added has no row there anymore, only its own on the device list)
+const settingsUrl = d => {% if snapshot %}null{% else %}d.added ? "/settings/devices"
+  : `/settings/devices#neighbor-${encodeURIComponent(d.key)}`{% endif %};
 const pageUrl = d => SNAPSHOT ? "#dev-" + d.name : `/device/${encodeURIComponent(d.name)}`;
 // click opens the detail panel (#45); the page is the secondary action —
 // double-click, or ⌘/Ctrl-click for a new tab — the routed view's contract
@@ -1188,7 +1190,7 @@ function applyPanel() {
              : d.seen < 2880 ? ` · seen ${Math.round(d.seen / 60)} h ago`
              : ` · seen ${Math.round(d.seen / 1440)} d ago`;
   panel.append(h("div", { class: "pstate" }, dot,
-    `${d.role.replace("-", " ")} · ${(d.status === "disabled" ? "polling paused" : d.status.replace("unmonitored", "not monitored"))}${seen}`));
+    `${d.role.replace("-", " ")} · ${d.added ? d.sub : (d.status === "disabled" ? "polling paused" : d.status.replace("unmonitored", "not monitored"))}${seen}`));
   const dl = h("dl");
   const row = (k, v) => { if (v) { dl.append(h("dt", {}, k), h("dd", {}, v)); } };
   row("address", d.mgmt ? h("span", { class: "mono" }, d.mgmt) : null);
@@ -1197,7 +1199,10 @@ function applyPanel() {
   row("os", d.os);
   row("on", d.parent);
   if (d.role === "cloud" || d.role === "tunnel" || d.role === "host") row("detail", d.sub);
-  if (d.role === "neighbor") row("detail", "A switch reports it. Nothing monitors it yet.");
+  if (d.role === "neighbor") row("detail", {
+    waiting: "A switch reports it. You added it, and it's waiting for a poll to read it.",
+    problem: "A switch reports it. You added it, but patchbay hasn't been able to read it.",
+  }[d.added] ?? "A switch reports it. Nothing monitors it yet.");
   if (d.vlans && d.vlans.length)
     row("VLANs", h("span", { class: "mono" }, d.vlans.length > 12
       ? `${d.vlans.slice(0, 12).join(", ")} … (${d.vlans.length})` : d.vlans.join(", ")));
@@ -1233,7 +1238,8 @@ function applyPanel() {
       h("a", { href: pageUrl(d) }, SNAPSHOT ? "Jump to its section ↓" : "Open device page →")));
   if (d.role === "neighbor" && !SNAPSHOT)
     panel.append(h("div", { class: "pfoot" },
-      h("a", { href: settingsUrl(d) }, "Add it under Discovered neighbors →")));
+      h("a", { href: settingsUrl(d) },
+        d.added ? "See it under Settings > Devices →" : "Add it under Discovered neighbors →")));
   if (SHORTCUTS && Object.hasOwn(SHORTCUTS.nodes, d.name))
     panel.append(h("div", { class: "pfoot" }, shortcut(SHORTCUTS.nodes[d.name])));
   panel.hidden = false;
