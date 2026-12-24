@@ -280,6 +280,56 @@ VLAN. If your platform keeps entries after the switch drops them, pass
 one that the switch no longer has. Without `seen_at`, every row counts as seen
 now.
 
+### Device roles
+
+A device's `role` decides where it shows and what alerts on it. `switch`,
+`router`, `firewall`, `ap`, and `hypervisor` get a card on the Overview, a node on the
+map, a place in the menu's device count, and the device-down alert. If you read the role
+from the device or its controller, pass it to `db.upsert_device`: yours
+wins over the one that LibreNMS suggests, whichever polls last.
+
+LibreNMS doesn't state a role. patchbay works one out from the device's type in
+LibreNMS:
+
+| Type in LibreNMS | Role |
+|---|---|
+| `network` | `switch`, or `router` for an operating system that runs only on routers: EdgeOS, VyOS, Vyatta, IOS XR, RouterOS (but not on a CRS or CSS switch), OpenWrt, DD-WRT, Tomato, Asuswrt-Merlin, KeeneticOS |
+| `firewall` | `firewall`, except mail and web gateways, sandboxes, and sign-in servers |
+| `wireless` | `ap`, a wireless controller or bridge included |
+| `server` | none, except FreeBSD, which is `firewall`: OPNsense and pfSense can answer as plain FreeBSD |
+| anything else, such as `storage`, `power`, or `printer` | none |
+
+LibreNMS sets the type from the operating system. If you change it on the device's
+edit page in LibreNMS, your type stays, and wins over what patchbay knows about the
+operating system. For example, set a FreeBSD file server to `storage`. A
+router that runs Cisco IOS or Junos is a `switch` to patchbay, because those
+systems run on both. A type that you set through LibreNMS's API lasts only until
+LibreNMS next discovers the device.
+
+Two sources can know one device under different names, such as a firewall that
+OPNsense's settings name by its address and LibreNMS by its host name. patchbay
+merges records by name, so it keeps both. If the other source states a role, and
+both records have the same management address, the LibreNMS record gets no role, so the device
+isn't on the map or in the alerts twice. Once nothing has reported the other
+record for two hours, it no longer counts: a new firewall at the address of an old one
+gets its role. A firewall source that you set up by host name has no address to
+compare.
+
+For such a firewall:
+
+- **Cables:** those that LibreNMS reports belong to its LibreNMS name, so the map
+  doesn't draw them. To bring them back, open **Settings > Cables and names**. Under
+  **Same device, different name**, add the short LibreNMS name, such as `opnsense` and
+  not `opnsense.example.net`, as another name for the address, such as `192.0.2.1`.
+- **Alerts:** LibreNMS reporting it down raises no device-down alert, because that
+  record has no role. patchbay reports the outage when the firewall's own source
+  stops answering: first as a stale source, then as a device that hasn't been
+  reported for two hours.
+
+A device without a role is on the Overview under **Other monitored devices**. It
+raises no alert when it goes down. If it's on a switch port, the map shows it as a
+wired host.
+
 ### Port roles
 
 | `role` | The port |
@@ -862,7 +912,9 @@ In-tree collectors live in `src/patchbay/collectors/` and self-register with
 
 - 32-bit wrapped ifSpeeds: add the tier to `WRAPPED_SPEED`
   (`collectors/librenms.py`).
-- OS-to-role mapping: `OS_ROLE` (`collectors/librenms.py`).
+- A device's role from LibreNMS's type: `TYPE_ROLE` and, for the operating
+  systems whose type says too little, `OS_ROLE` (`collectors/librenms.py`). See
+  [Device roles](#device-roles).
 - Config-parsing dialects for VLAN membership: add a parser to `PARSERS`
   (`collectors/oxidized.py`), keyed by the Oxidized model name. A parser takes
   config text and returns `(vlan_names, port_vlan_rows, port_roles)`. Parse

@@ -236,7 +236,12 @@ deleted VM or an undeclared link leaves the map.
 Collection is a plugin interface. Each source — LibreNMS, Oxidized, UniFi,
 OPNsense, pfSense, vSphere, phpIPAM — is a self-contained collector that maps its source
 into the shared model. Supporting new gear means writing one collector, not
-changing core. The reference deployment uses:
+changing core.
+
+Any switch, router, firewall, or access point that LibreNMS monitors shows on
+the Overview and the maps, and raises an alert when it goes down, whatever its make:
+Cisco, HP ProCurve, Aruba, Juniper, MikroTik, UniFi, and the rest. The table
+lists what the reference deployment runs, and has been tested on:
 
 | Component | Live data via | Config backup |
 |---|---|---|
@@ -247,6 +252,10 @@ changing core. The reference deployment uses:
 | VMware vSphere / ESXi 7 | pyVmomi | n/a |
 | Unmanaged switches | inferred from MAC tables | n/a |
 | phpIPAM | REST API | n/a |
+
+Two things need more than LibreNMS. Per-port VLANs come from the config
+backups, which patchbay reads for the two switch families above. A firewall's routes, gateways,
+and tunnels come from its own API.
 
 Third-party collectors install as their own packages through the
 `patchbay.collectors` entry-point group, with no core edits. To write one, copy

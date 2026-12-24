@@ -8,7 +8,8 @@
 # backup engine's device list that patchbay writes (#356), and the device SSH
 # host keys that the engine records and checks (#425), with a login's enable
 # password (#426) and a device whose model Oxidized hasn't got, and a backup of
-# a device that offers only legacy SSH algorithms, with no SSH settings (#448).
+# a device that offers only legacy SSH algorithms, with no SSH settings (#448),
+# and a simulated Cisco switch on Overview and Topology (#681).
 #
 #   scripts/stack_ci.sh full   compose.yaml: patchbay and both engines
 #   scripts/stack_ci.sh app    compose.app.yaml: patchbay alone
@@ -48,6 +49,7 @@ cp "$here/$file" "$scratch/compose.yaml"
 cd "$scratch"
 jar=$scratch/cookies
 sim=$COMPOSE_PROJECT_NAME-sim
+ios_sim=$COMPOSE_PROJECT_NAME-ios
 ssh_sim=$COMPOSE_PROJECT_NAME-ssh
 legacy_sim=$COMPOSE_PROJECT_NAME-legacy
 legacy_net=$COMPOSE_PROJECT_NAME-legacy
@@ -57,7 +59,7 @@ fail() { echo "::error::$*"; exit 1; }
 dc() { docker compose "$@"; }
 
 remove() {
-    docker rm -f "$sim" "$ssh_sim" "$legacy_sim" > /dev/null 2>&1 || true
+    docker rm -f "$sim" "$ios_sim" "$ssh_sim" "$legacy_sim" > /dev/null 2>&1 || true
     dc down -v --remove-orphans 2>&1 || true
     docker network rm "$legacy_net" > /dev/null 2>&1 || true
 }
@@ -116,6 +118,7 @@ finish() {
               docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
               docker network ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
               docker ps -aq --filter "name=^$sim\$"
+              docker ps -aq --filter "name=^$ios_sim\$"
               docker ps -aq --filter "name=^$ssh_sim\$"
               docker ps -aq --filter "name=^$legacy_sim\$"
               docker network ls -q --filter "name=^$legacy_net\$"; } | grep -c . || true)
@@ -419,6 +422,53 @@ print(c.execute('select count(*) from devices').fetchone()[0],
 read -r devices ports <<< "$counts"
 [ "$devices" = 1 ] && [ "$ports" -gt 0 ] || fail "the model has $devices devices and $ports ports"
 echo "the model has $devices device and $ports ports"
+
+step "a switch of a make that patchbay has no entry for is on Overview and Topology (#681)"
+# the simulated device is a plain Linux host: on Overview, apart, and no switch
+overview=$(curl -s --max-time 20 -b "$jar" "$base/")
+! grep -q 'Nothing to show yet' <<< "$overview" || fail "Overview says that there's nothing to show after a poll that read a device"
+grep -q 'Other monitored devices' <<< "$overview" || fail "Overview doesn't list the Linux host"
+! grep -q 'class="card switch"' <<< "$overview" || fail "Overview shows a switch before there is one"
+# snmpd again, with the description and the object ID of a Cisco Catalyst
+mkdir snmp-ios
+cat > snmp-ios/snmpd.conf <<'EOF'
+agentaddress udp:161
+rocommunity cipublic default
+sysName iossw1.example.net
+sysDescr Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(7)E3, RELEASE SOFTWARE (fc3)
+sysObjectID .1.3.6.1.4.1.9.1.1208
+EOF
+docker run -d --name "$ios_sim" --network "${COMPOSE_PROJECT_NAME}_default" \
+    --network-alias snmp-ios -v "$scratch/snmp-ios:/etc/snmp:ro" \
+    --entrypoint snmpd ghcr.io/dsmorgan/patchbay-monitor:ci -f -Lo -C -c /etc/snmp/snmpd.conf > /dev/null
+until_ok 60 "the simulated switch to answer" \
+    dc exec -T monitor snmpget -v2c -c cipublic -t 2 -r 0 snmp-ios 1.3.6.1.2.1.1.5.0
+ios_ip=$(docker inspect --format "{{(index .NetworkSettings.Networks \"${COMPOSE_PROJECT_NAME}_default\").IPAddress}}" "$ios_sim")
+answer=$(curl -s --max-time 150 -b "$jar" -H "Origin: $base" \
+    -d "name=snmp-ios&address=$ios_ip&snmp=ci" "$base/settings/devices/add")
+grep -q 'Device added' <<< "$answer" \
+    || { sed 's/<[^>]*>//g' <<< "$answer" | grep -v '^\s*$' | tail -20; fail "Settings didn't add the simulated switch"; }
+lnms device:discover snmp-ios > /dev/null
+lnms device:poll snmp-ios > /dev/null
+found=$(dc exec -T poller python -c "
+import json, sys, urllib.request as u
+r = u.Request(sys.argv[1] + '/api/v0/devices/snmp-ios', headers={'X-Auth-Token': sys.argv[2]})
+d = json.load(u.urlopen(r, timeout=10))['devices'][0]
+print(d['os'], d['type'])" "$address" "$token" | tr -d '\r')
+[ "$found" = "ios network" ] || fail "the engine takes the simulated switch for: $found"
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll with the simulated switch failed"; }
+overview=$(curl -s --max-time 20 -b "$jar" "$base/")
+grep -q 'class="card switch"' <<< "$overview" && grep -q 'href="/device/iossw1"' <<< "$overview" \
+    || fail "Overview doesn't show the simulated switch"
+grep -q '"name": "iossw1"' <<< "$(curl -s --max-time 20 -b "$jar" "$base/topology")" \
+    || fail "Topology doesn't show the simulated switch"
+# the steps below count one device
+curl -s --max-time 60 -o /dev/null -b "$jar" -H "Origin: $base" -d "name=snmp-ios&confirmed=yes" "$base/settings/devices/remove"
+[ "$(api "$token" /api/v0/devices/snmp-ios)" = 404 ] || fail "Settings didn't remove the simulated switch"
+docker rm -f "$ios_sim" > /dev/null
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll without the simulated switch failed"; }
+! grep -q 'href="/device/iossw1"' <<< "$(curl -s --max-time 20 -b "$jar" "$base/")" \
+    || fail "Overview still shows the switch that was removed"
 
 step "the engine loses the device; the next poll adds it again (#354)"
 lnms device:remove snmp-sim > /dev/null

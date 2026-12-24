@@ -46,6 +46,11 @@ GATEWAY_LOSS_PCT = 5.0
 # never changes what link-down remembers.
 INFRA_ROLES = frozenset(DEVICE_DOWN_ROLES)
 
+# app_state key: the devices that were already down when they first got a role
+# (#681), as a JSON list. device-down is about a device that goes down, so it
+# leaves each one alone until its source has seen it up
+DOWN_BEFORE_ROLE = "down_before_role"
+
 # How long a known cable (#79) that is no longer reported and has not been
 # seen up is remembered: a decommissioned switch must not alert forever.
 # The link-down rule's `retain_days` parameter.
@@ -334,7 +339,8 @@ def device_totals(conn: sqlite3.Connection) -> dict:
     failed. A virtualized firewall is a device, not a VM, so it counts once.
     A state that is none of those (upgrading, provisioning, unknown) counts as
     changing, so the buckets add up to the total. A row that is neither (an inferred
-    unmanaged switch, a host with no role) is on no card and in no count."""
+    unmanaged switch, a host with no role) is on no card and in no count: the
+    Overview lists the hosts apart (`other_devices`)."""
     cutoff = db.now() - DEVICE_STALE_S
     tot: dict = {"total": 0, "up": 0, "down": 0, "paused": 0, "stale": 0,
                  "changing": 0}
@@ -349,6 +355,15 @@ def device_totals(conn: sqlite3.Connection) -> dict:
         counts["total"] += 1
         counts[device_state(r["status"], r["last_seen"], cutoff, guest)] += 1
     return {**tot, "vms": vms}
+
+
+def other_devices(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """The devices that a source reports and that the Overview has no card for:
+    a server, a NAS, a printer, or gear that patchbay can't place (#681). The
+    guests and the inferred switches aren't among them."""
+    return [r for r in conn.execute("SELECT * FROM devices ORDER BY name")
+            if r["role"] not in DEVICE_ROLES and r["role"] != "unmanaged-switch"
+            and not is_guest(r["role"], r["parent"])]
 
 
 def worst_count(counts: dict) -> tuple[str, int] | None:
@@ -1128,13 +1143,21 @@ def _device_down(conn, settings, now: float, checked: list[str],
     only where the stale-source item can carry the page, and the alert
     engine holds what keeps it. A device whose last report said it was
     down, or that its source had already stopped reporting before the
-    outage, is never tagged: the outage doesn't explain it."""
+    outage, is never tagged: the outage doesn't explain it.
+
+    A device that was down before it first had a role is left out until it has
+    been up (DOWN_BEFORE_ROLE, #681)."""
     fresh = fresh or {}
     roles = _roles(rule_params(conn, "device-down",
                                {"roles": DEVICE_DOWN_ROLES})["roles"])
     cutoff = now - DEVICE_STALE_S
     out = []
     watched = 0
+    try:
+        before_role = set(json.loads(db.get_state(conn, DOWN_BEFORE_ROLE) or "[]"))
+    except (TypeError, ValueError):
+        before_role = set()
+    skipped = False
     for r in conn.execute("SELECT name, role, status, source, last_seen FROM devices "
                           "ORDER BY name"):
         if (r["role"] or "").lower() not in roles:
@@ -1144,6 +1167,9 @@ def _device_down(conn, settings, now: float, checked: list[str],
         # disabled in the NMS on purpose: a decision, not a fault. It stays
         # in DOWN_STATES, so the engine still inhibits its cables.
         if status == "disabled":
+            continue
+        if r["name"] in before_role and status in DOWN_STATES:
+            skipped = True
             continue
         stale_source = None
         if (r["last_seen"] or 0) < cutoff:
@@ -1167,7 +1193,7 @@ def _device_down(conn, settings, now: float, checked: list[str],
         if stale_source:
             item["stale_source"] = stale_source
         out.append(item)
-    if watched:
+    if watched and not skipped:      # a down one that isn't listed is no all-clear
         checked.append("every watched device reporting")
     return out
 

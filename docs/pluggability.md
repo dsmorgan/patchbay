@@ -58,7 +58,8 @@ The two boundaries that make this swappable:
 
 1. **Gear → sources.** Vendor diversity is mostly absorbed *outside* patchbay. Any
    SNMP-capable switch — Cisco, UniFi, Netgear, Brocade/Ruckus, Aruba, MikroTik — appears
-   through the NMS with **zero patchbay changes**. Oxidized ships models for 130+
+   through the NMS with **zero patchbay changes**: its type in
+   LibreNMS gives it its [role](collectors.md#device-roles). Oxidized ships models for 130+
    platforms, so config backup is likewise a source-side concern.
 2. **Sources → shared model.** Everything downstream (normalizer, every page, snapshots,
    alerting) reads only the shared model. Swapping phpIPAM for NetBox means writing one

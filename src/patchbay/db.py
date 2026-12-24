@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS devices (
     model TEXT,
     os TEXT,
     role TEXT,
+    role_guess INTEGER,        -- 1: `role` is only worked out (guess_role);
+                               -- null: a source stated it, or there's none
     status TEXT,               -- up | down | disabled | unknown
     parent TEXT,               -- e.g. the ESXi host a VM runs on
     serial TEXT,               -- chassis serial (LLDP alias evidence)
@@ -1015,6 +1017,11 @@ def init(conn: sqlite3.Connection) -> None:
     for col in ("cpus", "mem_bytes"):  # #44: hypervisor mini-specs
         if col not in cols:
             conn.execute(f"ALTER TABLE devices ADD COLUMN {col} INTEGER")
+    if "role_guess" not in cols:  # #681: until then, LibreNMS gave these three alone
+        conn.execute("ALTER TABLE devices ADD COLUMN role_guess INTEGER")
+        conn.execute("UPDATE devices SET role_guess = 1 WHERE "
+                     "(os IN ('ironware', 'netgear') AND role = 'switch') "
+                     "OR (os = 'freebsd' AND role = 'firewall')")
     icols = {r[1] for r in conn.execute("PRAGMA table_info(interfaces)")}
     for col in ("in_bps", "out_bps"):
         if col not in icols:
@@ -1960,6 +1967,8 @@ def upsert_device(conn: sqlite3.Connection, *, name: str, source: str, **fields:
     _own(source)
     _known("upsert_device", fields, DEVICE_FIELDS)
     fields = {k: v for k, v in fields.items() if v is not None}
+    if "role" in fields:
+        fields["role_guess"] = None      # stated, whatever was worked out before
     cols = ["name", "source", "last_seen", *fields]
     vals = [name, source, now(), *fields.values()]
     updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c != "name")
@@ -3167,6 +3176,88 @@ def upsert_vm(conn: sqlite3.Connection, *, name: str, source: str, host: str | N
 
 
 # --- for the built-in collectors alone ----------------------------------------
+
+# stated roles that a worked-out one replaces: a VM or an inferred switch that
+# a monitoring source polls as network gear is that gear
+WEAK_ROLES = ("vm", "unmanaged-switch")
+
+
+def guess_role(conn: sqlite3.Connection, *, names: Iterable[str], role: str | None) -> None:
+    """Set the role that a collector worked out for a device, rather than read
+    from it (#681). One that a source stated stays, whichever of the two polls
+    last. None takes back an earlier guess, and nothing else. `names` is every
+    name that the device's rows can be under, so that the merge finds no old
+    guess on the stored row."""
+    names = sorted(set(names))
+    where = f"name IN ({','.join('?' * len(names))})"
+    if role is None:
+        conn.execute(f"UPDATE devices SET role = NULL, role_guess = NULL "
+                     f"WHERE {where} AND role_guess", names)
+        return
+    conn.execute(f"UPDATE devices SET role = ?, role_guess = 1 WHERE {where} AND "
+                 f"(role IS NULL OR role_guess OR role IN ({','.join('?' * len(WEAK_ROLES))}))",
+                 (role, *names, *WEAK_ROLES))
+
+
+def _own_address(stored: str | None) -> str | None:
+    """A management address that can tell one device from another, or None: not
+    a host name, which a firewall set up by name has, nor one that many share."""
+    try:
+        a = ipaddress.ip_address((stored or "").split("/", 1)[0])
+    except ValueError:
+        return None
+    return None if a.is_unspecified or a.is_loopback or a.is_link_local else str(a)
+
+
+def stated_at(conn: sqlite3.Connection) -> dict[str, set[str]]:
+    """Each management address with the devices there whose role a source
+    stated. A VM's or an inferred switch's role doesn't count, nor does a
+    record that nothing reports now: a firewall's stays after another make
+    took its place and its address."""
+    from .attention import DEVICE_STALE_S
+
+    out: dict[str, set[str]] = {}
+    for r in conn.execute(
+            f"SELECT name, mgmt_ip FROM devices WHERE role IS NOT NULL "
+            f"AND role_guess IS NULL AND role NOT IN ({','.join('?' * len(WEAK_ROLES))}) "
+            f"AND last_seen >= ?", (*WEAK_ROLES, now() - DEVICE_STALE_S)):
+        if address := _own_address(r[1]):
+            out.setdefault(address, set()).add(r[0])
+    return out
+
+
+def shown_elsewhere(stated: Mapping[str, set[str]], mgmt_ip: str | None,
+                    names: Iterable[str]) -> bool:
+    """Whether another device record than `names` has the role for this address:
+    one box under two names, such as a firewall that its own source calls by its
+    address (#681). Records merge by name alone, so with a guessed role the box
+    would be on the map, and alert, twice. `stated` is stated_at's answer."""
+    return bool(stated.get(_own_address(mgmt_ip) or "", set()) - set(names))
+
+
+def drop_doubled_roles(conn: sqlite3.Connection) -> None:
+    """Take back each guessed role of a device that is shown_elsewhere. A
+    normalize does this, so that it holds whichever source polled last."""
+    stated = stated_at(conn)
+    conn.executemany(
+        "UPDATE devices SET role = NULL, role_guess = NULL WHERE name = ?",
+        [(r[0],) for r in conn.execute(
+            "SELECT name, mgmt_ip FROM devices WHERE role_guess").fetchall()
+         if shown_elsewhere(stated, r[1], {r[0]})])
+
+
+def drop_guessed_roles(conn: sqlite3.Connection, *, keep: Iterable[str]) -> None:
+    """Take back the worked-out role of each device that isn't in `keep`, the
+    names listed now. Its record can belong to another source and stay, and
+    would alert as a device that nothing reports."""
+    known = _stored_names(conn, keep)
+    if not known:
+        return
+    conn.executemany(
+        "UPDATE devices SET role = NULL, role_guess = NULL WHERE name = ?",
+        [(r[0],) for r in conn.execute("SELECT name FROM devices WHERE role_guess").fetchall()
+         if r[0] not in known])
+
 
 def drop_devices(conn: sqlite3.Connection, *, source: str, known: Iterable[str],
                  roles: Iterable[str] | None) -> list[str]:
