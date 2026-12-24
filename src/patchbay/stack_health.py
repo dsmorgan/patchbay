@@ -36,6 +36,10 @@ POLLER_STALE_MIN = 30
 ERRORS_SHOWN = 8
 # how long after an add on Settings the engine may still not have polled any device
 FIRST_POLL_GRACE = 900
+# app_state: the adds and removals that devices.py marked (devices.mark)
+BUSY_KEY = "devices_busy"
+# a poll reads the engine's list some time before patchbay stores it
+LIST_LAG_S = 120
 
 # the next level of troubleshooting, by role: what to run where the stack
 # file is, and the Podman unit's equivalent (docs/plan/install-lifecycle.md#troubleshoot)
@@ -105,7 +109,76 @@ def _json(client: httpx.Client, path: str, headers: dict | None = None) -> Any:
     return r.json()
 
 
-def _monitor(settings: Any, now: float, added: float | None = None) -> dict:
+def expected(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any) -> dict[str, int]:
+    """role -> how many devices each engine of the stack should list (#694):
+    for monitoring, the devices on Settings with an SNMP credential that
+    aren't paused; for config backups, those that patchbay writes to the
+    engine's device list. An engine that the stack doesn't run has none."""
+    from . import settings_store
+    from .vault import Vault
+
+    roles = {m.role for m in getattr(settings, "managed", ()) if m.state == "polled"}
+    if not roles:
+        return {}
+    try:
+        stored = settings_store.read(conn)
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        return {}
+    out = {}
+    if "monitor" in roles:
+        out["monitor"] = sum("snmp" in d and d.get("polling") != "paused"
+                             for d in stored.doc.get("devices", ()))
+    if "config-backup" in roles:
+        out["config-backup"] = len(config_backup.nodes(
+            stored.doc, stored.login_secrets, Vault(env))[0])
+    return out
+
+
+def lost_text(n: int) -> str:
+    return f"no devices, but Settings lists {counted(n, 'device')} for it"
+
+
+def lost(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any
+         ) -> tuple[dict[str, int], list[tuple[str, str, int]]]:
+    """For the Overview and the alerts, from what the last poll stored:
+    role -> the devices that each engine should list (`expected`), for those
+    whose list patchbay has read, and (role, source, devices) for each engine
+    that listed none of them (#694). A list from before patchbay last added a
+    device, or wrote the config backup engine's list, says nothing."""
+    from . import db
+    from .collectors.oxidized import NODE_NAMES
+
+    want = expected(conn, env, settings)
+    try:
+        busy = json.loads(db.get_state(conn, BUSY_KEY) or "{}")
+        added = max([e["done"] for e in busy.values()
+                     if isinstance(e, dict) and isinstance(e.get("done"), (int, float))],
+                    default=None)
+    except (ValueError, AttributeError):
+        added = None
+    checked: dict[str, int] = {}
+    found = []
+    for role, source, endpoint in (("monitor", "librenms", "devices"),
+                                   ("config-backup", "oxidized", NODE_NAMES)):
+        n = want.get(role)
+        if not n:
+            continue
+        row = conn.execute(
+            "SELECT payload, fetched_at FROM raw_payloads WHERE source = ? AND endpoint = ? "
+            "ORDER BY fetched_at DESC, rowid DESC LIMIT 1", (source, endpoint)).fetchone()
+        if row is None:
+            continue
+        changed = (added + LIST_LAG_S if added is not None else None
+                   ) if role == "monitor" else config_backup.list_written()
+        if changed is not None and changed > row[1] or db.before_restore(conn, row[1]):
+            continue
+        checked[role] = n
+        if row[0] == "[]":
+            found.append((role, source, n))
+    return checked, found
+
+
+def _monitor(settings: Any, now: float, added: float | None = None, expect: int = 0) -> dict:
     """The monitoring engine, through LibreNMS's API: its version and database
     from /system, its poller from the newest `last_polled` of its devices.
     The API says nothing of the cache (Redis), so the row says that. `added`:
@@ -146,7 +219,11 @@ def _monitor(settings: Any, now: float, added: float | None = None) -> dict:
     devices = body.get("devices") if isinstance(body, dict) else None
     times = [t for t in (_local_time(d.get("last_polled")) for d in devices or []
                          if isinstance(d, dict) and str(d.get("disabled")) != "1") if t is not None]
-    if not devices:
+    if not devices and expect:
+        out["parts"].append(_part("Poller", "warn", lost_text(expect)))
+        out["problems"].append(f"the engine has {lost_text(expect)}: patchbay adds them again "
+                               "at the next poll, and Settings > Devices says why if it can't")
+    elif not devices:
         out["idle"] = True
         out["parts"].append(_part("Poller", "ok", "no devices, so nothing to poll"))
     elif not times and added is not None and 0 <= now - added < FIRST_POLL_GRACE:
@@ -168,7 +245,8 @@ def _monitor(settings: Any, now: float, added: float | None = None) -> dict:
 
 def _config_backup(settings: Any, now: float,
                    waiting: config_backup.Waiting | None = None,
-                   backups: Mapping[str, "backup_state.State"] | None = None) -> dict:
+                   backups: Mapping[str, "backup_state.State"] | None = None,
+                   expect: int = 0) -> dict:
     """The config backup engine, through Oxidized's REST API: its version and
     its nodes, whose newest successful run is its last work. When patchbay
     writes the engine's config, its web listener is off, and the nodes come
@@ -187,7 +265,7 @@ def _config_backup(settings: Any, now: float,
             return out
         out["version"] = managed.read_config_backup_version()
         return _config_backup_nodes(out, nodes, now, config_backup.list_written(),
-                                    backups)
+                                    backups, expect, writes=True)
     try:
         with _client(settings, "oxidized", settings.oxidized_url) as client:
             nodes = _json(client, "/nodes.json")
@@ -215,7 +293,7 @@ def _config_backup(settings: Any, now: float,
         out["parts"].append(_part("Nodes", "fail", "not known: the API didn't answer"))
         return out
     out["version"] = out["version"] or managed.read_config_backup_version()
-    return _config_backup_nodes(out, nodes)
+    return _config_backup_nodes(out, nodes, expect=expect)
 
 
 # how long after the device list changed a node may still lack its first run
@@ -224,13 +302,20 @@ FIRST_BACKUP_GRACE = 3600
 
 def _config_backup_nodes(out: dict, nodes: Any, now: float = 0.0,
                          listed: float | None = None,
-                         backups: Mapping[str, "backup_state.State"] | None = None) -> dict:
+                         backups: Mapping[str, "backup_state.State"] | None = None,
+                         expect: int = 0, writes: bool = False) -> dict:
     """The Nodes part and the last work, from the engine's node list. A node
     that never ran is no problem for FIRST_BACKUP_GRACE after `listed`, when
     the list last changed. BACKUPS (backup_state.read) knows more of each
     device of the managed engine (#682): then its word counts, and `fixes`
     says why each one that needs a look has no good backup."""
     nodes = [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
+    if not nodes and expect:
+        out["parts"].append(_part("Nodes", "warn", lost_text(expect)))
+        # patchbay leaves a list that someone wrote by hand alone
+        out["problems"].append(f"the engine has {lost_text(expect)}" + (
+            ": the next poll writes its device list again" if writes else ""))
+        return out
     if not nodes:
         out["idle"] = True
         out["parts"].append(_part("Nodes", "ok", "no devices, so nothing to back up"))
@@ -289,12 +374,14 @@ def _poll_errors(lines: list[str], source: str) -> list[str]:
 def rows(settings: Any, lines: list[str] | None = None, now: float | None = None,
          probe: bool = True, waiting: config_backup.Waiting | None = None,
          backups: Mapping[str, "backup_state.State"] | None = None,
-         added: float | None = None) -> list[dict]:
+         added: float | None = None,
+         expect: Mapping[str, int] | None = None) -> list[dict]:
     """One row for each engine that the stack file runs, or [] when it runs
     none. Calls each engine's API once (`probe=False` skips that). `waiting`:
     config_backup.waiting, so that an engine with nothing to do yet doesn't
     read as broken. `backups`: backup_state.read, for the reasons (#682).
-    `added`: devices.last_added, for the engine's first poll of a device (#683)."""
+    `added`: devices.last_added, for the engine's first poll of a device (#683).
+    `expect`: what `expected` says, for an engine that lost its devices."""
     now = time.time() if now is None else now
     out = []
     for m in getattr(settings, "managed", ()):
@@ -313,8 +400,9 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
                 "Connection", "unknown", "patchbay polls the source entry that you typed, so it doesn't "
                 "check this engine")])
         elif probe:
-            found = (_monitor(settings, now, added) if m.role == "monitor"
-                     else _config_backup(settings, now, waiting, backups))
+            n = (expect or {}).get(m.role, 0)
+            found = (_monitor(settings, now, added, n) if m.role == "monitor"
+                     else _config_backup(settings, now, waiting, backups, n))
             polled = _poll_errors(lines or [], m.source)
             if waiting and m.role == "config-backup" and not found["problems"]:
                 # what the last poll said while the engine had no listener
@@ -342,7 +430,8 @@ def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None
            now: float | None = None, probe: bool = True,
            waiting: config_backup.Waiting | None = None,
            backups: Mapping[str, "backup_state.State"] | None = None,
-           added: float | None = None) -> dict:
+           added: float | None = None,
+           expect: Mapping[str, int] | None = None) -> dict:
     """The support bundle: what someone needs to help, and nothing that
     grants access. It holds versions, the stack revision, the health rows,
     recent errors, and the settings as the Settings export shows them
@@ -352,7 +441,7 @@ def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None
     remove what it knows as a credential: a note that you typed into a
     setting ships as it is, so read the file before you share it."""
     now = time.time() if now is None else now
-    health = rows(settings, lines, now, probe, waiting, backups, added)
+    health = rows(settings, lines, now, probe, waiting, backups, added, expect)
     state = stack.view(env)
     doc = {
         "format": BUNDLE_FORMAT,

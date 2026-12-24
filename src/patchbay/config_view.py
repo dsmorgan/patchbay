@@ -383,9 +383,11 @@ def node_page(node: str, oxidized: bool = False) -> str:
 UNREAD_NODES = "unread_nodes"
 # the reasons, as the collector stores them
 UNREAD_FAILED, UNREAD_NOT_FETCHED, UNREAD_NO_VLANS = "failed", "not_fetched", "no_vlans"
+UNREAD_NOT_RUN = "not_run"     # the engine hasn't tried it, as after a restore (#694)
 UNREAD_SHORT = {UNREAD_FAILED: "last backup failed",
                 UNREAD_NOT_FETCHED: "latest backup not fetched",
-                UNREAD_NO_VLANS: "latest backup has no VLANs patchbay can read"}
+                UNREAD_NO_VLANS: "latest backup has no VLANs patchbay can read",
+                UNREAD_NOT_RUN: "no backup since the engine started"}
 
 
 def unread_note(why: str | None, when: str | None = None) -> str | None:
@@ -399,6 +401,8 @@ def unread_note(why: str | None, when: str | None = None) -> str | None:
                             "are from an earlier backup.",
         UNREAD_NO_VLANS: f"patchbay couldn't read VLANs from the latest backup{at}, "
                          "so these VLANs are from an earlier backup.",
+        UNREAD_NOT_RUN: "The config backup engine hasn't run a backup of this device since it "
+                        "started, so these VLANs are from an earlier backup.",
     }.get(why or "")
 
 
@@ -409,6 +413,8 @@ def unread_reason(why: str | None, when: str | None = None) -> str | None:
         UNREAD_FAILED: f"The last backup failed{at}.",
         UNREAD_NOT_FETCHED: f"patchbay couldn't fetch the latest backup{at}.",
         UNREAD_NO_VLANS: f"patchbay couldn't read VLANs from the latest backup{at}.",
+        UNREAD_NOT_RUN: "The config backup engine hasn't run a backup of this device since it "
+                        "started.",
     }.get(why or "")
 
 

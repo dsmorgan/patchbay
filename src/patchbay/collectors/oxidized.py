@@ -17,7 +17,7 @@ from ..config import Settings
 from .. import db, source_kinds
 from . import register
 from ..config_view import (UNREAD_FAILED, UNREAD_NO_VLANS, UNREAD_NODES, UNREAD_NOT_FETCHED,
-                           UNREAD_SHORT, ox_current, ox_node_time, ox_ts, poll_reader)
+                           UNREAD_NOT_RUN, UNREAD_SHORT, ox_current, ox_node_time, ox_ts, poll_reader)
 from ..normalize import canonical_name, retire_source_names, stored_name_resolver
 from ..ports import port_kind
 from ..sources import SOURCES
@@ -512,9 +512,12 @@ class OxidizedCollector:
                 unread |= {dev, resolve(dev)}
                 unread_nodes[full] = dev
                 raw = ox_node_time(node)
-                unread_why[full] = (UNREAD_FAILED if status != "success"
-                                    else UNREAD_NOT_FETCHED,
-                                    ox_ts(str(raw)) if raw else None)
+                if status in (None, "never"):   # it hasn't failed (#694)
+                    unread_why[full] = (UNREAD_NOT_RUN, None)
+                else:
+                    unread_why[full] = (UNREAD_FAILED if status != "success"
+                                        else UNREAD_NOT_FETCHED,
+                                        ox_ts(str(raw)) if raw else None)
                 continue
             # config text parsed, then dropped
             names, rows, roles = parser(configs[full])
@@ -541,11 +544,6 @@ class OxidizedCollector:
             found.append((dev, names, rows, roles))
             raw = ox_node_time(node)
             backed_up[full] = (dev, ox_ts(str(raw)) if raw else None)
-        # names, reasons and times only, never a config (#613): the pages
-        # say why a device's VLANs are old
-        db.save_raw(conn, source=NAME, endpoint=UNREAD_NODES, payload=[
-            {"node": n, "device": resolve(unread_nodes[n]), "why": w, "at": at}
-            for n, (w, at) in sorted(unread_why.items())])
         # From here, port_vlans, port_roles, config_backups, and the VLANs that
         # a config proves are written by hand (#643). Two nodes can be one
         # device, and one of them can have no news: the ports that go, the
@@ -599,6 +597,14 @@ class OxidizedCollector:
             "SELECT 1 FROM port_vlans WHERE source = ? AND device IN (?, ?) "
             "UNION ALL SELECT 1 FROM port_roles WHERE source = ? AND device IN (?, ?) "
             "LIMIT 1", (NAME, dev, resolve(dev), NAME, dev, resolve(dev))).fetchone()}
+        # a node that never ran, with no earlier VLANs, has nothing to say
+        unread_why = {n: w for n, w in unread_why.items()
+                      if n in kept or w[0] != UNREAD_NOT_RUN}
+        # names, reasons and times only, never a config (#613): the pages
+        # say why a device's VLANs are old
+        db.save_raw(conn, source=NAME, endpoint=UNREAD_NODES, payload=[
+            {"node": n, "device": resolve(unread_nodes[n]), "why": w, "at": at}
+            for n, (w, at) in sorted(unread_why.items())])
         for dev, names, rows, roles in found:
             for iface, role, detail in roles:
                 conn.execute(

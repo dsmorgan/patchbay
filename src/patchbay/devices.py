@@ -36,7 +36,7 @@ import httpx
 
 from . import db, limits, settings_store as store, snmp_rotation, sources
 from .dns_fallback import name_key
-from .stack_health import FIRST_POLL_GRACE
+from .stack_health import BUSY_KEY, FIRST_POLL_GRACE, LIST_LAG_S
 from .vault import KeyProblem, Vault
 
 API = "/api/v0/devices"
@@ -46,7 +46,6 @@ TIMEOUT_S = 90
 RETRY_S = 3600
 # app_state: the restore step's last refusal of each device, by name
 STATE_KEY = "devices_restore"
-BUSY_KEY = "devices_busy"
 # app_state: the devices paused on Settings that the restore step added again
 # and couldn't pause yet (#552): it tries again at each poll. A device that
 # someone turned back on in the engine itself isn't among them, and stays on
@@ -396,7 +395,8 @@ def _refusals(conn: sqlite3.Connection, key: str = STATE_KEY) -> dict[str, dict]
 
 def mark(conn: sqlite3.Connection, name: str, done: bool = False,
          found: Mapping[str, str] | None = None) -> None:
-    """Settings is adding or removing the device `name` in the engine
+    """Settings or the restore step is adding, or Settings is removing, the
+    device `name` in the engine
     (`done`: and has saved patchbay's list since). The restore step leaves
     the device alone meanwhile, and in a poll that started before the save:
     that poll's device list may be from before it. `found`: Settings added
@@ -407,7 +407,7 @@ def mark(conn: sqlite3.Connection, name: str, done: bool = False,
         now = db.now()
         busy = {k: v for k, v in _refusals(conn, BUSY_KEY).items()
                 if isinstance(v.get("at"), (int, float)) and now - v["at"] < RETRY_S}
-        busy[name] = {**busy.get(name, {}), "done": now} if done else {"at": now}
+        busy[name] = {"at": now, **busy.get(name, {}), "done": now} if done else {"at": now}
         if done and found is not None:
             busy[name]["found"] = {**{k: found[k] for k in SYSTEM if found.get(k)},
                                    **({NOTHING: "yes"} if gave_nothing(found) else {})}
@@ -421,8 +421,6 @@ def mark(conn: sqlite3.Connection, name: str, done: bool = False,
 # what a device runs, of what the engine says about it
 SYSTEM = ("os", "hardware")
 NOTHING = "nothing"     # beside them in mark's `found`: gave_nothing
-# a poll reads the engine's list some time before patchbay stores it
-LIST_LAG_S = 120
 
 
 def just_added(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
@@ -525,7 +523,7 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
             secret = store.snmp_secret(vault, stored, d["snmp"])
             if secret is None and store.snmp_parts(credentials[d["snmp"]]):
                 raise EngineError(f"the SNMP credential {d['snmp']} has no saved secret")
-            add(settings, d, credentials[d["snmp"]], secret or {}, poll=True)
+            found = add(settings, d, credentials[d["snmp"]], secret or {}, poll=True)
         except (EngineError, KeyProblem, KeyError) as e:
             why = str(e) if not isinstance(e, KeyError) else "its SNMP credential is gone"
             refused[d["name"]] = {"at": now, "why": why}
@@ -536,6 +534,9 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
             continue
         refused.pop(d["name"], None)
         added.append(d["name"])
+        # this poll's list is from before the add: say "added" until the
+        # next one lists it, never "not there yet" (#694)
+        mark(conn, d["name"], True, found)
         if d["name"] in paused:     # a device paused on Settings comes back paused
             pause(d["name"])
     left = {name_key(d["name"]) for d in missing}
@@ -566,6 +567,12 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
          settings: Any, signed_in: bool, env: Mapping[str, str]) -> dict[str, Any]:
     """The Devices section of Settings: no secret, only whether one is saved."""
     have = engine_devices(conn) or {}
+    # a restored database's list is the old install's: not checked yet (#694)
+    unchecked = db.before_restore(conn, conn.execute(
+        "SELECT MAX(fetched_at) FROM raw_payloads "
+        "WHERE source = 'librenms' AND endpoint = 'devices'").fetchone()[0])
+    if unchecked:
+        have = {}
     refused, new = _refusals(conn), just_added(conn)
     used: dict[str, int] = {}
     for d in doc.get("devices", ()):
@@ -623,10 +630,13 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
             engine = " · ".join(("added", *(mine[k] for k in SYSTEM if k in mine)))
         elif d["name"] in refused:
             engine = f"not there: {refused[d['name']].get('why', '')}"
+        elif unchecked:
+            late = True         # shown with a chip, and not counted as missing
+            engine = "not checked yet: patchbay asks the monitoring engine at the next poll"
         else:
             engine = "not there yet: patchbay adds it at the next poll"
         rows.append({**d, "engine": engine, "late": late, "missing": there is None and "snmp" in d
-                     and name_key(d["name"]) not in new,
+                     and name_key(d["name"]) not in new and not unchecked,
                      "paused": paused, "mismatch": mismatch,
                      # it told the engine nothing (#695): its credential's row
                      "nothing": by_name.get(d.get("snmp"), {}) | {"yes": True} if nothing else None,

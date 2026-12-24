@@ -14,7 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import auth, cli, db, devices, login_view, managed, poll, settings_store as store
+from patchbay import attention, auth, cli, db, devices, login_view, managed, poll, settings_store as store
 from patchbay.config import environment, load_settings
 
 SAME = {"Origin": "http://testserver"}
@@ -948,3 +948,40 @@ def test_a_busy_database_after_the_engine_took_the_device_says_so(engine, signed
     assert '<a href="/settings/devices">Open Devices</a>' in page
     assert "devices" not in stored().doc
     assert LOGIN_PW not in r.text and LOGIN_PW not in caplog.text
+
+
+def test_a_restored_device_reads_added_not_missing_until_a_poll_lists_it(
+        engine, signed_in, clean_env):
+    """#694: the restore step's add comes after the poll read the engine's
+    list."""
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    _added(engine, signed_in)
+    engine.devices.clear()
+    with db.connect(load_settings().db_path) as c:
+        c.execute("DELETE FROM app_state WHERE key = ?", (devices.BUSY_KEY,))
+    run_poll()
+    page = signed_in.get("/settings/devices").text
+    assert "not there" not in page and "added" in page
+    # nor does the Overview call the engine empty
+    with db.connect(load_settings().db_path) as c:
+        items, _ = attention.attention_items(c, load_settings())
+    assert not [i for i in items if i["rule"] == "engine-empty"]
+
+
+def test_an_engine_that_lost_its_devices_is_an_item_until_it_lists_them(
+        engine, signed_in, clean_env):
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    _added(engine, signed_in)
+    engine.devices.clear()
+    engine.refuse = (400, "no")             # so it can't be added again
+    with db.connect(load_settings().db_path) as c:
+        c.execute("DELETE FROM app_state WHERE key = ?", (devices.BUSY_KEY,))
+    run_poll()
+    with db.connect(load_settings().db_path) as c:
+        items, checked = attention.attention_items(c, load_settings())
+    [item] = [i for i in items if i["rule"] == "engine-empty"]
+    assert item["text"] == ("the monitoring engine has no devices, but Settings lists "
+                            "1 device for it")
+    assert "no engine lost its devices" in checked

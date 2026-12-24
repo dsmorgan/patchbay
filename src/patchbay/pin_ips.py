@@ -36,11 +36,11 @@ import sqlite3
 import threading
 import time
 from dataclasses import asdict, dataclass
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Collection, Iterable, Mapping
 
 import httpx
 
-from . import db, dns_fallback, limits, pins, sources
+from . import db, dns_fallback, limits, pins, settings_store, sources
 from .dns_fallback import AddressBook
 from .words import counted
 from .pins import (BY_ADDRESS, DIFFERS, DONT_PIN, FAILED, FOLLOW, NO_DNS, NOT_PINNED,
@@ -152,6 +152,7 @@ class Row:
     write: bool                 # the poll's step writes it, in this mode
     note: str = ""
     adopted: bool = False       # an override equal to DNS, now patchbay's
+    had_dns: bool = False       # DNS has answered for this name, now or before
 
     def state(self) -> dict:
         d = asdict(self)
@@ -177,7 +178,11 @@ def _device_id(raw: Any) -> int | None:
 
 
 def plan_row(device: Mapping[str, Any], dns: Mapping[str, frozenset[str]],
-             book: AddressBook | None, owned: Mapping[int, Owned], mode: str) -> Row:
+             book: AddressBook | None, owned: Mapping[int, Owned], mode: str,
+             listed: Mapping[str, str] | None = None,
+             had: Collection[str] = ()) -> Row:
+    """`listed`: the address of each device on Settings, by name. `had`: the
+    names that DNS has answered for before."""
     hostname = str(device.get("hostname") or "")
     device_id = _device_id(device.get("device_id"))
     librenms_ip = _ip(device.get("ip"))
@@ -203,12 +208,18 @@ def plan_row(device: Mapping[str, Any], dns: Mapping[str, frozenset[str]],
 
     def row(status: str, write: bool = False, note: str = "") -> Row:
         return Row(hostname, device_id, librenms_ip, override, answers, ipam, target, owner,
-                   dont, status, write, note, adopted)
+                   dont, status, write, note, adopted, bool(answers) or _name(hostname) in had)
 
     if dont:
         return row(DONT_PIN)
     if _ip(hostname):
         return row(BY_ADDRESS, note="LibreNMS monitors it by address")
+    # added on Settings by address, under a name that DNS never had (#694):
+    # patchbay wrote that address, and there is nothing to fix. A name that
+    # DNS had and lost is still NO_DNS
+    given = _ip((listed or {}).get(_name(hostname)))
+    if not answers and override and override == given and _name(hostname) not in had:
+        return row(BY_ADDRESS, note="added by address, and DNS has no answer for its name")
     if target is None:
         why = [f"DNS gives only {', '.join(answers)}, which can't be a device's"
                if answers else "", "the pin stays as it is" if override else ""]
@@ -248,8 +259,10 @@ def select(devices: list[dict], only: Iterable[str]) -> tuple[list[dict], list[s
 
 
 def plan(devices: list[dict], dns: Mapping[str, frozenset[str]], book: AddressBook | None,
-         owned: Mapping[int, Owned], mode: str) -> list[Row]:
-    rows = [plan_row(d, dns, book, owned, mode) for d in devices if _name(d.get("hostname"))]
+         owned: Mapping[int, Owned], mode: str, listed: Mapping[str, str] | None = None,
+         had: Collection[str] = ()) -> list[Row]:
+    rows = [plan_row(d, dns, book, owned, mode, listed, had)
+            for d in devices if _name(d.get("hostname"))]
     return sorted(rows, key=lambda r: _name(r.hostname))
 
 
@@ -331,6 +344,27 @@ def stored_devices(conn: sqlite3.Connection) -> list[dict]:
     except ValueError:
         devices = []
     return [d for d in devices if isinstance(d, dict)] if isinstance(devices, list) else []
+
+
+def listed_addresses(conn: sqlite3.Connection) -> dict[str, str]:
+    """name -> address for each device on Settings. Empty when the settings
+    can't be read: then every DNS failure shows."""
+    try:
+        doc = settings_store.read(conn).doc
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        return {}
+    return {_name(d["name"]): d["address"] for d in doc.get("devices", ())}
+
+
+def answered(conn: sqlite3.Connection) -> set[str]:
+    """The names that DNS has answered for before: each one that patchbay
+    pinned, and each one that the last pin step remembers."""
+    names = {_name(r[0]) for r in conn.execute(
+        "SELECT hostname FROM librenms_pins WHERE pinned_ip IS NOT NULL")}
+    for d in (db.pin_state(conn) or {}).get("devices", ()):
+        if d.get("had_dns") or d.get("dns"):
+            names.add(_name(d.get("hostname")))
+    return names
 
 
 # --- the one write ------------------------------------------------------------------
@@ -469,7 +503,8 @@ def poll_step(conn: sqlite3.Connection, settings: Any, since: float) -> Step:
     devices = stored_devices(conn)
     book = ipam_book(conn, settings)
     dns = resolve(str(d.get("hostname") or "") for d in devices)
-    rows = plan(devices, dns, book, pins.owned(conn), mode)
+    rows = plan(devices, dns, book, pins.owned(conn), mode,
+                listed_addresses(conn), answered(conn))
     todo = [r for r in rows if r.write]
     now = db.now()
     ref = pins.refusal(conn)
@@ -507,7 +542,7 @@ def sync_plan(conn: sqlite3.Connection, settings: Any, devices: list[dict],
     override too. Never one marked Don't pin, or without a DNS answer."""
     dns = resolve(str(d.get("hostname") or "") for d in devices)
     rows = plan(devices, dns, ipam_book(conn, settings), pins.owned(conn),
-                settings.librenms_pin_ips)
+                settings.librenms_pin_ips, listed_addresses(conn), answered(conn))
     if device_id is None:
         return rows, [r for r in rows if r.syncable]
     return rows, [r for r in rows if r.device_id == device_id and r.resyncable]

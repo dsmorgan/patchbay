@@ -8,6 +8,7 @@ import html
 import json
 import logging
 import os
+import re
 import sqlite3
 import stat
 import threading
@@ -1030,3 +1031,25 @@ def test_what_a_refusal_reads_has_limits(monkeypatch):
     assert auth.Refusal.reading == 0
     monkeypatch.setattr(auth.Refusal, "reading", setup_restore.DISCARD_ATONCE)
     assert _refusal(kib) == 0                           # only so many at once
+
+
+def test_a_restored_device_list_isnt_checked_until_a_poll(tmp_path, new):
+    """#694: the backup's stored list is the old install's engine."""
+    backup, key = _old_install(tmp_path, new.env)
+    with db.connect(str(backup)) as c:
+        db.save_raw(c, source="librenms", endpoint="devices",
+                    payload=[{"hostname": DEVICE["name"], "status": 1}])
+    code = new.start()
+    with _client() as c:
+        assert _post(c, code, backup.read_bytes(), key).status_code == 200
+        c.post("/login", headers=SAME, data={"password": OLD_PASSWORD})
+        def table():
+            page = c.get("/settings/devices").text
+            assert "not in the engine" not in page
+            return page.split('id="h-devices"', 1)[1].split("</table>", 1)[0]
+        rows = table()
+        assert "not checked yet" in rows and "not there" not in rows
+        assert not re.search(r">\s*up\b", rows)
+        _ENGINE[:] = [new.engine]
+        _poll()
+        assert "not checked yet" not in table()

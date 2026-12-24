@@ -154,6 +154,11 @@ RULES: dict[str, Rule] = {
         category="source",
         summary="A configured data source has had no successful collection "
                 "for 15 minutes, or has never had one. One alert per source."),
+    "engine-empty": Rule(
+        category="source",
+        summary="The monitoring engine or the config backup engine that the stack "
+                "runs listed no devices at the last poll, though Settings has some "
+                "for it. One alert per engine."),
     "snapshot-failed": Rule(
         category="source", event=True, params={},
         summary="The daily, a manual, or an alert snapshot failed, or was not "

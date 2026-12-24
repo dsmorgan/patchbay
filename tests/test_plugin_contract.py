@@ -1118,6 +1118,7 @@ ALLOWED = {
     "device_view.py:port_vlan_views": _BACKUP,
     "devices.py:engine_devices": _PAYLOAD,
     "devices.py:just_added": _PAYLOAD,
+    "devices.py:page": _PAYLOAD,
     "devices.py:restore_step": _PAYLOAD,
     "dns_fallback.py:BARE_IS_HTTPS": _PRODUCT,
     "login_view.py:MODELS": _PRODUCT,
