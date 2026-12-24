@@ -1,5 +1,5 @@
 {
-  "total": 2,
+  "total": 5,
   "rowCount": 500,
   "current": 1,
   "rows": [
@@ -27,6 +27,45 @@
       "if_name": "lan",
       "is_reserved": ["192.0.2.102"],
       "lease_type": "static",
+      "mac_info": {}
+    },
+    {
+      "address": "2001:db8::101",
+      "client_id": "",
+      "expire": 1797921993,
+      "hostname": "host-dynamic-v6",
+      "hwaddr": "02:00:00:00:10:01",
+      "if": "lan",
+      "if_descr": "lan",
+      "if_name": "lan",
+      "is_reserved": [],
+      "lease_type": "dynamic",
+      "mac_info": {}
+    },
+    {
+      "address": "fe80::101",
+      "client_id": "",
+      "expire": 1797921993,
+      "hostname": "host-dynamic-ll",
+      "hwaddr": "02:00:00:00:10:01",
+      "if": "lan",
+      "if_descr": "lan",
+      "if_name": "lan",
+      "is_reserved": [],
+      "lease_type": "dynamic",
+      "mac_info": {}
+    },
+    {
+      "address": "192.0.2.103",
+      "client_id": "",
+      "expire": 1797921993,
+      "hostname": "*",
+      "hwaddr": "02:00:00:00:10:03",
+      "if": "lan",
+      "if_descr": "lan",
+      "if_name": "lan",
+      "is_reserved": [],
+      "lease_type": "dynamic",
       "mac_info": {}
     }
   ],

@@ -215,13 +215,14 @@ CREATE TABLE IF NOT EXISTS address_sightings (
 -- every further address a source reports for a MAC (#579): each address of
 -- a VM's NIC that its guest tools report to vCenter (`guest`, with the NIC's
 -- label), a wireless client's IPv6 addresses from the controller (`client`),
--- and the firewall's IPv6 neighbor table (`ndp`). Shown on the pages and in
--- MCP beside the sightings, never judged: drift, the endpoint's address, the
--- maps, and every count read endpoints and address_sightings, never this
--- table. Each writer keeps its own rows (save_addresses); normalize ages
--- them out with the sightings. Link-local addresses are never stored.
--- ip is compressed, with no prefix or zone; how is guest, client, or ndp;
--- nic is the VM's adapter label, from vCenter only.
+-- the firewall's IPv6 neighbor table (`ndp`), and a lease backend's IPv6
+-- leases (`lease`). Shown on the pages and in MCP beside the sightings,
+-- never judged: drift, the endpoint's address, the maps, and every count
+-- read endpoints and address_sightings, never this table. Each writer keeps
+-- its own rows (save_addresses); normalize ages them out with the sightings.
+-- Link-local addresses are never stored.
+-- ip is compressed, with no prefix or zone; how is guest, client, ndp, or
+-- lease; nic is the VM's adapter label, from vCenter only.
 CREATE TABLE IF NOT EXISTS nic_addresses (
     mac TEXT NOT NULL,
     ip TEXT NOT NULL,
@@ -2460,7 +2461,7 @@ def save_sightings(conn: sqlite3.Connection, *, source: str, kind: str,
 
 
 # nic_addresses kinds (#579): how the source knows the address
-ADDRESS_KINDS = ("guest", "client", "ndp")
+ADDRESS_KINDS = ("guest", "client", "ndp", "lease")
 
 
 def shown_address(raw: Any) -> str | None:

@@ -811,8 +811,9 @@ db.save_addresses(conn, source=NAME, how="ndp",
 
 `how` says how the source knows the address: `guest` (a VM's guest tools,
 through the hypervisor; pass the adapter's label as a third item, `nic`),
-`client` (a wireless controller's client list), or `ndp` (a firewall's IPv6
-neighbor table). The rows go to `nic_addresses`, which only the address lists
+`client` (a wireless controller's client list), `ndp` (a firewall's IPv6
+neighbor table), or `lease` (a firewall's DHCP lease listing, its IPv6
+leases). The rows go to `nic_addresses`, which only the address lists
 read: the **+N** beside an address on **All AP clients**, **All guests**, the
 Overview's guest tables, the device page, and snapshots, and the `addresses`
 field of the MCP `find` and `device` tools. Drift, placement, the maps, and
@@ -839,7 +840,7 @@ The built-in collectors report:
 |---|---|
 | vSphere | each VM NIC's addresses from `guest.net` (the guest tools), IPv4 and IPv6, with the adapter's label |
 | UniFi | a client's `ipv6_addresses`, where the controller reports them; an older controller that leaves the field out changes nothing |
-| OPNsense | the NDP table (`diagnostics/interface/get_ndp`), with the **Diagnostics: NDP Table** privilege, beside **Diagnostics: ARP Table** for the ARP table. Without it, the poll notes the 403 and the lists lack those IPv6 addresses; see [OPNsense API user privileges](configuration.md#opnsense-api-user-privileges) |
+| OPNsense | the NDP table (`diagnostics/interface/get_ndp`), with the **Diagnostics: NDP Table** privilege, beside **Diagnostics: ARP Table** for the ARP table, and IPv6 leases from ISC DHCPv4 or Dnsmasq under the `lease` kind. Without NDP, the poll notes the 403 and the lists lack those IPv6 neighbor addresses; see [OPNsense API user privileges](configuration.md#opnsense-api-user-privileges) |
 | pfSense | nothing: the pfSense REST API has no NDP table, so pfSense gives only IPv4 addresses, those of its ARP table, active DHCP leases, and static mappings, as sightings |
 
 ## Pass-throughs

@@ -9,7 +9,7 @@ put.
 ## [Unreleased]
 
 ### Added
-- The OPNsense poll reads DHCPv4 leases from the Dnsmasq plugin when the ISC DHCPv4 endpoint is absent or returns no leases. Two new settings under **Settings > Data sources**, **Query ISC DHCPv4 leases** and **Query Dnsmasq leases**, choose which backends patchbay asks; both are on by default, and an unused endpoint is never called. A 403 from another lease backend stays out of the poll summary when one supplied leases. (#609)
+- The OPNsense poll reads leases from every enabled lease backend (ISC DHCPv4 and Dnsmasq) and combines the answers, so ISC static mappings no longer hide Dnsmasq leases. Expired Dnsmasq leases are skipped, IPv6 leases are kept in the address lists without overwriting an endpoint's IPv4 address, and its `*` placeholder hostname is treated as no name. Two new settings under **Settings > Data sources**, **Query ISC DHCPv4 leases** and **Query Dnsmasq leases**, choose which backends patchbay asks; both are on by default, and an unused endpoint is never called. A 403 from another lease backend stays out of the poll summary when one supplied active leases, but stays when it supplied only static mappings. (#609)
 
 ## [0.52.0] — 2026-12-25
 
@@ -950,7 +950,7 @@ put.
   failing (#96). Graph fetches give up after 3 s to connect. `/graph`
   answers 502 when LibreNMS is down.
 - The OPNsense poll no longer fails on sites without the ISC DHCP plugin
-  (Dnsmasq DHCP) (#96).
+  (Dnsmasq or Kea DHCP) (#96).
 - pfSense gateways that are up no longer draw as down on the topology and
   the Overview. A gateway in an unknown or degraded state draws amber, the
   same way alerts treat it (#96).

@@ -2042,7 +2042,7 @@ names the privilege to grant:
 | Diagnostics: NDP Table | Optional | NDP table → each host's IPv6 addresses, listed on the pages |
 | Diagnostics: Routing tables | Required | Route table → subnet reachability |
 | Services: ISC DHCPv4: Leases | Optional | ISC DHCPv4 lease table → hostname/IP mapping |
-| Services: Dnsmasq DNS/DHCP: Settings | Optional | Dnsmasq lease table → hostname/IP mapping |
+| Services: Dnsmasq DNS/DHCP: Settings | Optional | Dnsmasq lease table → hostname/IP mapping (also allows changes) |
 | VPN: WireGuard: Status | Optional | WireGuard peers → tunnel objects with handshake-based health |
 | Status: OpenVPN | Optional | OpenVPN sessions → tunnel objects |
 | Status: IPsec | Optional | IPsec phase-1 SAs → tunnel objects |
@@ -2061,27 +2061,36 @@ list for the page the logged endpoint path suggests.
   that only the firewall sees; the poll notes the 403, and nothing else
   changes.
 - Without the VPN rows, tunnels stay off the maps and nothing else
-  degrades. For DHCP leases, patchbay asks the enabled backends in order:
-  ISC DHCPv4 first, then Dnsmasq. Both are on by default; turn off the one
-  the firewall does not run under **Data sources** (`opnsense_isc_leases`
-  and `opnsense_dnsmasq_leases` in `settings.toml`) so patchbay does not
-  call its endpoint or note its missing privilege. Without the
-  config-history row, the firewall stays off **/configs**.
+  degrades. For DHCP leases, patchbay asks every enabled backend and combines
+  the answers: ISC DHCPv4 and Dnsmasq are both on by default, so ISC static
+  mappings do not hide Dnsmasq leases. Dnsmasq IPv6 leases are kept in the
+  address lists without replacing an endpoint's IPv4 address, and are not
+  added to address sightings because the MAC comes from the client's DUID,
+  which can belong to another network card of the same host. Turn off a
+  backend the firewall does not run under **Data sources**
+  (`opnsense_isc_leases` and `opnsense_dnsmasq_leases` in `settings.toml`)
+  so patchbay does not call its endpoint or note its missing privilege.
+  **Services: Dnsmasq DNS/DHCP: Settings** also allows changing Dnsmasq's
+  settings; add **System: Deny config write** to make OPNsense refuse
+  config changes made with this key. Without the config-history row, the
+  firewall stays off **/configs**.
 - **System: Deny config write** unlocks nothing. It makes OPNsense refuse
   config changes made with this user's key, such as saving gateway settings
   or reverting a config backup, while patchbay's reads keep working. Grant
-  it: **System: Gateways** also lets the key edit gateway settings, and
-  **Diagnostics: Configuration History** also lets it revert and delete
-  backups.
+  it: **System: Gateways** also lets the key edit gateway settings,
+  **Services: Dnsmasq DNS/DHCP: Settings** also lets it change Dnsmasq's
+  settings, and **Diagnostics: Configuration History** also lets it revert and
+  delete backups.
 
   The flag blocks only config saves. These privileges also unlock actions
   that change nothing in the config, and the flag doesn't stop them:
   **Status: Interfaces** can reload an interface, which can drop the WAN;
   **Status: OpenVPN** can kill sessions and start, stop, or restart
-  OpenVPN; **Status: IPsec** can connect and disconnect tunnels; and
-  **VPN: WireGuard: Status** and **System: Gateways** can reapply their
-  service's settings. OPNsense has no narrower privilege for these reads,
-  so guard the key as you would an admin password.
+  OpenVPN; **Status: IPsec** can connect and disconnect tunnels;
+  **Services: Dnsmasq DNS/DHCP: Settings** can stop or restart Dnsmasq;
+  and **VPN: WireGuard: Status** and **System: Gateways** can reapply
+  their service's settings. OPNsense has no narrower privilege for these
+  reads, so guard the key as you would an admin password.
 
 Don't grant these privileges, and remove any of them that you granted.
 
