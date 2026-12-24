@@ -777,7 +777,9 @@ the first and go down only as far as you need.
    shows the next level's command. A gray light, or gray text in **Details**,
    means that patchbay doesn't check it (you typed a source entry that replaces
    the engine) or that the engine's API doesn't report it: it is neither
-   healthy nor a problem. It needs no Docker socket: patchbay asks
+   healthy nor a problem. An engine that lists no devices, though **Settings**
+   has some for it, shows as a problem here, and as one `engine-empty` item on
+   **Overview** and **Alerts** after a poll. It needs no Docker socket: patchbay asks
    each engine's API, and reads the files they share. A signed-in session
    can download a **support bundle** from the **Status** tab: versions, the stack revision, the
    health rows, recent poll errors, and your settings as the export on
@@ -1279,7 +1281,7 @@ set the override (patchbay or operator), and its status:
 | `don't pin` | Its **Don't pin** switch is on. |
 | `write refused` | LibreNMS refused the write, or writes are paused after a refusal. |
 | `write failed` | LibreNMS answered the write with another error, or didn't answer. |
-| `monitored by address` | LibreNMS has the device by address, so it needs no pin. |
+| `monitored by address` | LibreNMS has the device by address, or you added it on **Settings** by address and DNS has never had an answer for its name. It needs no pin. A name that DNS answered before and doesn't now is `no DNS answer`. |
 
 The panel also shows the mode and when the pin step last ran.
 

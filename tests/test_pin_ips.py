@@ -1038,3 +1038,52 @@ def test_the_pins_tab_shows_how_many_pins_need_a_fix(fake, monkeypatch, web):
         assert m and m.group(1) == m.group(2) and int(m.group(1)) >= 1, path
     # the other tabs hold none of the pins table
     assert "data-dont-pin" not in web.get("/ops").text
+
+
+# --- a device added by address, with no DNS name (#694) -----------------------------
+
+def _add_listed(*devices):
+    with _db() as c:
+        store.change_devices(c, environment(), "test", lambda d: {**d, "devices": [
+            {"name": n, "address": a} for n, a in devices]})
+
+
+def test_a_device_added_by_address_without_a_dns_name_needs_no_pin_fix(fake, monkeypatch, dns):
+    fake.devices.append({"device_id": 10, "hostname": "core", "ip": "192.0.2.60",
+                         "overwrite_ip": "192.0.2.60"})
+    _add_listed(("core", "192.0.2.60"))
+    _poll(monkeypatch, fake)
+    _poll(monkeypatch, fake)
+    assert _state()["core"]["status"] == BY_ADDRESS
+    report, _ = _drift()
+    assert "core" not in {u["hostname"] for u in report["unpinned"]}
+    # a Sync reads the plan the same way, and writes nothing to it
+    assert not [s for s in _sent(fake) if s[1].endswith("/10")]
+
+
+def test_a_listed_name_that_stops_resolving_still_shows(fake, monkeypatch, dns):
+    fake.devices.append({"device_id": 10, "hostname": "core.example.net", "ip": "192.0.2.60",
+                         "overwrite_ip": "192.0.2.60"})
+    _add_listed(("core.example.net", "192.0.2.60"))
+    dns["core.example.net"] = {"192.0.2.60"}
+    _poll(monkeypatch, fake)
+    del dns["core.example.net"]
+    _poll(monkeypatch, fake)
+    _poll(monkeypatch, fake)
+    assert _state()["core.example.net"]["status"] == NO_DNS
+    report, _ = _drift()
+    assert ("core.example.net", NO_DNS) in {(u["hostname"], u["problem"])
+                                           for u in report["unpinned"]}
+
+
+def test_a_name_that_dns_answered_but_patchbay_never_pinned_still_shows(fake, monkeypatch, dns):
+    fake.devices.append({"device_id": 10, "hostname": "core.example.net", "ip": "192.0.2.60",
+                         "overwrite_ip": "192.0.2.60"})
+    _add_listed(("core.example.net", "192.0.2.60"))
+    dns["core.example.net"] = {"192.0.2.61"}            # it differs from the address
+    _poll(monkeypatch, fake)
+    assert _state()["core.example.net"]["status"] == DIFFERS
+    del dns["core.example.net"]
+    _poll(monkeypatch, fake)
+    _poll(monkeypatch, fake)
+    assert _state()["core.example.net"]["status"] == NO_DNS

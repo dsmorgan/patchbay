@@ -613,6 +613,7 @@ def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner:
             conn.execute("DELETE FROM app_state WHERE key = ?", (MARK_KEY,))
             # the backup has its devices and settings: no setup wizard (#358)
             wizard.clear(conn)
+            db.note_restored(conn)
             conn.commit()
     # again on its own, in case the step above couldn't write
     try:

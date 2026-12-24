@@ -988,6 +988,27 @@ def _pin_item(report: dict) -> dict | None:
     }
 
 
+def _engine_empty(conn: sqlite3.Connection, settings,
+                  checked: list[str]) -> list[dict]:
+    """engine-empty: an engine that the stack runs listed no devices at the
+    last poll, though Settings has some for it (#694)."""
+    from . import stack_health
+    from .config import environment
+
+    seen, lost = stack_health.lost(conn, environment(), settings)
+    if seen:
+        checked.append("no engine lost its devices")
+    title = {"monitor": "monitoring", "config-backup": "config backup"}
+    return [{
+        "rule": "engine-empty",
+        "key": f"source:{source}:empty",
+        "category": "source",
+        "severity": "warn",
+        "text": f"the {title[role]} engine has {stack_health.lost_text(n)}",
+        "href": "/ops",
+    } for role, source, n in lost]
+
+
 def attention_items(conn: sqlite3.Connection, settings, *,
                     now: float | None = None) -> tuple[list[dict], list[str]]:
     """One flat, ordered list of items worth a look, each linking to the page
@@ -1074,6 +1095,8 @@ def attention_items(conn: sqlite3.Connection, settings, *,
                 "text": f"stale source: {f.source} ({age})",
                 "href": "/ops",
             })
+
+    items += _engine_empty(conn, settings, checked)
 
     now = db.now() if now is None else now
     items += _device_down(conn, settings, now, checked, fresh)

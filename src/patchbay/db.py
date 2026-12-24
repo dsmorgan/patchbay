@@ -1459,6 +1459,27 @@ def set_state(conn: sqlite3.Connection, key: str, value: str) -> None:
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
 
 
+# app_state: when a backup was last put back. What an engine had before it is
+# the backup's install's, not checked on this one (#694)
+RESTORED_KEY = "restored_at"
+
+
+def note_restored(conn: sqlite3.Connection) -> None:
+    set_state(conn, RESTORED_KEY, str(now()))
+
+
+def before_restore(conn: sqlite3.Connection, fetched_at: float | None) -> bool:
+    """Whether a list stored at `fetched_at`, or no list, says nothing since
+    the last restore."""
+    row = conn.execute("SELECT value FROM app_state WHERE key = ?",
+                       (RESTORED_KEY,)).fetchone()
+    try:
+        restored = float(row[0]) if row else None
+    except ValueError:
+        return False
+    return restored is not None and (fetched_at is None or fetched_at < restored)
+
+
 def get_state(conn: sqlite3.Connection, key: str) -> str | None:
     row = conn.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else None

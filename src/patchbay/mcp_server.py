@@ -513,13 +513,16 @@ class PortVlans(BaseModel):
                     "over 36 hours old or of unknown time: treat it as "
                     "possibly out of date. False for a recent backup, and "
                     "for membership that comes from no backup")
-    config_backup_unread_reason: Literal["failed", "not_fetched", "no_vlans"] | None = Field(
+    config_backup_unread_reason: Literal["failed", "not_fetched", "no_vlans", "not_run"] | None = Field(
         description="Why the membership isn't from the latest backup, when "
                     "patchbay couldn't read that one and kept the VLANs of an "
                     "earlier one: failed (the last backup failed), "
                     "not_fetched (patchbay couldn't fetch the latest backup), "
-                    "or no_vlans (the latest backup has no VLANs patchbay can "
-                    "read, as when it was cut short). Null otherwise")
+                    "no_vlans (the latest backup has no VLANs patchbay can "
+                    "read, as when it was cut short), or not_run (the config "
+                    "backup engine hasn't run a backup of this device since it "
+                    "started, so the VLANs are from an earlier backup). Null "
+                    "otherwise")
     config_backup_unread_at: str | None = Field(
         description="When the backup that couldn't be read ran; null when "
                     "config_backup_unread_reason is null or the time is unknown")

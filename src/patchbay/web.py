@@ -3090,16 +3090,18 @@ def ops_stack_health(request: Request):
     page: each engine's API answers in its own time. Empty without managed
     engines."""
     settings = load_settings()
-    lines = waiting = backups = added = None
+    lines = waiting = backups = added = expect = None
     try:
         with contextlib.closing(_conn()) as conn:
             lines = stack_health.poll_lines(conn)
             added = managed_devices.last_added(conn)
             waiting = config_backup.waiting(conn, environment(), settings)
             backups = backup_state.read(conn, environment(), settings)
+            expect = stack_health.expected(conn, environment(), settings)
     except sqlite3.Error:
         pass
-    found = stack_health.rows(settings, lines, waiting=waiting, backups=backups, added=added)
+    found = stack_health.rows(settings, lines, waiting=waiting, backups=backups, added=added,
+                              expect=expect)
     response = templates.TemplateResponse(request, "_stack_health.html", {
         "rows": found, "bundle_allowed": sources.signed_in(environment()),
         # the monitoring engine's card holds its credentials (#587)
@@ -3127,12 +3129,14 @@ def ops_support_bundle(request: Request, _: None = Depends(_backup_download_gate
             waiting = config_backup.waiting(conn, env, settings)
             backups = backup_state.read(conn, env, settings)
             added = managed_devices.last_added(conn)
+            expect = stack_health.expected(conn, env, settings)
     except sqlite3.Error:
         raise HTTPException(503, db.BUSY_TEXT)
     # the engines answer after the database is closed
     # scrubbed before to_toml, which quotes what it writes, and again as a whole
     report = stack_health.bundle(settings, lines, env, settings_store.to_toml(
-        stack_health.scrub(doc, settings)), waiting=waiting, backups=backups, added=added)
+        stack_health.scrub(doc, settings)), waiting=waiting, backups=backups, added=added,
+        expect=expect)
     name = time.strftime("patchbay-support-%Y%m%d-%H%M%S.json", time.gmtime())
     return Response(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
                     media_type="application/json",

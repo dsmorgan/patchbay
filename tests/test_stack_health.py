@@ -540,3 +540,100 @@ def test_the_card_shows_the_link_file_version(client, stack_dirs, monkeypatch):
     engines(monkeypatch, no_version)
     cards = _cards(c.get("/ops/stack-health").text)
     assert "0.38.1" in cards[1] and "version unknown" not in cards[1]
+
+
+# --- an engine that lost its devices (#694) ----------------------------------------
+
+def _none(request):
+    if request.url.path == "/api/v0/devices":
+        return httpx.Response(200, json={"devices": []})
+    if request.url.path == "/nodes.json":
+        return httpx.Response(200, json=[])
+    return healthy(request)
+
+
+def test_engines_that_lost_their_devices_warn(stack_dirs, monkeypatch):
+    engines(monkeypatch, _none)
+    monitor, backup = stack_health.rows(settings_now(), now=NOW,
+                                        expect={"monitor": 2, "config-backup": 1})
+    assert monitor["state"] == backup["state"] == "warn"
+    assert "Settings lists 2 devices" in monitor["errors"][0]
+    assert "Settings lists 1 device " in backup["errors"][0]
+
+
+def test_an_install_with_no_devices_for_an_engine_stays_healthy(stack_dirs, monkeypatch):
+    engines(monkeypatch, _none)
+    with db.connect(settings_now().db_path) as c:
+        db.init(c)
+        expect = stack_health.expected(c, environment(), settings_now())
+    assert expect == {"monitor": 0, "config-backup": 0}
+    monitor, backup = stack_health.rows(settings_now(), now=NOW, expect=expect)
+    assert monitor["state"] == backup["state"] == "ok"
+
+
+def test_a_new_device_that_wasnt_polled_yet_is_no_warning(stack_dirs, monkeypatch):
+    def new(request):
+        if request.url.path == "/api/v0/devices":
+            return httpx.Response(200, json={"devices": [{"last_polled": None}]})
+        return healthy(request)
+    engines(monkeypatch, new)
+    monitor, _ = stack_health.rows(settings_now(), now=NOW, added=NOW - 60,
+                                   expect={"monitor": 1})
+    assert monitor["state"] == "waiting" or monitor["state"] == "ok"
+
+
+def test_expected_counts_active_devices_only(stack_dirs):
+    with db.connect(settings_now().db_path) as c:
+        db.init(c)
+        settings_store.change_devices(c, environment(), "test", lambda d: {
+            **d, "snmp_credentials": [{"name": "public", "version": "v2c"}],
+            "devices": [
+                {"name": "sw1", "address": "192.0.2.1", "snmp": "public"},
+                {"name": "sw2", "address": "192.0.2.2", "snmp": "public", "polling": "paused"},
+                {"name": "sw3", "address": "192.0.2.3"}]})
+        assert stack_health.expected(c, environment(), settings_now())["monitor"] == 1
+
+
+def test_the_overview_says_the_config_backup_engine_lost_its_devices(stack_dirs, monkeypatch):
+    from patchbay import attention, config_backup
+    from patchbay.collectors.oxidized import NODE_NAMES
+
+    monkeypatch.setattr(config_backup, "nodes", lambda *a: (["sw1"], {}))
+    written = [None]
+    monkeypatch.setattr(config_backup, "list_written", lambda *a: written[0])
+    with db.connect(settings_now().db_path) as c:
+        db.init(c)
+
+        def items():
+            return [i for i in attention.attention_items(c, settings_now())[0]
+                    if i["rule"] == "engine-empty"]
+        assert items() == []                        # no poll has listed it yet
+        db.save_raw(c, source="oxidized", endpoint=NODE_NAMES, payload=[])
+        [item] = items()
+        assert item["key"] == "source:oxidized:empty" and "config backup" in item["text"]
+        written[0] = time.time() + 60               # written since that poll
+        assert items() == []
+        written[0] = None
+        db.save_raw(c, source="oxidized", endpoint=NODE_NAMES, payload=["sw1"])
+        assert items() == []
+
+
+def test_ops_and_the_bundle_agree_about_an_emptied_engine(client, monkeypatch):
+    c, settings = client
+    engines(monkeypatch, _none)
+    with db.connect(settings.db_path) as conn:
+        settings_store.change_devices(conn, environment(), "test", lambda d: {
+            **d, "snmp_credentials": [{"name": "public", "version": "v2c"}],
+            "devices": [{"name": "sw1", "address": "192.0.2.1", "snmp": "public"}]})
+    card = _cards(c.get("/ops/stack-health").text)[0]
+    assert 'data-state="warn"' in card
+    bundle = c.get("/ops/support-bundle", headers={"Sec-Fetch-Site": "same-origin"}).json()
+    monitor = next(e for e in bundle["engines"] if e["role"] == "monitor")
+    assert monitor["state"] == "warn" and "Settings lists 1 device" in monitor["errors"][0]
+
+
+@pytest.mark.parametrize("writes", [True, False])
+def test_only_a_list_that_patchbay_writes_is_said_to_come_back(writes):
+    out = {"parts": [], "problems": []}
+    stack_health._config_backup_nodes(out, [], expect=1, writes=writes)
+    assert ("next poll writes" in out["problems"][0]) is writes

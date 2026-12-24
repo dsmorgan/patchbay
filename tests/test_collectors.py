@@ -6789,3 +6789,20 @@ def test_opnsense_without_an_ndp_endpoint_has_no_opinion(conn, clean_env, monkey
     assert [u.rsplit("/", 1)[1] for u in _OnsClientNdp.urls
             if "dp" in u.rsplit("/", 1)[1].lower()] == ["get_ndp", "getNdp"]
     assert _addrs(conn) == []
+
+
+def test_oxidized_never_says_that_an_untried_node_failed(conn, clean_env, monkeypatch):
+    """#694: after a restore, no node has run yet."""
+    pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    never = {"status": "never"}
+    poll = lambda *nodes: _ox_timed_poll(conn, clean_env, monkeypatch, *nodes)
+    said = poll(("sw1", None, never))
+    assert _ox_unread(conn) == [] and "failed" not in said
+    poll(("sw1", _ox_netgear(("1/0/5", 13)), _ox_ok(_OX_D1)))
+    said = poll(("sw1", None, never))
+    assert _ox_unread(conn) == [("sw1", "sw1", "not_run", None)]
+    assert "failed" not in said and "no backup since the engine started" in said
+    from patchbay import config_view
+    assert config_view.unread_note("not_run") == (
+        "The config backup engine hasn't run a backup of this device since it started, "
+        "so these VLANs are from an earlier backup.")
