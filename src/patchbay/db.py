@@ -46,6 +46,9 @@ GATEWAY_FORCED_DOWN = "forced down"
 # alerts). So a migration that drops or renames a column must rebuild the
 # table (SQLite's 12-step procedure: create the new table, copy the rows,
 # drop the old, rename), never `ALTER TABLE ... DROP COLUMN`.
+#
+# SCHEMA alone is the whole current database (#441): a column that a migration
+# adds goes here too, and tests/test_db_schema.py compares the two.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
     id INTEGER PRIMARY KEY,
@@ -100,6 +103,16 @@ CREATE TABLE IF NOT EXISTS interfaces (
     unlisted_at REAL,
     unlisted_polls INTEGER,
     last_seen REAL,
+    in_bps INTEGER,
+    out_bps INTEGER,
+    ip TEXT,                   -- a firewall's own addresses (L3 view)
+    ip6 TEXT,
+    -- a down port reports no speed (#298): the one it last ran at, the one
+    -- its name rates it at, and when patchbay saw the first (NULL: a
+    -- source's word)
+    last_speed_bps INTEGER,
+    rated_speed_bps INTEGER,
+    last_speed_at REAL,
     UNIQUE (device_id, name)
 );
 CREATE TABLE IF NOT EXISTS links (
