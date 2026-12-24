@@ -63,6 +63,8 @@ locally administered MACs (`02:...`), as `demo.py` does.
   stops the job at 15 minutes; add `-n auto` locally to cut a full run from about
   10 minutes to 3.
   New tests must be safe in parallel: no fixed ports, no shared paths outside `tmp_path`.
+  `tests/test_docs_links.py` checks links into the docs: give a new link from
+  the app to them an entry in its `REQUIRED` list, and never remove one.
 - **In a git worktree, test the worktree's code explicitly.** A worktree has
   no `.venv` of its own, and the main checkout's editable install points at the main
   checkout's `src/`, so plain `pytest` silently tests the wrong code. Run
