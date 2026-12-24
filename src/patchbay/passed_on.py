@@ -74,8 +74,8 @@ def _switch(x: sqlite3.Row, device: sqlite3.Row | None) -> bool:
 
 def _second_name(x: sqlite3.Row, r: sqlite3.Row) -> bool:
     """Whether the CDP neighbor can be the LLDP one under another name, by the
-    port that each gives. The page marks it, because it can as well be another
-    device whose port has a similar name."""
+    port that each gives. It can as well be another device whose port has a
+    similar name: neighbors.py says which ones the page marks."""
     from .neighbors import SEP, far_port, one_port
     a, b = far_port(x["neighbor_interface"]), far_port(r["neighbor_interface"])
     return not SEP.fullmatch(r["neighbor"]) and (not a or not b or one_port(a, b))
@@ -84,9 +84,9 @@ def _second_name(x: sqlite3.Row, r: sqlite3.Row) -> bool:
 def apply(conn: sqlite3.Connection, ttl: float,
           declared: Iterable[tuple[str, str, str, str]] = ()) -> None:
     """Set `via` on the report of every neighbor that is behind another, and
-    remove its cable, unless it can be a second name of a switch that patchbay
-    has. `declared` is the Settings cables: one to the CDP
-    neighbor says that it's direct."""
+    remove its cable. `declared` is the Settings cables: one to the CDP neighbor
+    says that it's direct. That neighbor, and one that can be the switch under a
+    second name, keep their cable here."""
     from .neighbors import identity, short_name
     conn.execute("DELETE FROM neighbor_reports WHERE last_seen < ?", (db.now() - ttl,))
     conn.execute("UPDATE neighbor_reports SET via = NULL WHERE via IS NOT NULL")
@@ -109,18 +109,16 @@ def apply(conn: sqlite3.Connection, ttl: float,
             continue
         for r in heard:
             name = short_name(r["neighbor"])
-            if r["protocol"] != "cdp" or name == key or name in devices or (port, name) in said:
+            if r["protocol"] != "cdp" or name == key or name in devices:
                 continue
-            # it stays beside a switch that patchbay doesn't have either, and
-            # neighbors._hints marks the two
-            second = _second_name(x, r)
-            if second and key not in devices:
+            stays = (port, name) in said or _second_name(x, r)
+            if stays and key not in devices:
                 continue
             conn.execute("UPDATE neighbor_reports SET via = ? WHERE device = ? AND interface = ? "
                          "AND neighbor = ?", (x["neighbor"], *port, r["neighbor"]))
-            # beside one that it has, the flood guard decides about the cable, as
-            # it always has: `via` only keeps the neighbor in the list (#696)
-            if second:
+            # beside a switch that patchbay has, the flood guard decides about
+            # the cable: `via` only keeps the neighbor in the list (#696)
+            if stays:
                 continue
             conn.execute(
                 f"DELETE FROM links WHERE source IN ({marks(DEVICE)}) AND "
@@ -129,11 +127,12 @@ def apply(conn: sqlite3.Connection, ttl: float,
                 (*DEVICE, *port, r["neighbor"], *port, r["neighbor"]))
 
 
-def behind(conn: sqlite3.Connection) -> list[tuple[sqlite3.Row, bool]]:
-    """The reports of the neighbors that `apply` found behind another, each
-    with whether it can be that other device under a second name."""
-    return [(r, any(_second_name(x, r) for x in conn.execute(
-                "SELECT * FROM neighbor_reports WHERE device = ? AND interface = ? "
-                "AND neighbor = ? AND protocol = 'lldp'", (r["device"], r["interface"], r["via"]))))
-            for r in conn.execute("SELECT * FROM neighbor_reports WHERE via IS NOT NULL "
-                                  "ORDER BY device, interface, neighbor").fetchall()]
+def behind(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """The reports of the neighbors that `apply` found behind another, with the
+    port that the other one gives (`via_interface`)."""
+    return conn.execute(
+        "SELECT r.*, (SELECT x.neighbor_interface FROM neighbor_reports x "
+        "WHERE x.device = r.device AND x.interface = r.interface AND x.neighbor = r.via "
+        "AND x.protocol = 'lldp' ORDER BY x.last_seen DESC LIMIT 1) AS via_interface "
+        "FROM neighbor_reports r WHERE r.via IS NOT NULL "
+        "ORDER BY r.device, r.interface, r.neighbor").fetchall()

@@ -1162,16 +1162,20 @@ This is only for neighbors that nothing monitors. The neighbor stays in the list
 add the switch that it is behind. If its far-end port can be the same as that switch's
 (`Gi0/1` and `gigabitEthernet 1/0/1`), it can also be the switch itself under another name.
 Before you add the switch, both keep their cable. After, the neighbor shows as behind the
-switch, and its row says that it may be the switch itself. If patchbay is wrong about a
-neighbor, add its cable on **Settings**.
+switch. If it is the only one on the port that can be the switch, and isn't a phone or an
+ESXi host, its row says so.
+
+If patchbay is wrong about a neighbor, add its cable on **Settings**. That works only while
+nothing monitors the switch that patchbay takes to be in between. A port has one cable, so
+once a monitored switch is heard on it, that one wins, and **Settings** reports the conflict.
 
 The Topology map draws each neighbor in the list that has a cable as a dotted "not
 monitored" node, with the cable that the switch reports. One that is only behind another
-switch has no cable, so it is in the list but not on the map. Its status is `unmonitored`, never up or down,
-because nothing polls it. Click it for the panel, which links to its row here. A
-dismissed neighbor isn't drawn, and once you add the neighbor, the map draws it as the
-device it is. The snapshot export draws the same nodes, and the MCP `links` tool lists
-their cables with the status `unmonitored`.
+switch has no cable, so it is in the list but not on the map. A node's status is
+`unmonitored`, never up or down, because nothing polls it. Click it for the panel, which
+links to its row here. A dismissed neighbor isn't drawn, and once you add the neighbor, the
+map draws it as the device it is. The snapshot export draws the same nodes, and the MCP
+`links` tool lists their cables with the status `unmonitored`.
 
 In [the settings file](#the-settings-file), a credential can name the environment
 variables that `patchbay settings import` reads its secret from. A name can't start

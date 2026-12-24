@@ -38,7 +38,7 @@
   <div role="listitem">{% if dv.editable or n.same or n.second_of or n.esxi %}<details class="nb"><summary>{{ line }}</summary>
     <div class="nbadd" id="neighbor-{{ n.key }}">{% else %}<div class="nb line" id="neighbor-{{ n.key }}">{{ line }}</div>{% endif %}
       {% if n.same %}<p class="sub">May be the same device as {{ n.same | join(", ") }}: heard on the same port. If they are one device, add only one.</p>{% endif %}
-      {% if n.second_of %}<p class="sub">May be {{ n.second_of }} itself under another name: heard on the same port, and their far-end ports don't differ. If so, there is nothing to add.</p>{% endif %}
+      {% if n.second_of %}<p class="sub">May be {{ n.second_of }} itself under another name: your switch hears both on the same port.{% if dv.editable %} If so, dismiss it.{% endif %}</p>{% endif %}
       {% if n.esxi and not nb.esxi_covered %}<p class="sub">A VMware ESXi host. Also add the <a href="{{ wizard_base ~ '/finish' if next else settings_url('sources') }}">vSphere data source</a>, which reads its VMs and their network cards.</p>{% endif %}
       {% if dv.editable %}
       {% if dv.usable %}
