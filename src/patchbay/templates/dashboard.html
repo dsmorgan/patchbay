@@ -44,6 +44,8 @@
 </div>
 {% endif %}
 
+{% include "_unread.html" %}
+
 <div class="statgrid">
   {% for key, label in [("ports", "ports"), ("endpoints", "endpoints"),
                         ("subnets", "subnets"), ("vlans", "vlans")] %}
@@ -92,7 +94,7 @@
     {% endfor %}
   </ul>
   {% else %}
-  <p class="attn-clear">All clear — {{ checked | join(", ") }}</p>
+  <p class="attn-clear">All clear{% if not_read %} for what patchbay has read{% endif %} — {{ checked | join(", ") }}</p>
   {% endif %}
 </section>
 {% endif %}

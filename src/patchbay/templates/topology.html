@@ -4,6 +4,7 @@
 {% block controls %}<a href="#" id="resetlayout" class="muted" title="forget every pinned position">reset layout</a>{% endblock %}
 {% block main %}
 {% set snapshot = false %}
+{% include "_unread.html" %}
 {% include "_topomap.html" %}
 
 {# No refresh hold here anymore: the first-touch-holds-forever rule meant one

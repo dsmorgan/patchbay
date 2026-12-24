@@ -629,6 +629,36 @@ def _first_switch(conn: sqlite3.Connection, settings) -> str | None:
     return "new" if added and db.now() - added < stack_health.FIRST_POLL_GRACE else None
 
 
+def _names(names: list[str]) -> str:
+    """"a", "a and b", "a, b, and c", or "a, b, and 3 more"."""
+    if len(names) > 3:
+        names = [*names[:2], f"{len(names) - 2} more"]
+    if len(names) < 3:
+        return " and ".join(names)
+    return f"{', '.join(names[:-1])}, and {names[-1]}"
+
+
+def _unread(conn: sqlite3.Connection, settings) -> dict[str, list[str]]:
+    """devices.unread for this install, {} when the settings can't be read."""
+    try:
+        stored = settings_store.read(conn)
+    except settings_store.DeclarationReadError:
+        return {}
+    ts = db.last_poll_ts(conn)
+    overdue = ts is not None and poll_age(ts) > max(STALE_MIN, 2 * settings.poll_interval / 60)
+    return managed_devices.unread(conn, stored, settings, overdue)
+
+
+def _not_read(conn: sqlite3.Connection, settings) -> dict | None:
+    """What _unread.html says on the Overview and the map (#727): the added
+    devices that neither shows yet, and why. None when there are none."""
+    found = _unread(conn, settings)
+    if not any(found.values()):
+        return None
+    return {**{k: {"names": _names(v), "n": len(v)} for k, v in found.items() if v},
+            "minutes": max(1, math.ceil(settings.poll_interval / 60))}
+
+
 def _attention_summary(items: list[dict]) -> list[dict]:
     """Per-category counts for the strip, severity = the worst in the
     category, in CATEGORIES order so the strip is stable across polls."""
@@ -745,6 +775,9 @@ def dashboard(request: Request):
                 "engine": _first_switch(conn, settings),
                 "setup": wizard.pending(conn),
             }
+        not_read = _not_read(conn, settings)
+        if not_read and onboarding and onboarding["engine"] == "new":
+            not_read.pop("waiting", None)       # the box above says it
         return templates.TemplateResponse(request, "dashboard.html", {
             "gateways": gateways, "fabric": fabric, "aps": aps, "silent": silent,
             "hypervisors": hypervisors, "vms_by_host": vms_by_host,
@@ -758,6 +791,7 @@ def dashboard(request: Request):
             "attn_summary": attn_summary,
             "counts": counts, "detail": detail, "sub": sub,
             "onboarding": onboarding,
+            "not_read": not_read,
         })
     finally:
         conn.close()
@@ -1744,18 +1778,25 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     # plugged in. The same list as Settings > Devices, so a dismissed one isn't
     # drawn; one whose name is already a node (a wired host) keeps that node
     taken = {canonical_name(name_key(n["name"])) for n in nodes}
-    for nb in (neighbors.drawn(conn, _settings_devices(conn)) if neighbors_too else ()):
+    # one that you added keeps its box until a poll has read it (#727)
+    pending = {n for found in _unread(conn, settings).values() for n in found} if neighbors_too else set()
+    listed = [d for d in _settings_devices(conn) if d.get("name") not in pending]
+    waited = {canonical_name(name_key(n)) for n in pending}
+    for nb in (neighbors.drawn(conn, listed) if neighbors_too else ()):
         cables = [c for c in nb["cables"] if c["device"] in on_map]
         if not cables or canonical_name(name_key(nb["name"])) in taken:
             continue
         taken.add(canonical_name(name_key(nb["name"])))
-        sub = nb.get("platform") or nb["address"] or "not monitored"
+        added = canonical_name(name_key(nb["name"])) in waited
+        sub = ("added, not read yet" if added
+               else nb.get("platform") or nb["address"] or "not monitored")
         nodes.append({
             "name": nb["name"], "role": "neighbor", "rank": RANK["neighbor"],
             "key": nb["key"], "label": nb["name"][:40] + ("…" if len(nb["name"]) > 40 else ""),
             "w": max(min(len(nb["name"]), 41) * 7.6 + 26, min(len(sub), 41) * 6.6) + 48,
             "sub": sub, "status": "unmonitored",
-            "title": f"{nb['name']} · discovered neighbor, not monitored",
+            "title": f"{nb['name']} · discovered neighbor, "
+                     + ("added, not read yet" if added else "not monitored"),
             "seen": round((db.now() - nb["last_seen"]) / 60) if nb["last_seen"] else None,
             "vlans": [],
             "px": saved.get(nb["name"], (None, None))[0],
@@ -1924,6 +1965,10 @@ def topology(request: Request):
         graph = build_topology_graph(conn, settings)
         links = shortcuts.for_page(conn, environment())
         return templates.TemplateResponse(request, "topology.html", {
+            "not_read": _not_read(conn, settings),
+            # the very first switch takes the engine a while: as the Overview says it
+            "first_switch": not conn.execute("SELECT 1 FROM devices LIMIT 1").fetchone()
+                            and _first_switch(conn, settings) == "new",
             "graph_json": topology_json(graph),
             "shortcuts_json": _script_safe_json(links and links.topology(graph)),
             "peak_ready": graph["peak_ready"],

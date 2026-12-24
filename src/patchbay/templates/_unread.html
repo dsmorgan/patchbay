@@ -1,0 +1,25 @@
+{# Added devices that the page can't show yet, and why (#727) #}
+{% if not_read %}
+<div class="not-read" role="status" style="max-width: 860px; margin: 0 0 0.9rem; font-size: 0.88rem;
+     border-left: 3px solid var(--accent); padding-left: 0.7rem">
+  {% set w = not_read.get("waiting") %}
+  {% if w and first_switch %}
+  <div>The monitoring engine is reading your switch for the first time. The map
+  fills in at the poll after that, usually within 15 minutes.</div>
+  {% elif w %}
+  <div>{{ w.names }} {{ "is" if w.n == 1 else "are" }} added. {{ "It appears" if w.n == 1 else "They appear" }}
+  after the next poll, within {{ not_read.minutes | counted("minute") }}.</div>
+  {% endif %}
+  {% set f = not_read.get("failing") %}
+  {% if f %}
+  <div>{{ f.names }} {{ "is" if f.n == 1 else "are" }} added, but polling is failing, so
+  patchbay hasn't read {{ "it" if f.n == 1 else "them" }}. See <a href="/ops">Ops</a>.</div>
+  {% endif %}
+  {% set p = not_read.get("problem") %}
+  {% if p %}
+  <div>{{ p.names }} {{ "is" if p.n == 1 else "are" }} added, but patchbay hasn't been able to read
+  {{ "it" if p.n == 1 else "them" }}. <a href="{{ settings_url('devices') }}">Settings &gt; Devices</a>
+  shows {{ "its" if p.n == 1 else "their" }} status.</div>
+  {% endif %}
+</div>
+{% endif %}
