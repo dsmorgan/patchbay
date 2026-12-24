@@ -241,16 +241,20 @@ def _heard(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
         item["sources"].add(r[4])
         item.setdefault("remote_port", remote_port if remote_port != "?" else "")
     # those behind another device on the port (#678), which have no cable there
-    for r in passed_on.behind(conn):
+    for r, second in passed_on.behind(conn):
         kind, key = identity(r["neighbor"])
         item = heard.setdefault(key, {
             "key": key, "kind": kind, "name": name_key(r["neighbor"]), "seen": [],
             "last_seen": 0.0, "sources": set(), "cables": [],
             "remote_port": r["neighbor_interface"]})
+        if {"device": r["device"], "port": r["interface"]} in item["seen"]:
+            continue    # the flood guard kept its cable
         item["seen"].append({"device": r["device"], "port": r["interface"],
                              "behind": name_key(r["via"])})
         item["last_seen"] = max(item["last_seen"], r["last_seen"])
         item["sources"].add(link_sources.DEVICE[0])
+        if second:
+            item["second_of"] = name_key(r["via"])
     for key, item in heard.items():
         item.update(extra.get(key, {}))
     return heard
@@ -470,7 +474,8 @@ def look_up(page: Mapping[str, Any]) -> None:
 def drawn(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ()) -> list[dict[str, Any]]:
     """The neighbors that the Topology map draws as "not monitored" nodes
     (#551): the ones the list offers, with the `cables` that switches
-    report to each. A dismissed neighbor isn't drawn, and neither is one
+    report to each. One that is only behind another device has none, and the
+    map leaves it out. A dismissed neighbor isn't drawn, and neither is one
     that is a known device under another name. Read-only, like the list."""
     return suggestions(conn, settings_devices)["shown"]
 

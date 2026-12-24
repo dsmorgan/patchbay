@@ -1158,11 +1158,16 @@ on a port, a device heard there only over CDP shows as **behind** that switch, a
 patchbay draws no cable for it on that port. A port that hears only CDP stays as it is,
 because nothing says which device is direct.
 
-This is only for neighbors that nothing monitors. If patchbay is wrong about one, add its
-cable on **Settings**.
+This is only for neighbors that nothing monitors. The neighbor stays in the list when you
+add the switch that it is behind. If its far-end port can be the same as that switch's
+(`Gi0/1` and `gigabitEthernet 1/0/1`), it can also be the switch itself under another name.
+Before you add the switch, both keep their cable. After, the neighbor shows as behind the
+switch, and its row says that it may be the switch itself. If patchbay is wrong about a
+neighbor, add its cable on **Settings**.
 
-The Topology map draws each neighbor in the list as a dotted "not monitored" node,
-with the cable that the switch reports. Its status is `unmonitored`, never up or down,
+The Topology map draws each neighbor in the list that has a cable as a dotted "not
+monitored" node, with the cable that the switch reports. One that is only behind another
+switch has no cable, so it is in the list but not on the map. Its status is `unmonitored`, never up or down,
 because nothing polls it. Click it for the panel, which links to its row here. A
 dismissed neighbor isn't drawn, and once you add the neighbor, the map draws it as the
 device it is. The snapshot export draws the same nodes, and the MCP `links` tool lists
