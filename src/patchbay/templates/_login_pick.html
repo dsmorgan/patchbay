@@ -10,6 +10,9 @@
 {# how to choose a model, where patchbay suggests none (#699) #}
 {% macro model_hint() %}<p class="hint">The model names the device's software, such as <span class="mono">ios</span> or <span class="mono">procurve</span>. Pick it from the list, or find it in
   <a href="https://github.com/ytti/oxidized/blob/master/docs/Supported-OS-Types.md">Oxidized's supported systems</a>.</p>{% endmacro %}
+{# Oxidized takes these two without privileged mode, and may then save only the
+   device's refusal as its config (#699) #}
+{% macro privileged_note(models) %}{% if "netgear" in models or "tplink" in models %}<p class="hint">With <span class="mono">netgear</span> or <span class="mono">tplink</span>, the login must land in privileged mode (a prompt that ends in <span class="mono">#</span>), or have an enable password. Otherwise the backup can look fine and hold only an error message.</p>{% endif %}{% endmacro %}
 {% macro login_pick(L, boxes, picked, model, list, t={}, own="") %}
 {% set now = boxes.get(picked, {}) %}
 {% set asks = ("name password optional" if picked == L.new else now.asks or "").split(" ") %}
@@ -22,7 +25,7 @@
     <option value=""{{ " selected" if not picked }}>none: no config backup</option></select></label>
   <label class="in">Oxidized model <input name="model" list="{{ list }}" spellcheck="false" placeholder="e.g. ios" value="{{ model }}"{{ bad(t, "model") }}></label>
 </div>{{ fwhy(t, "model") }}
-{% if not model %}{{ model_hint() }}{% endif %}
+{% if not model %}{{ model_hint() }}{% endif %}{{ privileged_note([model]) }}
 <p class="hint" data-state{{ " hidden" if not now }}><span role="status" data-says>{{ now.says }}</span>
   <a data-change href="{% for r in L.rows if r.name == picked %}{{ settings_url('logins') }}?edit={{ r.id }}#login-{{ L.rows.index(r) + 1 }}-edit{% endfor %}">Change it on Logins</a></p>
 <div class="ins" {{ box("name") }}>

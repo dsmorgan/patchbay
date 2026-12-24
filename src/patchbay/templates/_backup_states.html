@@ -10,10 +10,10 @@
     {% set why = b.state.why %}
     {% if name in (older or []) %}{% elif why and logins.editable and why.kind == "enable" %}Correct the enable password below, under <b>Edit the login {{ b.login }}</b>, or change the model.
     {% elif why and logins.editable and why.fix == "login" %}Correct it below, under <b>Edit the login {{ b.login }}</b>.
-    {% elif why and logins.editable and why.fix == "device" and not b.state.bad %}If the model is wrong, change it below.
+    {% elif why and logins.editable and why.fix == "device" and not b.state.bad %}You can change the model below.
     {% elif why and logins.editable and why.fix == "device" %}Change the model below{% if "enable password" in why.more %}, or add an enable password under <b>Edit the login {{ b.login }}</b>{% endif %}.
     {% elif b.state.href %}<a href="{{ b.state.href }}">{{ b.state.fix }}</a>{% endif %}</li>
   {% endfor %}
 </ul>
-{% if shown | rejectattr("1.state.state", "equalto", "ok") | list %}<p class="help">{% if trying %}This step shows the next try by itself. Without JavaScript, reload the page.{% else %}Reload this page to see the newest try.{% endif %} {% if setup_said != "login" %}The engine tries a new or changed login within a minute or so.{% endif %}</p>{% endif %}
+{% if shown | rejectattr("1.state.state", "equalto", "ok") | list %}<p class="help">{% if trying %}This step shows the next try by itself. Without JavaScript, reload the page.{% else %}Reload this page to see the newest try.{% endif %} {% if setup_said != "login" %}The engine tries a new or changed login within a minute or so. It tries one device at a time, so while others wait, that can take 5 minutes or more.{% endif %}</p>{% endif %}
 {% endif %}

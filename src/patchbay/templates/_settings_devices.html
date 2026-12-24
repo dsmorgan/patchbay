@@ -89,7 +89,7 @@
         <span class="sub">{{ b.login }} · {{ b.model }}{% if b.paused %} · paused{% if b.since %} since {{ b.since | stamp }}{% endif %}{% if not (BE and BE.state == "hand-written") %}, left out of the engine's list{% endif %}{% elif b.last %} · last backup {{ b.last | ago }} ago{% endif %}</span>
         {% if b.why %}<span class="sub">{{ chipped(b.why) }}</span>
         {% elif b.key %}<span class="sub" title="{{ b.key_why }}"><a href="{{ settings_url('logins') }}#hostkeys">{{ chipped(b.key) }}</a></span>
-        {% elif b.state and b.state.why %}<span class="sub"><span class="warn">{{ b.state.text }}</span>{% if b.state.href %} <a href="{{ b.state.href }}">{{ b.state.fix }}</a>{% endif %}</span>{% endif %}
+        {% elif b.state and b.state.why %}<span class="sub"><span class="{{ 'warn' if b.state.bad }}">{{ b.state.text }}</span>{% if b.state.href %} <a href="{{ b.state.href }}">{{ b.state.fix }}</a>{% endif %}</span>{% endif %}
         {% else %}
         <span class="muted">none</span>{% if backups_editable %}
         <a class="lk" href="?edit={{ d.name | urlencode }}#device-{{ d.name }}-edit" data-edit="device-{{ d.name }}-edit">Give it a login</a>{% endif %}

@@ -6,7 +6,7 @@
    move through the screens. #}
 {% from "_settings_macros.html" import box, entry, value_form, chipped %}
 {% from "_login_form.html" import login_form %}
-{% from "_login_pick.html" import login_pick with context %}
+{% from "_login_pick.html" import login_pick, model_hint, privileged_note with context %}
 {% from "_field_error.html" import bad, why as fwhy %}
 {% from "_device_nothing.html" import gave_nothing %}
 {% block page_title %}Set up patchbay{% endblock %}
@@ -131,7 +131,7 @@ here, and everything on these screens is on Settings too.</p>
   {% if E.state == "off" %}<p role="status" class="said answer">Saved. This install has no config backup engine that the stack file runs, so the login waits for one.</p>
   {% elif E.state in ("unreachable", "hand-written") %}
   {% call box("⚠ Saved, but patchbay doesn't write the config backup engine's files", "loginsengine") %}<p>{{ E.why | code }}</p>{% endcall %}
-  {% elif not refused %}<p role="status" class="said answer" id="login-said">Saved.{% if not good %} The config backup engine tries the login within a minute or so.{% endif %}{% if older %} Until then, this step shows the last try.{% endif %}</p>{% endif %}{% endif %}
+  {% elif not refused %}<p role="status" class="said answer" id="login-said">Saved.{% if not good %} The config backup engine tries the login within a minute or so, or later while other devices wait: it tries one at a time.{% endif %}{% if older %} Until then, this step shows the last try.{% endif %}</p>{% endif %}{% endif %}
   {% if logins.rows %}
   <p class="help">Login{{ "s" if logins.rows | length > 1 }}: {% for r in logins.rows %}{{ r.name }} ({{ r.devices | map(attribute="name") | join(", ") or "no devices" }}{% if r.state != "saved" %}; <span style="color: var(--warn)">{{ {"none": "no saved password", "unreadable": "its password can't be read"}.get(r.state, "its password isn't saved for every device") }}</span>{% endif %}){{ ", " if not loop.last }}{% endfor %}.</p>
   {% endif %}
@@ -156,6 +156,7 @@ here, and everything on these screens is on Settings too.</p>
     <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="device" value="{{ name }}"><input type="hidden" name="login" value="{{ b.login }}">
     <div class="ins"><label class="in">Oxidized model <input name="model" required list="oxidized-models" spellcheck="false" value="{{ mine.model if mine else b.model }}"{{ bad(mine, "model") }}></label></div>
     {{ fwhy(mine, "model") }}
+    {{ model_hint() }}{{ privileged_note([mine.model if mine else b.model]) }}
     <p class="foot"><button type="submit" class="go">Save the model</button></p>
   </form></details>
   {% endfor %}

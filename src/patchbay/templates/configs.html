@@ -72,7 +72,7 @@ The timeline starts no new Oxidized read after {{ "%g" | format(budget) }} secon
         {% elif b.failed %}· last try {{ b.time or "not known" }}
         {% else %}· {{ b.time or "never" }} <span class="mono">({{ b.status }})</span>{% endif %}
         · <a href="{{ b.page }}">history</a>
-        {% if b.state and b.state.why %}<br><span style="color: var(--warn)">{{ b.state.text }}</span>{% if b.state.href %} <a href="{{ b.state.href }}">{{ b.state.fix }}</a>{% endif %}
+        {% if b.state and b.state.why %}<br><span{% if b.state.bad %} style="color: var(--warn)"{% endif %}>{{ b.state.text }}</span>{% if b.state.href %} <a href="{{ b.state.href }}">{{ b.state.fix }}</a>{% endif %}
         {% elif b.failed %}<br><span style="color: var(--warn)">{{ b.failed }}</span>{% endif %}
         {% if b.unread %}<br><span style="color: var(--warn)" title="{{ b.unread.note }}">{{ b.unread.short }}: patchbay shows VLANs from an earlier backup</span>{% endif %}</div>
       {% endfor %}
