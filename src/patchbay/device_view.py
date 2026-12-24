@@ -242,10 +242,6 @@ def config_backups(conn: sqlite3.Connection, dev_name: str) -> dict[str, dict]:
     a node without a time makes it unknown (`UNKNOWN_BACKUP`)."""
     from . import db
 
-    # the MCP server reads without migrating, maybe a file from before #297
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                        "AND name = 'config_backups'").fetchone():
-        return {}
     now = db.now()
     out = {}
     for r in conn.execute(

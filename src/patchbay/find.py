@@ -566,10 +566,8 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
             macs[stored] = canon_mac(stored)
         return macs[stored]
 
-    # the MCP server never migrates: a file from before 0.29.0 has no mark
-    lent = "hostname_lent" if db.endpoints_have_lent_mark(conn) else "0"
     cols = ("mac, ip, hostname, device, interface, vlan, source, last_seen, "
-            f"{lent} AS lent")
+            "hostname_lent AS lent")
     rows = [{**dict(r), "names": [r["hostname"]] if r["hostname"] and not r["lent"] else [],
              "drawn": r["hostname"], "at": None}
             for r in conn.execute(f"SELECT {cols} FROM endpoints")]
