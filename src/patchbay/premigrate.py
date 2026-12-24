@@ -6,7 +6,8 @@ to go on, or the exit status to stop with:
 
 * A refused move (`release.assess`) writes nothing and stops. That includes a
   database from before `release.FLOOR` (#441), also one with a marker from a
-  cut-off migration: this release leaves it for FLOOR's to restore.
+  cut-off migration: this release leaves it for FLOOR's to restore. It also
+  includes one that lacks columns, whatever release it records.
 * A start that has nothing to migrate (a new database, the same release, a
   supported step back) returns at once and takes no backup.
 * An upgrade takes a lock, writes a backup with `db.backup` (the method of
@@ -735,12 +736,30 @@ def _info(what: str, message: str) -> None:
 def _refused(what: str, start: release.Start, db_path: str) -> int:
     """Log a refused start. For a database from before the floor (#441), or from
     a later release (#714), with the steps for how this process was started."""
+    if start.incomplete:
+        return _refused_incomplete(what, start, db_path)
     if not start.too_old:
         back = _way_back(db_path, start)
         return _fail(what, f"{start.refusal} {back}" if back else start.refusal)
     from .config import environment
     from .stack import run_earlier
     return _fail(what, f"{start.refusal} {run_earlier(environment(), release.FLOOR_TAG)}")
+
+
+def _refused_incomplete(what: str, start: release.Start, db_path: str) -> int:
+    """A database that lacks columns (#441): the release that adds them comes
+    first, since it keeps the data, and then the newest backup that has them."""
+    from .config import environment
+    from .stack import restore_here, run_earlier
+    env = environment()
+    said = [start.refusal]
+    if release.can_add_columns(start.recorded):
+        said.append(run_earlier(env, release.LAST_ADDING_TAG))
+    if backup := openable(backup_dir(db_path)):
+        steps = restore_here(env, f"patchbay restore {shlex.quote(backup)}", start.running)
+        said.append("To restore the newest backup that has the columns, and lose what changed "
+                    f"since then: {steps}")
+    return _fail(what, " ".join(said))
 
 
 def refusal(path: str, what: str) -> int | None:

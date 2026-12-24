@@ -56,6 +56,12 @@ FLOOR: tuple[int, int, int] = (0, 49, 0)
 FLOOR_TAG = f"{FLOOR[0]}.{FLOOR[1]}"
 FLOOR_MINOR = f"{FLOOR_TAG}.x"
 
+# The last minor whose `db.init` adds the columns from before FLOOR to a database
+# that lost them: 0.52.0 removed those migrations (#441). It never changes, and it
+# opens no database that a later release has run on.
+LAST_ADDING: tuple[int, int] = (0, 51)
+LAST_ADDING_TAG = f"{LAST_ADDING[0]}.{LAST_ADDING[1]}"
+
 # What app_state can hold before `record` runs for the first time: what
 # db.init writes on the way, and what premigrate marks a new stack install
 # with before it (the setup code's row, and the wizard's). A database with
@@ -71,7 +77,7 @@ Version = tuple[int, int, int]
 # new: no database yet, or an empty one. same: the record equals this release,
 # or can't be parsed. upgrade: a later release than the record. back: an
 # earlier patch of the recorded minor, from 1.0. refused: outside them, or older
-# than FLOOR, or unreadable.
+# than FLOOR, or without columns that it needs, or unreadable.
 Kind = Literal["new", "same", "upgrade", "back", "refused"]
 
 
@@ -80,8 +86,10 @@ class TooOld(sqlite3.DatabaseError):
 
 
 class Incomplete(sqlite3.DatabaseError):
-    """The database lacks columns that no migration adds, whatever its record
-    says: `db.init` doesn't record this release in it."""
+    """The database lacks columns that no migration here adds, whatever its
+    record says: `db.init` doesn't record this release in it. `assess` refuses
+    one at each start; a database that changes under a running service is only
+    checked again when `db.init` is about to record a release."""
 
 
 @dataclass(frozen=True)
@@ -91,6 +99,7 @@ class Start:
     recorded: str | None = None     # the release that last migrated the database
     refusal: str | None = None      # the message to log, for a refused start
     too_old: bool = False           # refused because it is from before FLOOR
+    incomplete: bool = False        # refused because it lacks columns (`why_incomplete`)
 
     @property
     def is_upgrade(self) -> bool:
@@ -179,6 +188,28 @@ def _start_first(recorded: str | None, running: str) -> str:
     return (f"the database {why_too_old(recorded, running)}. Nothing was changed. "
             f"Install patchbay {FLOOR_MINOR} first, start it, and let it poll once. "
             f"Then install {running} again.")
+
+
+def can_add_columns(recorded: str | None) -> bool:
+    """Whether LAST_ADDING opens a database that records `recorded`."""
+    v = parse(recorded or "")
+    return v is None or v[:2] <= LAST_ADDING
+
+
+def why_incomplete(lacks: dict[str, list[str]], recorded: str | None,
+                   running: str | None = None) -> str:
+    """The refusal of a database that lacks columns (`db.missing_columns`), with
+    the ways on: the one that keeps the data first."""
+    running = running or __version__
+    names = ", ".join(f"{t}.{c}" for t, columns in lacks.items() for c in columns)
+    why = (f"the database lacks columns that patchbay {running} needs and can't add: {names}. "
+           "Something damaged or changed it. Nothing was changed.")
+    backup = "restore a backup from before the damage with `patchbay restore`."
+    if not can_add_columns(recorded):
+        return f"{why} To go on, {backup}"
+    return (f"{why} patchbay {LAST_ADDING_TAG}.x can add them and keep your data: install it, start "
+            f"it, and let it poll once. Then install {running} again. If this message comes back, "
+            f"{backup}")
 
 
 def _newer(recorded: Version) -> str:
@@ -285,7 +316,15 @@ def assess(path: str, running: str | None = None) -> Start:
         conn = readonly.readable(conn, path, 10)
         # a crafted file's triggers and views mustn't call functions with side effects
         conn.execute("PRAGMA trusted_schema = OFF")
-        return judge(conn, running)
+        start = judge(conn, running)
+        if start.kind in ("new", "refused"):    # db.init makes a new one's tables whole
+            return start
+        # not in `judge`: each request calls that, and a start is often enough
+        from . import db
+        lacks = db.missing_columns(conn, db.ADDED_SINCE_FLOOR)
+        return start if not lacks else Start(
+            "refused", running, start.recorded, incomplete=True,
+            refusal=why_incomplete(lacks, start.recorded, running))
     except sqlite3.Error as e:  # locked past the timeout, or not a database:
         # never guess "new" and migrate on a database that can't be judged
         if isinstance(e, readonly.CantRollBack):
