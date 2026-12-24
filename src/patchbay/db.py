@@ -1846,6 +1846,20 @@ def waiting_sources(conn: sqlite3.Connection) -> dict[str, str]:
     return {str(k): str(v) for k, v in found.items()} if isinstance(found, dict) else {}
 
 
+# what each source was saved as when the last poll read it (source_view.source_id), so
+# that setup doesn't show an older controller's answer for a new one (#687)
+POLLED_AS = "polled_as"
+
+
+def polled_as(conn: sqlite3.Connection) -> dict[str, str]:
+    """{source: its source_id}, as the last poll that ran it found it saved."""
+    try:
+        found = json.loads(get_state(conn, POLLED_AS) or "{}")
+    except (ValueError, sqlite3.Error):
+        return {}
+    return {str(k): str(v) for k, v in found.items()} if isinstance(found, dict) else {}
+
+
 def record_source_success(conn: sqlite3.Connection, source: str,
                           started: float, finished: float | None = None) -> None:
     """Record one successful collection of `source`, begun at `started`.

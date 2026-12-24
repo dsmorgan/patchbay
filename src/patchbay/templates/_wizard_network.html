@@ -6,6 +6,7 @@
   {% for value, words in (("switches", "Switches, over SNMP"), ("controller", "A UniFi controller"), ("both", "Both")) %}
   <button type="submit" class="go" name="runs" value="{{ value }}"{% if value == runs %} aria-current="true"{% endif %}>{{ words }}</button>
   {% endfor %}
+  <span class="muted">Pick Both if UniFi runs only some of it, such as your access points.</span>
 </form>
 <style>
   .wnet { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.5rem; margin: 0 0 0.9rem; font-size: 0.9rem; }

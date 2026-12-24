@@ -3,6 +3,9 @@ screen, and an install whose engines have no devices. The controller is a fake
 on 127.0.0.1, the engine a recording fake, and everything in both is invented."""
 
 import json
+import re
+import shutil
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -39,7 +42,8 @@ def unifi():
         def do_POST(self):
             sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             server.sign_ins += 1
-            self.answer(200 if sent == {"username": USER, "password": PASSWORD} else 400)
+            self.answer(500 if server.down else
+                        200 if sent == {"username": USER, "password": PASSWORD} else 400)
 
         def do_GET(self):
             self.answer(200, server.devices if self.path.endswith("/device") else ())
@@ -48,7 +52,7 @@ def unifi():
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.sign_ins, server.devices = 0, DEVICES
+    server.sign_ins, server.devices, server.down = 0, DEVICES, False
     server.url = f"http://127.0.0.1:{server.server_address[1]}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
@@ -151,6 +155,11 @@ def test_without_the_stacks_engine_there_is_no_question(client, stack, monkeypat
     assert "What runs your network?" not in page and screens(page) == [wizard.TITLES["finish"]]
 
 
+def test_a_state_with_a_broken_reason_still_loads():
+    for odd in ('"x"', "[1, 2]", '["a"]', "{}"):
+        assert wizard._parse(f'{{"steps": {{}}, "unread": {odd}}}').unread is None
+
+
 # --- the controller ----------------------------------------------------------------------
 
 def test_from_the_answer_to_a_map_in_one_save(client, stack, unifi):
@@ -221,8 +230,103 @@ def test_no_devices_and_a_poll_that_runs_say_so(client, stack, unifi, monkeypatc
     def busy(source=None):
         raise HTTPException(409, "a poll is already running")
     monkeypatch.setattr(web, "_run_poll", busy)
-    r = send(client, client.get(CONTROLLER).text)
-    assert "Another poll is running" in client.get(r.headers["location"]).text
+    r = send(client, client.get(CONTROLLER).text, user=USER, password=PASSWORD)
+    assert r.headers["location"] == CONTROLLER
+    assert "Saved. patchbay reads the controller with the next poll" in client.get(CONTROLLER).text
+
+
+def test_a_poll_that_started_before_the_save_says_nothing_about_it(client, stack, unifi,
+                                                                 monkeypatch):
+    from patchbay import web
+    from patchbay.collectors import unifi as collector
+    connect(client, unifi)
+    page = client.get(CONTROLLER).text
+    real, run_poll = collector.UnifiCollector.collect, web._run_poll
+
+    def saved_meanwhile(self, settings, conn):
+        said = real(self, settings, conn)
+        conn.commit()
+        with monkeypatch.context() as m:
+            m.setattr(web, "_run_poll", lambda: (_ for _ in ()).throw(web.HTTPException(409)))
+            assert send(client, page, user=USER, password=PASSWORD).status_code == 303
+        return said
+    with monkeypatch.context() as m:
+        m.setattr(collector.UnifiCollector, "collect", saved_meanwhile)
+        run_poll()
+    assert "Saved. patchbay reads the controller with the next" in client.get(CONTROLLER).text
+    run_poll()
+    page = client.get(CONTROLLER).text
+    assert "read the controller just now" in page and "with the next poll" not in page
+
+
+@pytest.mark.parametrize("change", [{"password": "wrong"}, {"address": "http://127.0.0.1:1"}])
+def test_a_failed_edit_still_shows_after_a_reload(client, stack, unifi, change):
+    connect(client, unifi)
+    r = send(client, client.get(CONTROLLER).text, **{"user": USER, "password": PASSWORD, **change})
+    assert "Saved, but patchbay couldn't read the controller." in r.text
+    for page in (r.text, client.get(CONTROLLER).text):
+        assert "Saved, but patchbay couldn't read the controller." in page
+        assert "read the controller just now" not in page
+        assert "Your UniFi controller done" not in text(page)
+    from patchbay import web
+    web._run_poll()             # it reads the new settings, so its answer counts
+    page = client.get(CONTROLLER).text
+    assert "couldn't read the controller at the last poll" in page
+    send(client, page, address=unifi.url, user=USER, password=PASSWORD)
+    page = client.get(CONTROLLER).text
+    assert "read the controller just now" in page and "couldn't read" not in page
+
+
+@pytest.mark.parametrize("go", ["save", "test"])
+@pytest.mark.parametrize("scheme", ["http://", ""])
+def test_a_login_in_the_address_never_comes_back(client, stack, unifi, go, scheme):
+    host = unifi.url.removeprefix("http://")
+    r = connect(client, unifi, go=go, address=f"{scheme}{USER}:{PASSWORD}@{host}", user="",
+                password="")
+    assert r.status_code == 400 and PASSWORD not in r.text
+    assert "in their own fields" in r.text
+    assert forms(r.text, FORM)[0].fields["address"] == scheme + host
+    assert unifi.sign_ins == 0 and not load_settings().unifi_url
+
+
+def test_a_failed_poll_is_said_in_plain_words(client, stack, unifi):
+    from patchbay import web
+    connect(client, unifi)
+    unifi.down = True
+    web._run_poll()
+    page = client.get(CONTROLLER).text
+    assert "The server answered with an error (HTTP 500)." in page
+    assert "Server error" not in page and "developer.mozilla.org" not in page
+    assert "overflow-wrap: anywhere" in page
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node to run the script")
+def test_the_script_shows_the_servers_refusal(client, stack, unifi):
+    answer(client, "controller")
+    page = client.get(CONTROLLER).text
+    answer(client, "switches")          # in another tab
+    r = send(client, page, address=unifi.url, user=USER, password=PASSWORD)
+    said = "Nothing was saved: setup is finished, or you changed what runs your network."
+    assert r.status_code == 409
+    [alert] = re.findall(r'<p role="alert"[^>]*>(.*?)</p>', r.text, re.S)
+    assert said in text(alert) and '<div class="settings">' in r.text
+    script = """
+    let submit;
+    const line = {classList: {add() {}, remove() {}}, textContent: ""};
+    globalThis.location = {pathname: "/x"};
+    globalThis.document = {addEventListener: (_, f) => submit = f, getElementById: () => line};
+    globalThis.FormData = class { *[Symbol.iterator]() {} };
+    globalThis.fetch = async () => ({redirected: false, status: 409, text: async () => ""});
+    globalThis.DOMParser = class { parseFromString() { return {getElementById: () => null,
+      querySelector: q => q === ".settings p[role=alert]" ? {textContent: ALERT} : null}; } };
+    """.replace("ALERT", json.dumps(text(alert))) + re.search(
+        r"<script>(\n// post the form without.*?)</script>", page, re.S)[1] + """
+    submit({target: {id: "controller-form", action: "/x", elements: {password: {value: ""}}},
+            preventDefault() {}}).then(() => console.log(line.textContent));
+    """
+    out = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=60,
+                         check=True).stdout
+    assert said in out
 
 
 def test_the_form_takes_a_signed_in_session_on_this_site(client, stack, unifi):
@@ -244,6 +348,17 @@ def test_the_overview_says_what_is_missing(client, stack, unifi):
     connect(client, unifi, password="wrong")
     page = text(client.get("/").text)
     assert "These sources are configured: UniFi" in page and "no switch to read" not in page
+
+
+def test_a_skipped_switch_is_still_what_is_missing(client, stack):
+    client.post(FIRST, headers=SAME, data={"go": "skip"})
+    assert client.post("/settings/source", headers=SAME, json={
+        "source": "phpipam", "id": "", "inputs": {
+            "address": "http://192.0.2.5/api", "app_id": "patchbay", "token": "t"},
+    }).status_code == 200
+    page = text(client.get("/").text)
+    assert "no switch to read yet. Add your first one" in page
+    assert "The last poll returned no devices" not in page
 
 
 def test_only_a_controller_that_stops_answering_warns(client, stack, unifi):

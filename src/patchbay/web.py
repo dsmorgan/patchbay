@@ -606,6 +606,14 @@ def _own_sources(settings) -> list[str]:
                                               if m.state == "polled"})
 
 
+def _own_controller(settings) -> bool:
+    """Whether one of those is a controller, which has switches of its own."""
+    from .collectors import all_collectors
+
+    return any(source_kinds.kind_of(all_collectors()[n]) == source_kinds.CONTROLLER
+               for n in _own_sources(settings))
+
+
 def _first_switch(conn: sqlite3.Connection, settings) -> str | None:
     """Why the Overview of an install whose stack runs the monitoring engine is
     still empty (#683): "none", no switch was added yet, "controller", setup's
@@ -615,8 +623,8 @@ def _first_switch(conn: sqlite3.Connection, settings) -> str | None:
         return None
     try:
         if not settings_store.read(conn).doc.get("devices"):
-            if _own_sources(settings):
-                return None         # one of those is what to look at
+            if _own_controller(settings):
+                return None         # that is what to look at
             state = wizard.read(conn)
             return ("controller" if state and state.runs == "controller" and not state.finished
                     else "none")
@@ -2672,7 +2680,8 @@ def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Res
     if step == "neighbors":
         _look_up_neighbors(view)
     if step == "controller" and view["readable"]:
-        view["controller"] = source_view.controller(view["sources"], view["poll_lines"])
+        view["controller"] = source_view.controller(view["sources"], view["poll_lines"],
+                                                    state.unread)
     env = environment()
     backups_group = next((g for g in view.get("groups", ()) if g["anchor"] == "backups"), None)
     view.update(
@@ -2724,8 +2733,7 @@ def wizard_screen(request: Request, step: str, _: None = Depends(_wizard_session
         # run yourself
         return _see(wizard.BASE)
     polled = request.query_params.get("poll") if step == "neighbors" else None
-    return _wizard_page(request, step, busy=request.query_params.get("read") == "busy",
-                        poll_result=polled if polled in ("done", "busy") else None)
+    return _wizard_page(request, step, poll_result=polled if polled in ("done", "busy") else None)
 
 
 def _wizard_post(request: Request) -> None:
@@ -3860,11 +3868,17 @@ def settings_source_controller(request: Request, f: dict[str, str] = Depends(_co
                                  "your network. Add the controller on Settings, under Data sources.")
     shown = {k: f[k] for k in ("address", "verify", "ca_file", *source_view.PARTS[name]) if k in f}
 
+    shown["address"], login = sources.split_login(shown.get("address", "").strip())
+
     def again(status: int = 200, **view) -> Response:
         typed = {k: v for k, v in shown.items() if k != "password"}
         return _wizard_page(request, "controller", status, typed=typed,
                             retype=bool(f.get("password")) and not view.get("saved"), **view)
 
+    if login is not None:       # never back in a page
+        return again(400, error="Nothing was saved or sent.", errors={
+            "address": "Enter the user name and the password in their own fields, not in the "
+                       "address. patchbay took them out of it."})
     rid = f.get("rid", "")
     try:
         typed = source_view.with_the_rest(stored_settings(load_settings().db_path).doc, name, shown)
@@ -3882,15 +3896,25 @@ def settings_source_controller(request: Request, f: dict[str, str] = Depends(_co
     except source_check.Busy:
         ok, text = True, ""         # the poll finds out
     if not ok:
+        _remember_unread(text)
         return again(saved=True, error=text)
-    how = ""
     try:
         _run_poll()
     except HTTPException as e:
         if e.status_code not in (409, 503):
-            raise
-        how = "?read=busy"
-    return _see(wizard.path("controller") + how)
+            raise           # another poll is running: the screen says that the next one reads it
+    return _see(wizard.path("controller"))
+
+
+def _remember_unread(why: str) -> None:
+    """For a reload of setup's controller screen. This answer says it anyway."""
+    with contextlib.suppress(sqlite3.Error, settings_store.DeclarationReadError):
+        conn = _conn()
+        try:
+            wizard.couldnt_read(
+                conn, source_view.controller_saved_as(settings_store.read(conn)), why)
+        finally:
+            conn.close()
 
 
 # Devices and their SNMP credentials (#354, ADR-0007). Every route takes a

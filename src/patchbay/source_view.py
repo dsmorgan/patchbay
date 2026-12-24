@@ -85,6 +85,11 @@ def source_id(entry: Mapping[str, Any] | None,
     return _hash("sources", sorted(entry.items()), saved.get(entry["source"], ("", ""))[1])
 
 
+def saved_as(stored: store.Stored) -> dict[str, str]:
+    """{source: its source_id} for the sources that the database has."""
+    return {e["source"]: source_id(e, stored.credentials) for e in stored.doc.get("sources", ())}
+
+
 def _find(doc: Mapping[str, Any], name: str) -> dict | None:
     return next((e for e in doc.get(_list(name, doc), ()) if e["source"] == name), None)
 
@@ -488,25 +493,51 @@ def _plugin_kinds(here: Iterable[str]) -> list[dict[str, Any]]:
             for n in sorted(all_collectors()) if (fields := src.plugin_fields(n))]
 
 
+def controller_saved_as(stored: store.Stored) -> str:
+    """The source_id of setup's controller, "" when it isn't saved."""
+    return saved_as(stored).get(SETUP_SOURCE, "")
+
+
 def controller_read(rows: Iterable[Mapping[str, Any]]) -> bool:
     """Whether patchbay has read setup's controller, from page()'s `rows`."""
-    return any(r["name"] == SETUP_SOURCE and (r["poll"] or {}).get("ago") for r in rows)
+    return any(r["name"] == SETUP_SOURCE and r["read_as_saved"]
+               and (r["poll"] or {}).get("state") == "ok" for r in rows)
 
 
-def controller(view: Mapping[str, Any], lines: Iterable[str]) -> dict[str, Any]:
+def _plain_error(name: str, text: str) -> str:
+    """A poll's failure for setup: the connection test's sentence for an HTTP
+    error, and otherwise where to find out more, not the library's own text."""
+    from . import source_check
+    code = re.search(r"(?:error|response) '(\d{3})\b", text)
+    if not code:
+        return "Select Test connection to see why."
+    e = httpx.HTTPStatusError("", request=httpx.Request("GET", "http://source"),
+                              response=httpx.Response(int(code[1])))
+    return source_check.explain(name, e, SOURCES[name].title)
+
+
+def controller(view: Mapping[str, Any], lines: Iterable[str],
+               unread: tuple[str, str] | None = None) -> dict[str, Any]:
     """The controller for setup's screen (#687), from page()'s `view`: `row`, None
-    before the first save, `state` (last_poll's), and `read`, what the last poll
-    got from it. `lines`: the last poll's (stack_health.poll_lines)."""
+    before the first save, `state` ("ok", "failed", or "never", for the settings
+    that are saved now), and `read`, what the last poll got from it. `lines`: the
+    last poll's (stack_health.poll_lines). `unread`: wizard.State's."""
     row = next((r for r in view["rows"] if r["name"] == SETUP_SOURCE), None)
     poll = (row or {}).get("poll") or {}
+    state, error = poll.get("state", ""), poll.get("error", "")
+    if state and not row["read_as_saved"]:
+        state = "never"
+    if state == "failed":
+        error = _plain_error(SETUP_SOURCE, error)
+    elif state == "never" and unread and unread[0] == row["id"]:
+        state, error = "unread", unread[1]
     said = next((l.partition(": ")[2] for l in lines
                  if l.startswith("[ok] ") and l.split(None, 1)[1].startswith(f"{SETUP_SOURCE}: ")), "")
     # the MAC table's size says nothing to someone who hasn't seen patchbay yet
     read = [p for p in said.split(", ") if p and not p.endswith(" fdb")]
     counts = [p for p in read if p[0].isdigit()]
     return {"row": row, "title": SOURCES[SETUP_SOURCE].title, "example": EXAMPLES[SETUP_SOURCE],
-            "parts": PARTS[SETUP_SOURCE], "state": poll.get("state", ""), "ago": poll.get("ago"),
-            "error": poll.get("error", ""), "read": ", ".join(read),
+            "parts": PARTS[SETUP_SOURCE], "state": state, "ago": poll.get("ago"), "error": error, "read": ", ".join(read),
             "nothing": bool(counts) and all(p.startswith("0 ") for p in counts),
             "editable": view["editable"], "held": view["held"]}
 
@@ -601,6 +632,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     fresh = attention.source_freshness(conn, settings)
     failed = failed_polls(conn, settings, set(all_collectors()) - set(SOURCES))
     # the last poll found the engine waiting, and it still is (#672)
+    polled = db.polled_as(conn)
     waits = (config_backup.waiting(conn, env, settings)
              if "oxidized" in db.waiting_sources(conn) or "oxidized" in failed else None)
     if waits and not waits.broken and "oxidized" in failed:
@@ -608,6 +640,8 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     for r in rows:
         r["editable"] = r["deletable"] = editable
         r["poll"] = last_poll(r["name"], fresh, failed, waits) if r["state"] in ("saved", "none") else None
+        # False when it changed after the last poll that read it
+        r["read_as_saved"] = polled.get(r["name"], r["id"]) == r["id"]
     plugin_rows = _plugin_rows(conn, stored, doc, settings, failed)
     for r in plugin_rows:
         r["editable"] = plugins_editable and r["editable"]

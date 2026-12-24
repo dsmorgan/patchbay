@@ -335,6 +335,15 @@ def _broken(conn: sqlite3.Connection) -> list[str]:
     return sorted(broken)
 
 
+def _saved_as(conn: sqlite3.Connection) -> dict[str, str]:
+    """What the saved sources are now (db.POLLED_AS)."""
+    from .source_view import saved_as
+    try:
+        return saved_as(settings_store.read(conn))
+    except (settings_store.DeclarationReadError, sqlite3.Error):
+        return {}
+
+
 def _run(conn, settings, collectors, report, configured, full, normalize, service) -> Cycle:
     ok = True
     landed: set[str] = set()
@@ -342,6 +351,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
     # reader can tell what the poll didn't see again
     poll_started = db.now()
     waiting: dict[str, str] = {}
+    saved_as = _saved_as(conn)      # now: a save while this poll runs isn't what it reads
 
     def run_normalize() -> str:
         return normalize(conn, settings.aliases, settings.unmanaged,
@@ -478,6 +488,9 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
         db.set_state(conn, db.WAITING_SOURCES, json.dumps(
             {**{n: w for n, w in db.waiting_sources(conn).items() if n not in collectors},
              **waiting}))
+        db.set_state(conn, db.POLLED_AS, json.dumps(
+            {**{n: i for n, i in db.polled_as(conn).items() if n not in collectors},
+             **{n: i for n, i in saved_as.items() if n in collectors}}))
         _record_rotations(conn, report)
         if pinned is not None:
             db.set_state(conn, db.PIN_STATE_KEY, json.dumps(pinned))

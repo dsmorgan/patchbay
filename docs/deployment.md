@@ -484,7 +484,7 @@ doesn't show the wizard.
 
 The first screen asks **What runs your network?** If patchbay is to read your
 switches over SNMP, go on with the screen as it is. If a UniFi controller runs your
-network, select **A UniFi controller**, or **Both** if you also have other switches:
+network, select **A UniFi controller**, or **Both** if UniFi runs only some of it, such as your access points:
 see [Set up with a UniFi controller](#set-up-with-a-unifi-controller). You can change
 the answer there until you finish.
 
@@ -566,9 +566,10 @@ reads them from it. They need no SNMP credential and no config backup login. Wit
 
 1. **Your UniFi controller.** Make an account for patchbay on the controller first: a
    local one, with **View Only** access to the Network application. Enter the
-   controller's address, and the account's user name and password. If the controller has
-   a certificate that it signed itself, pick a **Certificate check** that fits:
-   a CA file, or **off**, and then nothing proves which server gets the password.
+   controller's address, and the account's user name and password. Most controllers at
+   home sign their own certificate: under **Certificate check**, pick **off: accept any
+   certificate**. patchbay then can't tell if something else on your network answers in
+   the controller's place, and gets the password. To rule that out, use a CA file.
 
    **Test connection** saves nothing. **Save and read it** saves, reads the controller at
    once, and says what it found, or what is wrong. Correct that in the same form. Without
