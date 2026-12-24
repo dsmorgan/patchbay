@@ -2447,7 +2447,8 @@ BACKUP_KINDS = {"scheduled": "scheduled", "on-demand": "Back up now",
                 "upgrade": "before an upgrade", "manual": "patchbay backup"}
 # what Back up now came to, by the word in `?backup=` (scheduled_backup.Refused)
 BACKUP_NOTES = {
-    "running": "A backup is already running. Reload this page in a moment to see it.",
+    "running": "A backup was already running, so patchbay didn't start another. This page "
+               "lists it once it's done.",
     "full": "patchbay made no backup: the disk that holds its data folder is full, or almost full. "
             "Free some space, then try again.",
     "folder": "patchbay made no backup: it can't write to the backups folder. Check the folder's "
