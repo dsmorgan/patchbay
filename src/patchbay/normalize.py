@@ -24,7 +24,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime
 
-from . import alerting, db, known_cables, link_sources, passed_on, passthroughs, source_kinds
+from . import alerting, chosen_roles, db, known_cables, link_sources, passed_on, passthroughs, source_kinds
 from .words import counted
 from .link_sources import DEVICE, INFERRED, LinkSources, marks
 
@@ -2660,6 +2660,7 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
         _set_alias(conn, alias, canonical, db.ALIAS_SEED)
     _retire_removed_seeds(conn, seed_aliases or {}, prune=prune_declared)
     before = conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
+    db.uncover_roles(conn)
     keys = {r["name"]: _identity_key(r)
             for r in conn.execute("SELECT * FROM devices").fetchall()}
     _retire_stale_aliases(conn, keys, set(seed_aliases))
@@ -2671,7 +2672,7 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     for key, rows in groups.items():
         _merge_group(conn, rows, key, kinds)
     _rename_refs(conn)
-    db.drop_doubled_roles(conn)     # before anything below reads a role
+    chosen_roles.apply(conn)        # before anything below reads a role
     _demote_kernel_link_ends(conn)
     _fuse_links(conn)
     _fill_single_port_links(conn)

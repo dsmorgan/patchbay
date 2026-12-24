@@ -640,6 +640,11 @@ host's own address is often unreachable from a container, which fails as
 `config` and `router.db` as in [Write Oxidized's files by
 hand](#write-oxidizeds-files-by-hand).
 
+If LibreNMS doesn't recognize a device, patchbay lists it on **Overview** under
+**Other monitored devices**, and it raises no alert when it goes down. Select **choose**
+beside it, pick its role, and save. You don't need LibreNMS for that. See [Device
+roles](configuration.md#device-roles).
+
 To add devices to the stack's monitoring engine without patchbay, or to use
 the LibreNMS UI anyway, run `lnms` in its container:
 
@@ -1786,6 +1791,9 @@ own stack, which this install's stack doesn't have. What the old host's
 services and `patchbay poll` commands noted about [their
 environments](configuration.md#who-can-edit-data-sources) isn't kept: this
 host's own count.
+
+The roles that you [chose for devices](configuration.md#device-roles) are in the
+backup. A device type that you set in LibreNMS isn't: the new engine works out its own.
 
 A backup doesn't hold the engines' own history: the monitoring engine's
 graphs, port history, event log, and alert history, and the config history in

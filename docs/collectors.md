@@ -330,6 +330,10 @@ A device without a role is on the Overview under **Other monitored devices**. It
 raises no alert when it goes down. If it's on a switch port, the map shows it as a
 wired host.
 
+Someone can [choose a device's role](configuration.md#device-roles), and that wins over
+every source's. Your collector keeps writing the role that it knows: patchbay lays the
+choice over it after each merge.
+
 ### Port roles
 
 | `role` | The port |

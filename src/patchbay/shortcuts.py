@@ -103,6 +103,7 @@ class Shortcuts:
         # by either name, the other name first: the maps follow one alias, not two
         self._aliases = {canonical_name(e[f]): rid for f in ("device", "name")
                          for rid, e in each("aliases")}
+        self._chosen = {own(e["device"]): rid for rid, e in each("device_roles")}
         self._order = {e["network"].strip().lower(): rid for rid, e in each("routed_order")}
 
     # --- one thing at a time ---
@@ -122,6 +123,15 @@ class Shortcuts:
         if rid := self._aliases.get(canonical_name(name)):
             return _entry("Change on Settings", "aliases", rid)
         return _new(SAME_DEVICE, "aliases", name=name)
+
+    def role(self, name: str) -> Link | None:
+        """For a device's role (#697): choose one, or change the choice. An inferred
+        switch is patchbay's own guess, and has no other."""
+        if self._roles.get(name) == "unmanaged-switch":
+            return None
+        if rid := self._chosen.get(name):
+            return _entry("Change its role", "device_roles", rid)
+        return _new("Choose its role", "device_roles", device=name)
 
     def unmanaged_switch(self, name: str) -> Link | None:
         feed = self._feeds.get(name)
@@ -184,6 +194,7 @@ class Shortcuts:
         return {
             "own": (self.unmanaged_switch(name) if d["role"] == "unmanaged-switch"
                     else _new("Add another name", "aliases", device=name)),
+            "role": self.role(name),
             "ports": {p: links for p, links in ports.items() if links},
             "links": [self.cable(*ends) if mine else None
                       for ends, mine in zip(cables, declared)],

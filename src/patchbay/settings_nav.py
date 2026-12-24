@@ -74,8 +74,8 @@ SECTIONS: tuple[Section, ...] = (
         short="Sources"),
     Section(
         "devices", "Data", "Devices",
-        "The devices that the engines poll and back up, each one's config backup login, and the "
-        "neighbors that your switches hear.",
+        "The devices that the engines poll and back up, each one's config backup login, the "
+        "neighbors that your switches hear, and the roles that you choose.",
         ("devices", "deviceslocked", "devicessignin", "neighbors", "neighborslocked",
          "neighborssignin", "adopt"),
         items=(("neighbors", "Discovered neighbors",
@@ -90,6 +90,7 @@ SECTIONS: tuple[Section, ...] = (
                 "name and password. Pause its backups."),
                ("devices", "Adopt devices",
                 "Devices that the monitoring engine has and patchbay's list doesn't.")),
+        tables=("device_roles",),
         short="Devices"),
     Section(
         "snmp", "Data", "SNMP credentials",

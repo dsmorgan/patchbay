@@ -2006,6 +2006,8 @@ def upsert_device(conn: sqlite3.Connection, *, name: str, source: str, **fields:
     _known("upsert_device", fields, DEVICE_FIELDS)
     fields = {k: v for k, v in fields.items() if v is not None}
     if "role" in fields:
+        if source not in ("inference", "declared"):     # normalize's own, after its choices
+            uncover_roles(conn)
         fields["role_guess"] = None      # stated, whatever was worked out before
     cols = ["name", "source", "last_seen", *fields]
     vals = [name, source, now(), *fields.values()]
@@ -3211,6 +3213,7 @@ def upsert_vm(conn: sqlite3.Connection, *, name: str, source: str, host: str | N
     _source(source)
     _known("upsert_vm", fields, tuple(f for f in DEVICE_FIELDS if f not in (
         "role", "parent", "status")))
+    uncover_roles(conn)     # a VM with a chosen role is still this source's VM
     for n in dict.fromkeys((name, canonical_name(name))):
         found = conn.execute("SELECT name, role FROM devices WHERE name = ?", (n,)).fetchone()
         if found is None:
@@ -3231,6 +3234,33 @@ def upsert_vm(conn: sqlite3.Connection, *, name: str, source: str, host: str | N
 # stated roles that a worked-out one replaces: a VM or an inferred switch that
 # a monitoring source polls as network gear is that gear
 WEAK_ROLES = ("vm", "unmanaged-switch")
+
+
+# app_state: the devices whose role someone chose (chosen_roles.py, #697), each
+# with the role and role_guess that patchbay worked out, and whether
+# devices.role has the choice now ("on") or that one
+CHOSEN_ROLES = "chosen_roles"
+
+
+def _chosen(conn: sqlite3.Connection) -> dict[str, Any]:
+    return json.loads(get_state(conn, CHOSEN_ROLES) or '{"on": false, "was": {}}')
+
+
+def chosen_devices(conn: sqlite3.Connection) -> set[str]:
+    """The devices whose chosen role was in effect after the last normalize."""
+    return set(_chosen(conn)["was"])
+
+
+def uncover_roles(conn: sqlite3.Connection) -> None:
+    """Put back the roles that patchbay worked out, for as long as a source is
+    written and its records merged. The normalize in the same transaction lays
+    the chosen ones over them again (chosen_roles.apply), so no reader sees it."""
+    state = _chosen(conn)
+    if not state["on"]:
+        return
+    conn.executemany("UPDATE devices SET role = ?, role_guess = ? WHERE name = ?",
+                     [(*was, name) for name, was in state["was"].items()])
+    set_state(conn, CHOSEN_ROLES, json.dumps({**state, "on": False}))
 
 
 def guess_role(conn: sqlite3.Connection, *, names: Iterable[str], role: str | None) -> None:
@@ -3322,6 +3352,7 @@ def drop_devices(conn: sqlite3.Connection, *, source: str, known: Iterable[str],
     known = set(known)
     if not known:
         return []
+    uncover_roles(conn)
     rows = [(r[0], r[1]) for r in conn.execute(
                 "SELECT name, role FROM devices WHERE source = ?", (source,)).fetchall()
             if r[0] not in known and (roles is None or r[1] in roles)]

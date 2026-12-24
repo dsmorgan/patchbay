@@ -755,6 +755,8 @@ def dashboard(request: Request):
             "gateways": gateways, "fabric": fabric, "aps": aps, "silent": silent,
             "hypervisors": hypervisors, "vms_by_host": vms_by_host,
             "orphan_vms": orphan_vms, "others": others,
+            "roles": {d["name"]: links.role(d["name"]) for d in others} if others and (
+                links := shortcuts.for_page(conn, environment())) else {},
             # every address of each guest, behind its "+N" (#579)
             "guest_addrs": addresses.for_guests(
                 conn, [*orphan_vms, *(v for vs in vms_by_host.values() for v in vs)]),
@@ -6240,6 +6242,16 @@ def all_guests(request: Request, state: str | None = None):
         conn.close()
 
 
+def _map_name(conn: sqlite3.Connection, settings, d) -> str | None:
+    """What the topology calls a device, or None if it doesn't draw it (#697): one
+    with no role is there only as a wired host, and a guest seldom is."""
+    if d["role"] in TOPO_ROLES:
+        return d["name"]
+    graph = build_topology_graph(conn, settings, peaks=False, neighbors_too=False)
+    return next((n["name"] for n in graph["nodes"] if n["role"] == "host"
+                 and n["name"].lower() == d["name"].lower()), None)
+
+
 @app.get("/device/{name:path}", response_class=HTMLResponse)
 def device(request: Request, name: str):
     # :path converter — inferred switch names embed interface names ("1/0/8")
@@ -6267,6 +6279,7 @@ def device(request: Request, name: str):
         here = "/device/" + quote(page["d"]["name"], safe="")
         return templates.TemplateResponse(request, "device.html", {
             **page, "shortcuts": links and links.device(page), "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
+            "map_name": _map_name(conn, settings, page["d"]),
             "spares": spares, "link_label": link_sources.read(conn).label,
             "filter_chips": device_view.port_filter_chips(
                 here, {"all": "1"} if show_all else {}, hide_down, hide_unseen),

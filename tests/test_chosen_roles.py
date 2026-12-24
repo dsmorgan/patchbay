@@ -1,0 +1,338 @@
+"""The role that someone chooses for a device (#697): it wins everywhere, no poll
+takes it back, automatic is the way back, and a restore keeps it."""
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from patchbay import attention, cli, db, known_cables, normalize, poll
+from patchbay import settings_store as store
+from tests.test_collectors import _LnmsFake
+from tests.test_device_roles import net  # noqa: F401
+from tests.test_mcp import _call, demo_db, mcp_client  # noqa: F401
+from tests.test_settings import add, client, path, settings_text  # noqa: F401
+from tests.test_settings_page import save, shown
+
+
+def choose(conn, *entries):
+    """Save these as all the choices, as Settings does."""
+    store.change(conn, {}, "test", lambda doc: {**doc, "device_roles": [
+        {"device": d, "role": r} for d, r in entries]})
+
+
+def saved(conn, name):
+    return tuple(conn.execute("SELECT role, role_guess FROM devices WHERE name = ?",
+                              (name,)).fetchone())
+
+
+# --- the choice wins, and polls leave it -------------------------------------
+
+def test_an_unrecognized_switch_joins_the_map_and_the_alerts(net):
+    from patchbay.web import build_topology_graph
+
+    net.add("sw1", "generic", "server")
+    net.poll()
+    assert net.role("sw1") is None
+    choose(net.conn, ("sw1", "switch"))
+    assert net.role("sw1") == "switch"              # at once, with no poll
+    for _ in range(2):
+        net.poll()
+        assert net.role("sw1") == "switch"
+    assert {n["name"]: n["role"] for n in build_topology_graph(net.conn, net.settings)["nodes"]} \
+        == {"sw1": "switch"}
+    assert attention.device_totals(net.conn)["total"] == 1
+    assert attention.other_devices(net.conn) == []
+    net.devices["sw1"]["status"] = 0
+    net.poll()
+    assert net.alerts() == {"device:sw1"}
+
+
+def test_the_choice_wins_over_a_guess_and_a_stated_role(net):
+    net.add("box1", "ios", "network")
+    net.add("fw1.example.net", "somethingnew", "network")
+
+    def own():
+        db.upsert_device(net.conn, name="fw1", source="opnsense", role="firewall", status="up")
+        normalize.normalize(net.conn)
+    own()
+    choose(net.conn, ("box1", "router"), ("fw1", "router"))
+    for _ in range(2):
+        net.poll()
+        assert (net.role("box1"), net.role("fw1")) == ("router", "router")
+        own()
+        assert (net.role("box1"), net.role("fw1")) == ("router", "router")
+    choose(net.conn)
+    # what patchbay works out, and how sure it is of it
+    assert saved(net.conn, "box1") == ("switch", 1) and saved(net.conn, "fw1") == ("firewall", None)
+    net.poll()
+    own()
+    assert saved(net.conn, "box1") == ("switch", 1) and saved(net.conn, "fw1") == ("firewall", None)
+
+
+def test_automatic_brings_back_what_librenms_says_now(net):
+    net.add("box1", "generic", "server")
+    net.poll()
+    choose(net.conn, ("box1", "ap"))
+    net.poll()
+    net.devices["box1"]["type"] = "firewall"
+    net.poll()
+    assert net.role("box1") == "ap"
+    choose(net.conn)
+    assert net.role("box1") == "firewall"
+    choose(net.conn, ("box1", "ap"))
+    net.devices["box1"]["type"] = "server"
+    net.poll()
+    choose(net.conn)
+    assert net.role("box1") is None
+
+
+def test_a_vm_with_a_chosen_role_stays_its_sources_vm(net):
+    """vSphere keeps writing it and its ports, and retires it when it goes."""
+    def vsphere(*vms):
+        ids = [db.upsert_vm(net.conn, name=n, source="vsphere", host="vmhost1", status="up")
+               for n in vms]
+        db.retire_devices(net.conn, source="vsphere", keep=vms, roles=("vm",))
+        normalize.normalize(net.conn)
+        return ids
+    vsphere("vrouter1", "vm2")
+    choose(net.conn, ("vrouter1", "router"))
+    assert None not in vsphere("vrouter1", "vm2")   # None: a device of another source
+    assert net.role("vrouter1") == "router"
+    vsphere("vm2")
+    assert net.conn.execute("SELECT 1 FROM devices WHERE name = 'vrouter1'").fetchone() is None
+
+
+def test_a_retire_goes_by_the_sources_own_role(net):
+    """Also for a source that retires before it writes."""
+    for name, role in (("cam1", "camera"), ("cam2", "camera")):
+        db.upsert_device(net.conn, name=name, source="zz-cams", role=role, status="up")
+    choose(net.conn, ("cam1", "switch"))
+    assert db.retire_devices(net.conn, source="zz-cams", keep=["cam2"], roles=["camera"]) == ["cam1"]
+
+
+def test_automatic_has_the_role_that_a_source_stated_meanwhile(net):
+    def says(role):
+        db.upsert_device(net.conn, name="box1", source="zz-other", role=role, status="up")
+        normalize.normalize(net.conn)
+    says("switch")
+    choose(net.conn, ("box1", "ap"))
+    says("router")
+    assert net.role("box1") == "ap"
+    choose(net.conn)
+    assert net.role("box1") == "router"
+
+
+def test_automatic_after_a_merge_gave_the_device_its_short_name(net):
+    db.upsert_device(net.conn, name="SW1.example.net", source="librenms", status="up")
+    choose(net.conn, ("SW1.example.net", "switch"))
+    normalize.normalize(net.conn)
+    assert net.role("sw1") == "switch"
+    choose(net.conn)
+    assert net.role("sw1") is None
+
+
+def test_an_inferred_switch_takes_no_role(net):
+    db.upsert_device(net.conn, name="closet", source="declared", role="unmanaged-switch")
+    choose(net.conn, ("closet", "switch"))
+    assert net.role("closet") == "unmanaged-switch"
+
+
+def test_a_poll_whose_normalize_fails_keeps_the_choice(net, monkeypatch):
+    net.add("sw1", "generic", "server")
+    net.poll()
+    choose(net.conn, ("sw1", "switch"))
+    net.conn.commit()
+
+    def broken(*a, **k):
+        net.conn.execute("DELETE FROM links")
+        raise RuntimeError("boom")
+    monkeypatch.setattr(normalize, "_fuse_links", broken)
+
+    class Again:
+        def collect(self, settings, conn):
+            net.collect()
+            return "ok"
+    monkeypatch.setattr(_LnmsFake, "routes", {}, raising=False)
+    poll.run_cycle(net.conn, net.settings, {"librenms": Again()}, poll.Report(),
+                   configured=["librenms"], full=False)
+    assert net.role("sw1") == "switch"
+
+
+# --- which device ------------------------------------------------------------
+
+def test_a_device_that_goes_and_comes_back_has_its_role(net):
+    net.add("sw1", "generic", "server")
+    net.add("srv1", "linux", "server")
+    net.poll()
+    choose(net.conn, ("sw1", "switch"))
+    gone = net.devices.pop("sw1")
+    net.poll()
+    assert net.role("sw1") is None and net.alerts() == set()
+    net.devices["sw1"] = gone
+    net.poll()
+    assert net.role("sw1") == "switch"
+
+
+@pytest.mark.parametrize("called", ["sw1", "SW1.example.net", "SERIAL1"])
+def test_a_choice_reaches_the_device_by_any_of_its_names(net, called):
+    net.add("sw1.example.net", "generic", "server")
+    net.devices["sw1.example.net"]["serial"] = "SERIAL1"
+    net.poll()
+    choose(net.conn, (called, "switch"))
+    assert net.role("sw1") == "switch"
+    net.poll()
+    assert net.role("sw1") == "switch"
+
+
+def test_a_renamed_device_with_its_old_name_as_another_name(net):
+    net.add("old1", "generic", "server")
+    net.poll()
+    choose(net.conn, ("old1", "switch"))
+    net.devices["old1"]["sysName"] = "new1"
+    net.collect()
+    normalize.normalize(net.conn, {"old1": "new1"})
+    assert net.role("new1") == "switch"
+
+
+def test_the_last_of_two_entries_for_one_device_counts(net):
+    net.add("sw1", "generic", "server")
+    net.poll()
+    choose(net.conn, ("sw1", "switch"), ("sw1.example.net", "router"))
+    assert net.role("sw1") == "router"
+
+
+def test_a_guess_for_the_same_box_yields_to_the_choice(net):
+    """One box under two names: the chosen record is the one on the map."""
+    net.add("sw1", "ios", "network", ip="192.0.2.7")
+    db.upsert_device(net.conn, name="192.0.2.7", source="zz-other", mgmt_ip="192.0.2.7", status="up")
+    net.poll()
+    assert net.role("sw1") == "switch"
+    choose(net.conn, ("192.0.2.7", "router"))
+    assert (net.role("192.0.2.7"), net.role("sw1")) == ("router", None)
+    net.poll()
+    assert (net.role("192.0.2.7"), net.role("sw1")) == ("router", None)
+
+
+# --- what the role switches on -----------------------------------------------
+
+def test_a_cable_pulled_before_the_choice_stays_quiet(net):
+    net.add("sw1", "ios", "network")
+    net.add("sw2", "generic", "server")
+    net.poll()
+    db.upsert_link(net.conn, a_device="sw1", a_interface="1/0/1", b_device="sw2",
+                   b_interface="1/0/1", source="lldp")
+    known_cables.record(net.conn, db.now())
+    net.conn.execute("DELETE FROM links")
+    choose(net.conn, ("sw2", "switch"))
+    assert net.conn.execute("SELECT COUNT(*) FROM known_cables").fetchone()[0] == 0
+
+
+def test_a_first_guess_for_a_chosen_device_silences_nothing(net):
+    """It is down and alerts. That LibreNMS now has a role for it too isn't its first."""
+    net.add("sw1", "generic", "server")
+    net.poll()
+    choose(net.conn, ("sw1", "switch"))
+    net.devices["sw1"]["status"] = 0
+    net.poll()
+    assert net.alerts() == {"device:sw1"}
+    net.devices["sw1"]["type"] = "network"
+    net.poll()
+    net.poll()
+    assert net.alerts() == {"device:sw1"}
+
+
+# --- backups and the settings file -------------------------------------------
+
+def test_a_restore_keeps_the_choice_when_the_engine_lost_its_type(path, clean_env, tmp_path):
+    clean_env.setenv("PATCHBAY_DB", str(path))
+    with db.connect(path) as c:
+        db.init(c)
+        db.upsert_device(c, name="sw1", source="librenms", status="up")
+        choose(c, ("sw1", "switch"))
+        c.commit()
+    copy = tmp_path / "copy.db"
+    assert cli.main(["backup", str(copy)]) in (0, None)
+    with db.connect(path) as c:
+        choose(c)
+        c.commit()
+    assert cli.main(["restore", str(copy)]) in (0, None)
+    with db.connect(path) as c:
+        assert saved(c, "sw1")[0] == "switch"
+        # the new engine lists it with no type that says anything
+        db.guess_role(c, names=["sw1"], role=None)
+        normalize.normalize(c)
+        assert saved(c, "sw1")[0] == "switch"
+        c.commit()
+
+
+def test_the_settings_file_has_it(net):
+    choose(net.conn, ("sw1", "ap"))
+    doc = store.read(net.conn).doc
+    assert store.from_toml(store.to_toml(doc))["device_roles"] == [{"device": "sw1", "role": "ap"}]
+    with pytest.raises(ValueError):
+        store.check_entry("device_roles", {"device": "sw1", "role": "camera"})
+
+
+# --- the pages ---------------------------------------------------------------
+
+@pytest.fixture
+def pages(path, client):  # noqa: F811
+    with db.connect(path) as c:
+        db.init(c)
+        for name, role in (("core1", "switch"), ("mystery1", None), ("nas1", None), ("vm1", "vm")):
+            db.upsert_device(c, name=name, source="librenms", role=role, status="up")
+        did = db.upsert_device(c, name="core1", source="librenms", role="switch")
+        db.upsert_interface(c, device_id=did, name="1/0/1", oper_status="up")
+        db.upsert_endpoint(c, mac="02:00:00:00:00:01", source="fdb", device="core1",
+                           interface="1/0/1", hostname="nas1", ip="192.0.2.50")
+        c.commit()
+    return client
+
+
+def test_choosing_on_settings_and_back(pages, path):
+    assert add(pages, "device_roles", device="mystery1", role="").status_code == 400
+    assert add(pages, "device_roles", device="mystery1", role="switch").status_code == 200
+    row, = shown(pages, "device_roles")
+    assert row["text"] == "mystery1: switch" and ">Switch<" in row["row"]
+    assert 'class="card switch"' in pages.get("/device/mystery1").text      # with no poll
+    assert save(pages, "device_roles", row, role="ap").status_code == 200
+    assert 'class="card ap"' in pages.get("/device/mystery1").text
+    row, = shown(pages, "device_roles")
+    assert pages.post("/settings/entry/delete", json={
+        "setting": "device_roles", "id": row["id"]}).status_code == 200
+    assert "unknown role" in pages.get("/device/mystery1").text
+    assert "device_roles" in settings_text(pages, "device_roles")
+
+
+def test_the_device_page_and_the_overview_offer_it(pages):
+    new = "/settings/devices?add=device_roles&amp;device=mystery1"
+    assert re.search(rf'href="{re.escape(new)}"[^>]*>choose its role<',
+                     pages.get("/device/mystery1").text)
+    assert re.search(rf'href="{re.escape(new)}"[^>]*>choose<', pages.get("/").text)
+    assert "in LibreNMS to network" not in pages.get("/").text
+    add(pages, "device_roles", device="mystery1.example.net", role="switch")
+    row, = shown(pages, "device_roles")
+    assert f'href="/settings/devices?show=device_roles&amp;entry={row["id"]}" class="muted">change its role<' \
+        in pages.get("/device/mystery1").text
+    assert 'device=mystery1"' not in pages.get("/").text
+
+
+@pytest.mark.parametrize("name, there", [("core1", True), ("mystery1", False), ("nas1", True),
+                                         ("vm1", False)])
+def test_show_on_map_only_for_what_the_map_has(pages, name, there):
+    assert ("show on map" in pages.get(f"/device/{name}").text) == there
+    add(pages, "device_roles", device="mystery1", role="switch")
+    assert "show on map" in pages.get("/device/mystery1").text
+
+
+def test_the_mcp_tools_say_the_chosen_role(mcp_client, demo_db):  # noqa: F811
+    with db.connect(demo_db) as c:
+        choose(c, ("edge1", "router"))
+    assert _call(mcp_client, "device", {"name": "edge1"})["device"]["role"] == "router"
+
+
+def test_the_tabs_dont_scroll_the_page_away_from_an_opened_editor(pages):
+    """On a phone, the row of tabs took the page back up, past what the link opened."""
+    tabs = pages.get("/settings/devices").text.split("const showActive")[1].split("showActive();")[0]
+    assert "scrollLeft" in tabs and "scrollIntoView" not in tabs

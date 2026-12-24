@@ -81,10 +81,16 @@
   window.patchbayHold = () => !list.hidden || document.activeElement === input || (held ? held() : false);
   // Copy (#541): shown only when a script can do it; base.html does the copying
   document.documentElement.classList.add("js");
-  // the active tab stays in view when the row scrolls (#586), on load and after a live swap
+  // the active tab stays in view when the row scrolls (#586), on load and after a live swap.
+  // Only the row moves: scrollIntoView would take the page back up, away from the entry
+  // that a link opens (#697)
   const bar = document.querySelector(".tabbar");
-  const showActive = () => document.querySelector("#live-setnav a.on")
-    ?.scrollIntoView({inline: "center", block: "nearest", behavior: "auto"});
+  const showActive = () => {
+    const a = document.querySelector("#live-setnav a.on"), row = a?.closest("#live-setnav");
+    if (!row) return;
+    const at = a.getBoundingClientRect(), of = row.getBoundingClientRect();
+    row.scrollLeft += at.left + at.width / 2 - of.left - of.width / 2;
+  };
   showActive();
   if (bar) new MutationObserver(showActive).observe(bar, {childList: true});
   // a link to a part of this same page: close the list and let the hash land
