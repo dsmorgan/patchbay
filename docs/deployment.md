@@ -152,6 +152,7 @@ keys, and each has a default:
 | `PATCHBAY_DATA` | The volume `data` | Where `/data` lives |
 | `PATCHBAY_CONFIGS` | The volume `configs` | Where the config backup engine's files live |
 | `PATCHBAY_SHARE` | The volume `share` | Where `/share` lives |
+| `MYSQL_PASSWORD` | None | `compose.yaml` only, to keep an existing monitoring database: `init` adopts it once, while `engine-secrets` has no password. A new install doesn't need it |
 | `TZ` | `UTC` | The time zone of every container. The UI shows clock times in it, and the daily snapshot and the scheduled backup follow it. See [Time zone](configuration.md#time-zone) |
 
 A path in `PATCHBAY_DATA`, `PATCHBAY_CONFIGS`, or `PATCHBAY_SHARE` makes that
@@ -435,8 +436,8 @@ docker compose up -d
 
 For `compose.app.yaml`, the first command downloads that file as
 `compose.yaml`. Ops names the running release's file, not the latest
-release's, because the latest one can belong to the next major, and a move to
-a major is supported only from the last minor before it.
+release's, because the latest one can belong to the next major. From 1.x on, a
+move to a new major is supported only from the last minor before it.
 
 ## Set the first password
 
@@ -931,7 +932,7 @@ share or the sync.
    The folder must be writable by uid 10001, for example after
    `sudo chown 10001:10001 /mnt/offsite/patchbay`
    ([Container user and upgrading](#container-user-and-upgrading)). Then, on
-   **Settings**, under **Snapshots**, turn on **Deliver snapshot copies to the
+   the **Backups** tab of **Settings**, turn on **Deliver snapshot copies to the
    share**. The switch is off until you do, and Settings says "There is no
    share" when the install doesn't mount `/share`. For a snapshot every
    night, also set **Daily snapshot at**, for example to 03:30. Backups
@@ -1009,19 +1010,6 @@ snapshot from 23:59 on 31 December goes in that year's folder. Pruning
 judges every year folder as one set, and removes a folder it leaves empty.
 `/snapshots` lists all of them and keeps its links as
 `/snapshots/<file name>`.
-
-Earlier releases wrote every snapshot at the top level. The first
-snapshot after you upgrade moves those files into their year folders, in
-both directories, by renaming them, so the move is instant and keeps every
-file. A file whose year folder already holds that name, and any file that
-isn't a timestamped snapshot, stays where it is. A file that can't be moved,
-such as one the share holds open, also stays, logs a warning, and is tried
-again at the next snapshot; until then `/snapshots` and pruning still count
-it.
-
-A sync client that mirrors deletions sees the move as each file deleted and
-added again. A sync target set never to delete keeps its old top-level
-copies until you remove them by hand.
 
 Let patchbay create the year folders. One that you create, or that a
 `patchbay snapshot` run as root creates, must be writable by the uid the
@@ -1228,18 +1216,6 @@ has one entry for the refusal, and **Alerts** one `librenms-pin` item, until
 you give the token edit rights and press **Sync all**, or set the mode to
 `off`.
 
-The first poll after you upgrade from 0.33.0 or earlier pins in `once` mode,
-since the setting is new. To choose another mode first, stop the poller,
-upgrade and start the web service alone, set the mode on **Settings**, and
-then start the poller:
-
-```sh
-docker compose stop poller
-docker compose pull && docker compose up -d patchbay   # the web service alone: no poll
-# choose the mode on Settings > Polling and updates
-docker compose up -d poller
-```
-
 ### How patchbay picks the address
 
 - DNS is the only source. A device whose name DNS doesn't answer gets no
@@ -1392,12 +1368,9 @@ docker compose exec poller patchbay pin-ips --device sw1      # one device
 docker compose exec poller patchbay pin-ips --apply           # write the plan
 ```
 
-If you set up 0.33.0's `pin-ips`, remove what it needed before you upgrade:
-the `extra_hosts:` blocks under the patchbay services, the
-`PATCHBAY_LIBRENMS_WRITE_TOKEN` variable, and the cron job with its push
-monitor. The `extra_hosts:` blocks must go: there they answer patchbay's DNS
-lookups with IPAM's addresses instead of your DNS server's, so pins would
-follow IPAM.
+Don't add `extra_hosts:` entries for your devices to the patchbay services. They
+answer patchbay's DNS lookups in place of your DNS server, so pins would follow
+them.
 
 ## Container user and upgrading
 
@@ -1412,51 +1385,41 @@ by 10001 (`sudo chmod 600 data/.env`), and edit it with `sudoedit data/.env`. pa
 you save on **Settings** go to the database, so the file never needs to be writable
 by the container.
 
-**File modes.** patchbay creates everything it writes readable by its own
-user alone: the key file, the database, and its `-wal` and `-shm` files are mode 600, and
-the snapshot directory and its year folders are 700, with the snapshots
-600. The database holds the session secret, the key that redacts config
-history, and, encrypted, the credentials of your data sources and alert webhook
-URLs. The key file decrypts them. A snapshot describes your network.
-The copies delivered to the share (`/share`, or `PATCHBAY_SNAPSHOT_DELIVER_DIR`) are 644, in folders patchbay
-creates at 755, because a sync client often runs as another user, so point
-a host-side job that reads snapshots at that directory. A `./data` from an
-earlier release keeps the modes its files already have, so on each start
-patchbay sets 600 on the database and its `-wal` and `-shm` files, the key
-file, the backups, and the snapshots, and 700 on `data` and the folders
-patchbay keeps in it. It changes only what its own user owns, never an
-owner, never the delivery folder, and in a snapshot folder only its own `patchbay-*` files and year folders. If it can't change a mode, it logs one
-line and starts anyway.
+**File modes.** patchbay creates everything it writes readable by its own user
+alone: the key file and the database are mode 600, as is the `-journal` file
+that SQLite writes beside the database, and the snapshot directory and its year
+folders are 700, with the snapshots 600. The database holds the session secret,
+the key that redacts config history, and, encrypted, the credentials of your
+data sources and alert webhook URLs. The key file decrypts them. A snapshot
+describes your network. The copies delivered to the share (`/share`, or
+`PATCHBAY_SNAPSHOT_DELIVER_DIR`) are 644, in folders patchbay creates at 755,
+because a sync client often runs as another user, so point a host-side job that
+reads snapshots at that directory. A `./data` from an earlier release keeps the
+modes its files already have, so on each start patchbay sets 600 on the
+database, the key file, the backups, and the snapshots, and 700 on `data` and
+the folders patchbay keeps in it. It changes only what its own user owns, never
+an owner, never the delivery folder, and in a snapshot folder only its own
+`patchbay-*` files and year folders. If it can't change a mode, it logs one line
+and starts anyway.
 
 Keep the delivery directory outside `data`, on its own mount as in
 [Verify snapshot delivery](#verify-snapshot-delivery): with `data` at 700, a sync
 client that runs as another user can't reach a directory inside it.
 
-**Alternative: run as your own user.** To keep `./data` owned by you, set
-`user:` on both patchbay services (web and poller) to your uid:gid, and
-re-own the files the old image created as root:
-
-```sh
-docker compose down
-sudo chown -R "$(id -u):$(id -g)" data
-chmod 700 data
-chmod 600 data/.env
-```
+**Alternative: run as your own user.** With `compose.app.yaml`, you can keep a
+`./data` folder owned by you: set `user:` on both patchbay services (`patchbay`
+and `poller`) to your uid and gid, and give that user the folder's files. Don't
+do this with the engines of `compose.yaml`: only uid 10001 can read the files
+that they give patchbay.
 
 ```yaml
     user: "1000:1000"      # the output of: id -u; id -g
 ```
 
-For a new install the `chown` is unnecessary when `user:` matches the
-owner of the `data` you just created.
-
-`user: "0:0"` keeps the old behavior of running as root, so nothing needs
-re-owning. It also drops the hardening: a code-execution bug in the web UI
-then runs as root in the container, and `docker compose exec` creates
-root-owned files. Use it as a stopgap, not a destination. The compose
-examples drop every Linux capability (`cap_drop: [ALL]`), so root in the
-container can write only files root owns; with `user: "0:0"`, keep `./data`
-root-owned, as an install from a root-run release already is.
+`user: "0:0"` runs patchbay as root and drops the hardening: a code-execution bug
+in the web UI then runs as root in the container, and `docker compose exec`
+creates root-owned files. The stack files drop every Linux capability
+(`cap_drop: [ALL]`), so root in the container can write only files that root owns.
 
 **Rootless Docker and Podman.** The container's root maps to your host
 user, so `user: "0:0"` is the right setting there: files in `./data` stay
@@ -1510,10 +1473,12 @@ the read-only mount or the full disk, and start it again.
 
 `./data/patchbay.db` holds state that nothing can regenerate: your settings,
 such as data sources, aliases, and cables, notification webhook URLs, silences, alert rules, the key that redacts config
-history, and the history itself. The next poll rebuilds the device model, but
-not these. Back the file up with `patchbay backup`, not with `cp`: while the
-poller writes, a plain copy can capture a half-finished transaction, but
-`backup` uses SQLite's backup API and always produces a consistent database.
+history, and the config history of your firewall and plugins. The switches'
+config history is in the `configs` volume instead. The next poll rebuilds the
+device model, but not these. Back the file up with `patchbay backup`, not with
+`cp`: while the poller writes, a plain copy can capture a half-finished
+transaction, but `backup` uses SQLite's backup API and always produces a
+consistent database.
 
 **The backup file contains secrets,** such as the key that signs sessions. The
 credentials of your data sources and the webhook URLs in it are encrypted, and the key
@@ -1586,9 +1551,7 @@ sign in, links to **Download a backup**. A failed backup, or one skipped because
 A scheduled backup is a file in the `data` volume, beside the database, so
 losing that volume loses both. Keep a copy on another machine: use **Download a
 backup** on **Settings**, or copy the file out as above (from `data/backups/`
-with a folder on the host, `PATCHBAY_DATA`). Copy the key file separately. If
-you used a cron line that ran `patchbay backup /data/backups/`, remove it: its
-files stay, and patchbay never prunes them.
+with a folder on the host, `PATCHBAY_DATA`). Copy the key file separately.
 
 ### Back up the key file
 
@@ -1636,14 +1599,12 @@ the backup. To go back:
    docker compose up -d
    ```
 
-If the log names no backup, as in a release before this one, list them with
+If the log names no backup, as in 0.50.0 and earlier, list them with
 `docker compose run --rm patchbay ls /data/backups`. Take the newest
 `pre-upgrade-<from>-to-...` file whose `<from>` is the release that you go back
 to, set `PATCHBAY_VERSION` to that `<from>`, and run the same three commands.
 
-To go back to 0.35.0 or earlier, run the restore with the newer image instead,
-so that it keeps the live sign-in state, as shown below. The engines stay on the
-newer release, and their data doesn't go back.
+The engines stay on the newer release, and their data doesn't go back.
 
 `patchbay restore --pre-upgrade` restores the newest backup that an upgrade
 took, in `data/backups/` ([the automatic backup](#the-automatic-backup)). After
@@ -1665,15 +1626,13 @@ check, and looks for the tables. It refuses, and changes nothing, while the
 web service, the poller, or a `patchbay poll` has the database open,
 including a container that shares the `data` folder, and it says to run
 `docker compose stop patchbay poller` (`patchbay-poller` with an earlier
-compose file). A service of a release from
-before this command doesn't mark the database as open, so stop it yourself
-first. If one still has the database open, the restore still completes
-safely, but the command exits with status 1 and says to stop that process.
-Don't run the restore again in that case. The
-restored database has mode 600, the leftover `-wal`, `-shm`, and `-journal`
-files and `patchbay.db.migrating` are gone, and the key file stays as it is.
-The command runs on a database that the running release refuses to start on
-([When patchbay refuses](#when-patchbay-refuses)).
+compose file). If a process that doesn't mark the database as open, such as
+`patchbay mcp`, still has it open, the restore completes, but the command exits
+with status 1 and says to stop that process. Don't run the restore again in that
+case. The restored database has mode 600, the leftover `-wal`, `-shm`, and
+`-journal` files and `patchbay.db.migrating` are gone, and the key file stays as
+it is. The command runs on a database that the running release refuses to start
+on ([When patchbay refuses](#when-patchbay-refuses)).
 
 What the backup says about the engines, such as why the monitoring engine
 refused a device, is from before the restore, so the command clears it.
@@ -1719,18 +1678,6 @@ from after the upgrade. So the command prefers the backup that the upgrade to
 the same release took, and prints how to restore the newer one that it passed
 over. If there is only the `unrecorded` one, the command restores it, says so,
 and prints the command for the backup before it, if there is one.
-
-Either image can run it: the release that you go back to, or the release that
-you leave. A release from before this command doesn't have it, and 0.35.0
-restores the backup's sign-in state instead of keeping the live one. In both
-cases, restore with the newer image first, and then pin the earlier tag:
-
-```sh
-docker compose stop patchbay poller
-docker compose run --rm patchbay patchbay restore --pre-upgrade   # the newer image
-# set the earlier image tag, then:
-docker compose up -d
-```
 
 If `data/patchbay.key` isn't the file that patchbay used when you made the backup, as on a
 new host, restore your copy of it before you start the services. With a folder
@@ -1890,8 +1837,7 @@ pre-upgrade-<from>-to-<to>-20261212T214146Z.db
 ```
 
 A name with `unrecorded` for `<from>` is from a database whose release record was
-damaged ([Supported moves](#supported-moves)), or from an earlier release's
-upgrade of a database from before 0.35.0.
+damaged ([Supported moves](#supported-moves)).
 
 If the clock is behind the newest backup's time, the name takes the second after it, so the
 names sort in the order the backups were taken. patchbay keeps the last three
@@ -1958,12 +1904,13 @@ every command that can migrate the database, and in a backup that you restore.
 | Move | Supported |
 |---|---|
 | 0.49.0 or later to this one, before 1.0 | yes, and you can skip releases |
+| 0.49.0 or later, before 1.0, to 1.x | yes, and you can skip releases |
 | A release before 0.49.0 to this one | no: [run 0.49.x first](#a-database-from-before-0490) |
 | An earlier release to a later one: a patch, or any later minor, from 1.0 | yes |
 | Back to an earlier patch release of the same minor, from 1.0 | yes |
 | Back to an earlier minor, or across a major | no: restore your backup |
 | Back to an earlier release, before 1.0 | no: restore your backup |
-| To the next major | yes, from the last minor of the current major only |
+| From 1.x on, to the next major | yes, from the last minor of the current major only |
 
 A database from before 0.35.0 has no record, so patchbay refuses it as one
 from before 0.49.0. A new, empty database has none either, and starts. If the

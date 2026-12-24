@@ -28,6 +28,10 @@ docker compose up -d
 docker compose logs patchbay
 ```
 
+The first start downloads about 530 MB of images, which take about 2.7 GB of disk. Have ready a
+switch with read-only SNMP and LLDP on, or a local **View Only** account on your UniFi controller.
+For a first look without either, [try the demo](#try-it-without-a-network).
+
 The log ends with a setup code. Open `http://<this host>:8113/setup`, enter
 the code, and choose a password; sign-in is on from then.
 [docs/deployment.md](docs/deployment.md) covers the rest: the services and
@@ -52,16 +56,19 @@ it, in the `data` volume.
 
 ### Run from a checkout
 
-A checkout gives you the CLI and an editable install:
+A checkout gives you the CLI and an editable install. You need Git and
+[uv](https://docs.astral.sh/uv/):
 
 ```sh
+git clone https://github.com/dsmorgan/patchbay.git
+cd patchbay
 uv sync --locked --extra web
 cp .env.example .env                          # fill in the tools you already run
-patchbay poll                                 # run every configured collector
-patchbay show devices|links|subnets|vlans|endpoints
-patchbay web                                  # dashboard on :8080 (the app default)
-patchbay backup patchbay-backup.db            # consistent, private copy of the database
-patchbay pin-ips                              # plan LibreNMS IP overrides from DNS; --apply writes them
+uv run patchbay poll                          # run every configured collector
+uv run patchbay show devices                  # or links, subnets, vlans, endpoints
+uv run patchbay web                           # dashboard on :8080 (the app default)
+uv run patchbay backup patchbay-backup.db     # consistent, private copy of the database
+uv run patchbay pin-ips                       # plan LibreNMS IP overrides from DNS; --apply writes them
 ```
 
 Same code either way — the difference is what runs it. The container starts
@@ -87,12 +94,12 @@ button and `patchbay poll` run the same cycle.
 `patchbay demo` writes a fictional network — two switches, a firewall,
 hypervisors and guests, APs, an inferred unmanaged switch, drift findings, a
 day of traffic — into `demo.db`. Nothing in it is real and no credentials are
-needed:
+needed. From a [checkout](#run-from-a-checkout):
 
 ```sh
-patchbay demo                                 # writes ./demo.db
-PATCHBAY_DB=demo.db patchbay web              # dashboard on :8080
-PATCHBAY_DB=demo.db patchbay snapshot         # one self-contained HTML file
+uv run patchbay demo                          # writes ./demo.db
+PATCHBAY_DB=demo.db uv run patchbay web       # dashboard on :8080
+PATCHBAY_DB=demo.db uv run patchbay snapshot  # one self-contained HTML file
 ```
 
 With Docker and nothing else installed, one command does the same in a
@@ -306,20 +313,12 @@ the map. Only a declaration can say where such a port leads.
 
 ## Roadmap
 
-The next goal is 1.0: a one-step install with managed upgrades
-([#311](https://github.com/dsmorgan/patchbay/issues/311)). The first four
-phases of the
-[install and lifecycle plan](docs/plan/install-lifecycle.md) are built and
-released: one stack file that you never edit, with engines that patchbay sets
-up, upgrade checks inside the image, devices and their credentials on
-**Settings** with a setup wizard, and a Podman path through Quadlet units. A
-[slide deck](https://dsmorgan.github.io/patchbay/plan/install-lifecycle.html)
-draws the architecture today, at the target, and at the north star. Before 1.0
-ships, a hand run of a new install on Podman 5 and a rootful install, the
-upgrade baseline ([#441](https://github.com/dsmorgan/patchbay/issues/441)),
-and the findings of the
-[plan review](https://github.com/dsmorgan/patchbay/issues/499) are left. After
-1.0, native config backup and native SNMP collection replace the engines.
+0.51.0 is the next release, and 0.52.0 follows it and removes the code for
+upgrades from releases before 0.49.0. When patchbay is feature complete for 1.0,
+0.90.0 is the release candidate, which gets fixes only, and 1.0 follows it. The
+[1.0 milestone](https://github.com/dsmorgan/patchbay/milestone/1) lists the
+open work. After 1.0, the plan is for native config backup and native SNMP
+collection to replace the engines.
 
 For the earlier phases and their status, see the
 [phased roadmap](docs/architecture.md#phased-roadmap).
