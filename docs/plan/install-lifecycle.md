@@ -218,7 +218,8 @@ The new image then does the following by itself:
 
 1. Reads the release that last migrated the database, and refuses a move
    that ADR-0006 doesn't support. It names the release to install instead.
-2. Takes a consistent backup into `/data/backups`, and keeps the last three.
+2. Takes a consistent backup into `/data/backups`, and keeps the last three and
+   the newest from before a minor upgrade.
 3. Migrates. If the migration fails, it restores the backup and exits with
    the reason.
 4. Fixes file modes.
