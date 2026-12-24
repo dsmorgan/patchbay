@@ -15,5 +15,5 @@
     {% elif b.state.href %}<a href="{{ b.state.href }}">{{ b.state.fix }}</a>{% endif %}</li>
   {% endfor %}
 </ul>
-{% if shown | rejectattr("1.state.state", "equalto", "ok") | list %}<p class="help">{% if trying %}This step shows the next try by itself. Without JavaScript, reload the page.{% else %}Reload this page to see the newest try.{% endif %} {% if setup_said != "login" %}The engine tries a new or changed login within a minute or so. It tries one device at a time, so while others wait, that can take 5 minutes or more.{% endif %}</p>{% endif %}
+{% if shown | rejectattr("1.state.state", "equalto", "ok") | list %}<p class="help">{% if trying %}This step shows the next try by itself.<noscript> Without JavaScript, reload the page.</noscript>{% else %}Reload this page to see the newest try.{% endif %} {% if setup_said != "login" %}The engine tries a new or changed login within a minute or so. It tries one device at a time, so while others wait, that can take 5 minutes or more.{% endif %}</p>{% endif %}
 {% endif %}

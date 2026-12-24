@@ -43,11 +43,8 @@ def test_next_does_not_drop_a_controller_that_was_only_tested(client, stack, uni
     assert r.status_code == 303 and r.headers["location"] == wizard.path("finish")
 
 
-def test_skip_and_a_saved_controller_go_on_without_asking(client, stack, unifi):
-    page = connect(client, unifi, go="test").text
-    nav = forms(page, CONTROLLER)[0]
-    assert client.post(CONTROLLER, headers=SAME,
-                       data=nav.filled(("go", "skip"))).status_code == 303
+def test_a_saved_controller_goes_on_without_asking(client, stack, unifi):
+    connect(client, unifi, go="test")
     send(client, client.get(CONTROLLER).text, address=unifi.url, user=USER, password=PASSWORD)
     nav = forms(client.get(CONTROLLER).text, CONTROLLER)[0]
     assert "unsaved" not in nav.fields
@@ -274,3 +271,16 @@ def test_a_400_suggests_https_only_when_it_says_so(url, body, suggests):
     said = source_check.explain("unifi", error, "UniFi")
     assert ("https://" in said) is suggests
     assert ("refused the credential" in said) is not suggests
+
+
+def test_your_own_librenms_leads_the_offers_when_the_stack_runs_no_engine():
+    from patchbay import source_kinds, source_view
+
+    kinds = [{"name": n, "title": n, "kind": k, "here": False} for n, k in
+             (("opnsense", source_kinds.FIREWALL), ("librenms", source_kinds.MONITORING))]
+    own = source_view.offers(kinds, stack_monitor=False)
+    assert own[0]["kinds"][0]["name"] == "librenms" and own[0]["adds"].endswith("Start here.")
+    stack = source_view.offers(kinds)
+    assert stack[-1]["kinds"][0]["name"] == "librenms" and "Start here" not in stack[-1]["adds"]
+    kinds[1]["here"] = True         # once it is added, nothing says to start with it
+    assert all("Start here" not in o["adds"] for o in source_view.offers(kinds, stack_monitor=False))

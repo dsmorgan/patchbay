@@ -206,7 +206,7 @@ def test_the_whole_way_through(client, stack):
     assert r.headers["location"] == wizard.path("neighbors")
     page = client.get(wizard.path("neighbors"))
     assert page.status_code == 200 and "Discovered neighbors" in page.text
-    r = client.post(wizard.path("neighbors"), headers=SAME, data={"go": "skip"})
+    r = client.post(wizard.path("neighbors"), headers=SAME, data={"go": "next"})
     assert r.headers["location"] == wizard.path("finish")
     assert _wizard(stack.path)["steps"] == {"device": "done", "neighbors": "skipped"}
     # 4. the last screen
@@ -235,7 +235,7 @@ def test_the_whole_way_through(client, stack):
 
 def test_you_can_skip_everything_and_come_back(client, stack):
     for step, following in (("device", "neighbors"), ("neighbors", "finish")):
-        r = client.post(wizard.path(step), headers=SAME, data={"go": "skip"})
+        r = client.post(wizard.path(step), headers=SAME, data={"go": "next"})
         assert r.headers["location"] == wizard.path(following)
     # skipping the last screen leaves it open
     r = client.post(wizard.path("finish"), headers=SAME, data={"go": "skip"})
@@ -431,3 +431,46 @@ def test_stopping_setup_twice_or_after_finishing_changes_nothing(tmp_path):
         assert wizard.dismiss(c) and wizard.dismiss(c)
         assert not wizard.pending(c) and wizard.read(c).dismissed
         assert wizard.finish(c) and not wizard.dismiss(c)
+
+
+# --- what a new user reads and does not have to do (#727) ------------------------------------
+
+def test_next_is_the_only_way_on_and_an_old_tab_still_works(client, stack):
+    for step in ("device", "neighbors"):
+        page = client.get(wizard.path(step)).text
+        assert "Skip this screen" not in page and 'value="skip"' not in page
+    assert "Skip for now" in client.get(wizard.path("finish")).text
+    # a tab from before the button went
+    r = client.post(wizard.path("device"), headers=SAME, data={"go": "skip"})
+    assert r.status_code == 303 and r.headers["location"] == wizard.path("neighbors")
+    assert _wizard(stack.path)["steps"] == {"device": "skipped"}
+    r = client.post(wizard.path("neighbors"), headers=SAME, data={"go": "skip", "unsaved": "yes"})
+    assert r.status_code == 200 and "Next without the device" in r.text
+
+
+def test_an_empty_neighbors_list_polls_by_itself_only_once_there_is_a_switch(client, stack, monkeypatch):
+    calls = []
+    monkeypatch.setattr(_web(), "_run_poll", lambda source=None: calls.append(source) or [])
+    page = client.get(wizard.path("neighbors")).text
+    assert 'id="looking"' not in page and "a few minutes" not in page
+    client.post("/settings/devices/credential", headers=SAME, data=CREDENTIAL)
+    client.post("/settings/devices/add", headers=SAME, data=DEVICE)
+    page = " ".join(client.get(wizard.path("neighbors")).text.split())
+    assert 'id="looking"' in page and "within a few minutes of the add" in page
+    assert calls == []          # a GET never polls
+    with db.connect(stack.path) as c:
+        c.execute("INSERT INTO devices (name, source) VALUES ('core1', 'librenms')")
+        c.execute("INSERT INTO links (a_device, a_interface, b_device, b_interface, source, "
+                  "last_seen) VALUES ('core1', 'Gi0/1', 'sw9.example.net', '?', 'lldp', ?)",
+                  (db.now(),))
+        c.commit()
+    page = client.get(wizard.path("neighbors")).text
+    assert "sw9" in page and 'id="looking"' not in page and "a few minutes of the add" not in page
+
+
+def test_reload_advice_is_only_for_a_browser_without_javascript():
+    from pathlib import Path
+
+    for name in ("wizard.html", "_backup_states.html", "_neighbor_suggestions.html"):
+        text = (Path(_web().__file__).parent / "templates" / name).read_text()
+        assert text.count("Without JavaScript, reload") == text.count("<noscript> Without JavaScript, reload") == 1
