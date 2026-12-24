@@ -128,7 +128,10 @@
           {%- elif r.state == "missing" %}{{ chipped("incomplete: patchbay doesn't poll it") }}
           {%- else %}{{ chipped("can't be read: enter it again") }}{% endif %}</td>
         <td class="wrap" data-l="Certificate check">{% if r.unchecked %}<span class="warn">{{ r.check }}</span>{% else %}{{ r.check }}{% endif %}</td>
-        <td class="wrap" data-l="Last poll">{% if r.state == "unused" %}{{ chipped("not in use: the plugin isn't installed, didn't load, or declares no settings. Its settings stay until you delete them") }}
+        <td class="wrap" data-l="Last poll">{% if r.state == "unused" %}{{ chipped("settings not in use: " ~ {
+            "gone": "the plugin isn't installed, or didn't load. Install or fix it, or delete them",
+            "none": "the plugin declares no settings. They stay until you delete them",
+            "built in": "patchbay has this source built in now. Delete them, then add the source"}[r.idle]) }}
           {%- else %}{{ last_poll(r.poll) }}{% endif %}</td>
         {% if notes %}<td class="note muted" data-l="Note">{{ r.note }}</td>{% endif %}
         <td class="acts">{% if r.editable %}<button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.title }}">Edit</button>{% endif %}

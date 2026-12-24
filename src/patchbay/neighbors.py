@@ -444,7 +444,8 @@ def _ports_agree(ports: list[tuple[str, tuple[str, ...]] | None], named: bool) -
 def _second_names(heard: dict[str, dict[str, Any]], behind: Iterable[sqlite3.Row]) -> None:
     """Mark a neighbor that may be the switch it is behind, under another name
     (`second_of`, that switch's name; #696): the only one on the port whose
-    far-end port agrees with the switch's, and neither a phone nor an ESXi host."""
+    far-end port agrees with the switch's, with no cable of its own, and neither a
+    phone nor an ESXi host."""
     ports: dict[tuple[str, str], dict[str, str]] = {}
     for r in behind:
         key, via = identity(r["neighbor"]), identity(r["via"])
@@ -457,8 +458,10 @@ def _second_names(heard: dict[str, dict[str, Any]], behind: Iterable[sqlite3.Row
     for (device, port), there in ports.items():
         for key, via in there.items():
             # not where the flood guard kept its cable
-            if len(there) == 1 and {"device": device, "port": port,
-                                    "behind": via} in heard[key]["seen"]:
+            # or that has a cable of its own somewhere else (#730)
+            if (len(there) == 1 and not heard[key]["cables"]
+                    and {"device": device, "port": port,
+                         "behind": via} in heard[key]["seen"]):
                 heard[key]["second_of"] = via
 
 

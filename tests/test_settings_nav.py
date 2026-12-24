@@ -261,7 +261,7 @@ def test_the_state_from_freshness_and_backups():
     assert got["sources"] == {"text": "1 of 3 polling well", "problems": 2, "tone": "warn"}
     assert got["devices"]["text"] == "2 devices, 1 not in the engine, 3 suggested"
     assert got["snmp"]["tone"] == "warn"
-    assert got["backups"]["text"] == "last backup failed"
+    assert got["backups"]["text"] == "last scheduled backup failed"
     assert got["access"]["text"] == "sign-in on, MCP token set"
     assert got["file"]["text"] == "the file matches"
     got = nav.states({**base, "ages": {"librenms": 3}, "backups": {"mode": "off"}})

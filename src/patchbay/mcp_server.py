@@ -389,7 +389,7 @@ class SilencedItem(AlertItem):
 
 
 class AlertEvent(BaseModel):
-    at: str
+    at: str | None
     event: str = Field(description="raised, active, cleared, notified, silenced, "
                        "delivery_failed, or rebooted (a device restarted)")
     rule: str
@@ -1316,8 +1316,8 @@ class Unpinned(BaseModel):
 
 class PinRefusal(BaseModel):
     status: int | None = Field(description="LibreNMS's HTTP status: 401 or 403")
-    since: str = Field(description="When LibreNMS last refused a write (UTC, ISO 8601)")
-    next_try: str = Field(description="When a poll next tries a write (UTC, ISO 8601); "
+    since: str | None = Field(description="When LibreNMS last refused a write (UTC, ISO 8601)")
+    next_try: str | None = Field(description="When a poll next tries a write (UTC, ISO 8601); "
                             "a Sync on Ops or pin-ips --apply tries at once")
     waiting: list[str] = Field(description="The LibreNMS devices waiting for a pin")
     reason: str
@@ -1782,7 +1782,8 @@ class ConfigChange(BaseModel):
     previous: str | None = Field(
         description="The revision it changed from; null for a device's first "
                     "capture, a baseline rather than a change")
-    at: str = Field(description="When it was taken (UTC)")
+    at: str | None = Field(description="When it was taken (UTC); null for a time "
+                           "that isn't a date")
     message: str | None
     author: str | None
     lines_added: int | None = Field(

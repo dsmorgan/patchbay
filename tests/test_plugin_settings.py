@@ -349,6 +349,11 @@ def test_without_sign_in_an_import_sets_a_plugin_up(path, client, use, clean_env
     assert "data-inputs" not in client.get("/settings/sources").text.split('id="sources"')[1]
 
 
+def words(markup):
+    """What a reader sees of a piece of a page."""
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", markup)).split())
+
+
 # --- a plugin that declares nothing --------------------------------------------------------
 
 def test_a_plugin_that_declares_nothing_needs_no_settings(opened, client, use):
@@ -366,6 +371,23 @@ def test_a_plugin_that_declares_nothing_needs_no_settings(opened, client, use):
     assert '<template data-kind="example-plain"' not in body
     r = client.post("/settings/source", json={"source": "example-plain", "id": None, "inputs": {}})
     assert r.status_code == 400 and "declares no" in r.text
+
+
+def test_a_plugin_that_stopped_declaring_settings_is_not_called_missing(opened, client, use):
+    use(ExampleIpam)
+    saved(client, tenant="red")
+
+    class Plain:
+        name, title = NAME, "Example IPAM"
+        contract_version, settings_fields = 4, ()
+
+        def collect(self, settings, conn):
+            return ""
+    use(Plain())
+    row = re.search(rf'<tr class="row" id="row-{NAME}".*?</tr>',
+                    client.get("/settings/sources").text, re.S)[0]
+    assert "tenant: red" in row and "settings not in use the plugin declares no settings" in words(row)
+    assert "installed" not in row
 
 
 # --- what a form refuses ----------------------------------------------------------------------
@@ -564,7 +586,8 @@ def test_a_removed_plugin_keeps_its_settings_until_someone_deletes_them(
     body = client.get("/settings/sources").text
     row = re.search(rf'<tr class="row" id="row-{NAME}".*?</tr>', body, re.S)[0]
     assert "tenant: red" in row and URL in row
-    assert "not in use" in row and 'data-do="delete"' in row and 'data-do="edit"' not in row
+    assert "settings not in use the plugin isn't installed" in words(row)
+    assert 'data-do="delete"' in row and 'data-do="edit"' not in row
     for where, text in everything(opened, client, tmp_path, capsys).items():
         assert TOKEN not in text, where
     r = save(client, address="https://evil.example.net")
@@ -1122,7 +1145,8 @@ def test_a_plugins_entry_is_readable_once_patchbay_builds_it_in(
         assert TOKEN not in text, where
     page = client.get("/settings/sources").text
     row = re.search(rf'<tr class="row" id="row-{NAME}".*?</tr>', page, re.S)[0]
-    assert "tenant: red" in row and "not in use" in row
+    assert "tenant: red" in row
+    assert "settings not in use patchbay has this source built in now" in words(row)
     # the plugin's row goes first, and then the built-in source can be added
     assert save(client, address="fw1.example.net", key="k").status_code in (400, 409)
     rid = re.search(r'data-id="([^"]*)"', row)[1]

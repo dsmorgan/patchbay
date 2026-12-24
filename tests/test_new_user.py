@@ -281,7 +281,7 @@ def test_settings_counts_back_up_now_as_the_last_backup():
     assert card({"backups": old})["text"] == "last backup 0 min ago"
     assert card({"backups": {**old, "tried": False, "ago_text": None}})["text"] \
         == "last backup 0 min ago"
-    assert card({"backups": {**old, "ok": False}})["text"] == "last backup failed"
+    assert card({"backups": {**old, "ok": False}})["text"] == "last scheduled backup failed"
 
 
 def test_the_backup_card_takes_the_newest_backup_of_any_kind(backup_client, conn):

@@ -194,6 +194,17 @@ def test_which_neighbor_may_be_the_switch_itself(net, mid_port, others, platform
     assert {n for n, i in got.items() if i.get("second_of")} == marked
 
 
+def test_a_neighbor_with_its_own_cable_is_not_the_switch_itself(net):
+    device(net, "mid1", "switch", ("gigabitEthernet 1/0/1",))
+    hear(net, UP, ("mid1", *MID[1:]), EDGE)
+    hear(net, "1/1/5", ("edge1", "Gi0/2", "lldp"))
+    normalize(net)
+    edge = listed(net)["edge1"]
+    assert {"device": "sw2", "port": UP, "behind": "mid1"} in edge["seen"]
+    assert [c["port"] for c in edge["cables"]] == ["1/1/5"]
+    assert not edge.get("second_of")
+
+
 def test_the_page_says_that_it_may_be_the_switch_itself(engine, signed_in):
     from tests.test_devices import V2C, form_credential
     form_credential(signed_in, V2C)

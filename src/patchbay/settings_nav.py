@@ -509,7 +509,7 @@ def _polling(v: Mapping[str, Any]) -> dict[str, Any]:
 def _backups(v: Mapping[str, Any]) -> dict[str, Any]:
     b = v.get("backups") or {}
     if b.get("tried") and not b.get("ok"):
-        return _state("last backup failed", 1, "warn")
+        return _state("last scheduled backup failed", 1, "warn")
     if b.get("mode") == "off":
         return _state("scheduled backups off", 1, "warn")
     if b.get("newest_ago") or b.get("tried"):

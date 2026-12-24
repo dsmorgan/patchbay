@@ -85,10 +85,14 @@ def split_mgmt(stored: str | None) -> tuple[str | None, str | None]:
 
 
 def iso_utc(ts: float | None) -> str | None:
-    """Epoch seconds as UTC ISO 8601, or None."""
-    if ts is None:
+    """Epoch seconds as UTC ISO 8601, or None. Also None for a value that can't
+    be such a time, such as a plugin's milliseconds (#730)."""
+    try:
+        if ts is None or ts < 0:
+            return None
+        return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
-    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
 
 
 def _colons(m: str) -> str:
