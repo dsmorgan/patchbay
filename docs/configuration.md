@@ -1514,10 +1514,10 @@ different models, such as `powerconnect`. Then look the device up in
 [Oxidized's list of supported systems](https://github.com/ytti/oxidized/blob/master/docs/Supported-OS-Types.md),
 and enter the name in its **oxidized model** column.
 
-**With `netgear` or `tplink`, check where the login lands.** It must land in
-privileged mode (a prompt that ends in `#`), or have an
-[enable password](#enable-passwords). Otherwise the backup can look fine and
-hold only an error message.
+With `netgear` or `tplink`, the login must sign in straight at a prompt that
+ends in `#`. If it doesn't, set an [enable password](#enable-passwords) on the
+switch and on the login. Otherwise the backup can look fine and hold only an
+error message.
 
 ### Config history from the engine's files
 
