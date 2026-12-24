@@ -215,6 +215,16 @@ def test_setup_post_needs_to_say_where_it_came_from(client, stack):
     assert _setup(client, code, headers={"Sec-Fetch-Site": "same-origin"}).status_code == 303
 
 
+def test_a_too_large_setup_form_is_refused(client, stack):
+    """#701: anyone can post it, so only so much of it is read."""
+    code = _code(stack)
+    r = _setup(client, code, "x" * auth.AUTH_FORM_MAX)
+    assert r.status_code == 413 and "the form is too large" in r.text
+    assert access.HASH_KEY not in _state(stack)
+    longest = "\U0001F511" * access.MAX_LENGTH
+    assert _setup(client, code, longest).headers["location"] == "/setup/wizard"
+
+
 def test_wrong_codes_meet_the_sign_in_brake(client, stack, monkeypatch):
     monkeypatch.setattr(auth, "LOGIN_DELAY", 0.15)
     monkeypatch.setattr(auth, "_login_next_slot", 0.0)

@@ -202,6 +202,7 @@ class Upload:
         except (ValueError, TypeError):
             raise Refused("The upload isn't the setup page's form.") from None
         self.length = length
+        self.received = 0               # bytes of the body that have arrived
         self.verified = False
         self._fed = 0                   # bytes fed, counted until the code is right
         self.db_path = os.path.abspath(db_path)

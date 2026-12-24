@@ -896,6 +896,27 @@ def test_the_code_step_takes_a_small_form_from_this_site_in_setup_mode(new):
         assert _code_step(c, code).status_code in (401, 403)
 
 
+def test_the_restores_addresses_lead_to_the_setup_page(new):
+    """#701: both only take a form, and opened as addresses answered 405."""
+    new.start()
+    with _client() as c:
+        for path in ("/setup/restore", "/setup/restore/code"):
+            r = c.get(path, follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"] == "/setup"
+
+
+def test_a_refusal_after_the_whole_upload_ends_at_once(tmp_path, new, monkeypatch):
+    """#701: nothing is left to read, so the answer isn't held open for the
+    seconds that a stalled upload gets."""
+    code = new.start()
+    monkeypatch.setattr(setup_restore, "IDLE", 20.0)
+    with _client() as c:
+        started = time.monotonic()
+        r = _post(c, code, b"", None)
+        assert r.status_code == 400 and "Choose the backup" in r.text
+        assert "connection" not in r.headers and time.monotonic() - started < 10
+
+
 @pytest.fixture()
 def server(new):
     """The app on a real socket, as `patchbay web` runs it."""

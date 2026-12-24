@@ -285,9 +285,10 @@ ALLOWED_WRITE_CALLS = Counter({
     # signed-in Polling switch on Settings, and the restore step's pause of a
     # device that it added again (the tests at the end)
     ("devices.py", "client.patch"): 1,
-    # reads the setup page's upload of a backup (#360): the request's own
-    # body, which sends nothing
-    ("auth.py", "request.stream"): 2,             # the setup page's upload, and its code form (#684)
+    # read a request's own body, which sends nothing: the setup page's upload of
+    # a backup (#360), and the bounded read of its code form and of the sign-in
+    # and setup forms (#684, #701)
+    ("auth.py", "request.stream"): 2,
 })
 
 

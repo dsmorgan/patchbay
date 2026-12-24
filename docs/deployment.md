@@ -1726,7 +1726,9 @@ example because a restart made a new code in the meantime. It keeps no byte of
 the backup and says nothing about the install until the code is right. After a
 wrong one, or for an upload that is too large, it sends the page that says so,
 throws away at most the next 64 MiB for at most 10 seconds, so that the page
-arrives, and ends the connection. It waits at most 30 seconds for the code, and
+arrives, and ends the connection. An upload with more than that left to send,
+such as a backup over 4 GiB, is cut off before the page can answer: the
+browser shows its own connection error instead. Open `/setup` again. It waits at most 30 seconds for the code, and
 an upload that sends nothing for a minute stops. The upload goes to a private file
 (mode 600) in the data directory, never to `/tmp`, and patchbay removes it
 when it is done, whatever the outcome. The key file isn't written anywhere but

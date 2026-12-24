@@ -222,6 +222,33 @@ def test_login_queue_turns_away_when_full(clean_env, fresh_login_queue):
     assert r.headers["location"] == "/vlans" and hashed
 
 
+def _password_client(clean_env, password):
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password(password))
+    return _client(clean_env)
+
+
+def test_a_too_large_sign_in_form_is_refused(clean_env, fresh_login_queue):
+    """#701: anyone can post it, so only so much of it is read."""
+    c = _password_client(clean_env, "pw")
+    big = "password=pw&next=" + "x" * auth.AUTH_FORM_MAX
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    # by its Content-Length, and while it arrives when it doesn't say
+    for content in (big, iter([big[:40000].encode(), big[40000:].encode()])):
+        r = c.post("/login", content=content, headers=headers)
+        assert r.status_code == 413 and "the form is too large" in r.text
+        assert 'type="password"' in r.text and auth.SESSION_COOKIE not in r.cookies
+    assert auth._login_next_slot == 0.0                  # and it takes no turn
+
+
+def test_the_longest_sign_in_form_still_signs_in(clean_env, fresh_login_queue):
+    password = "\U0001F511" * 256
+    c = _password_client(clean_env, password)
+    nxt = "/find?q=" + "%20" * 5000
+    r = c.post("/login", data={"password": password, "next": nxt})
+    assert r.status_code == 303 and r.headers["location"] == nxt
+
+
 def test_password_rotation_ends_sessions(clean_env):
     c = _client(clean_env, PATCHBAY_AUTH="password",
                 PATCHBAY_PASSWORD_HASH=auth.hash_password("old"))
