@@ -477,6 +477,9 @@ def _plugin_rows(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[st
             "others": [f"{f.label if f else k}: {declared.show(f, v)}" for f, k, v in shown
                        if (f or not fields) and not isinstance(f, declared.Address)],
             "unused": [k for f, k, _ in shown if not f] if fields else [],
+            # why none of them is in use
+            "idle": "" if fields else "none" if fields == () else
+                    "built in" if name in SOURCES else "gone",
             "why": settings.incomplete.get(name, ""),
             # the secrets that have a saved value, for the editor to say so
             "parts": [OWN + p for p in src.plugin_secrets(name)

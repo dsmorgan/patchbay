@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from patchbay import access, auth, db, demo, mcp_server, release
 from patchbay.config import load_settings
+from patchbay.find import iso_utc
 from patchbay.place import device_label
 
 TOKEN = "mcp-test-token-4f9c2a"
@@ -2753,6 +2754,32 @@ def test_device_reports_boot_time_and_port_last_change(mcp_client, demo_db):
         changed, timezone.utc).isoformat(timespec="seconds")
     page = mcp_client.get("/device/core1").text
     assert "up since" in page and "the link last changed state" in page
+
+
+@pytest.mark.parametrize("bad", [
+    10 ** 15, 1.8e12, -1, -1.8e12, float("nan"), float("inf"), float("-inf"), "yesterday", b"1"])
+def test_a_time_that_cant_be_a_date_is_left_out(bad):
+    assert iso_utc(bad) is None
+
+
+def test_a_time_that_is_a_date_is_kept():
+    assert iso_utc(None) is None
+    assert iso_utc(0) == "1970-01-01T00:00:00+00:00"
+    assert iso_utc(1.8e9) == "2027-01-15T08:00:00+00:00"
+
+
+def test_times_in_milliseconds_dont_fail_the_device_tool(mcp_client, demo_db):
+    port = _first_port(mcp_client)
+    ms = db.now() * 1000
+    _seed(demo_db,
+          ("UPDATE interfaces SET last_change = ? WHERE name = ? AND device_id = "
+           "(SELECT id FROM devices WHERE name = 'core1')", (ms, port)),
+          ("UPDATE tunnels SET last_handshake = ?", (ms,)))
+    out = _call(mcp_client, "device", {"name": "core1"})
+    assert {p["name"]: p["last_change"] for p in out["ports"]}[port] is None
+    out = _call(mcp_client, "device", {"name": "fw1"})
+    assert out["tunnels"] and all(t["last_handshake"] is None for t in out["tunnels"])
+    assert out["device"]["last_seen"] is not None
 
 
 def test_device_gives_no_boot_time_while_down(mcp_client, demo_db):
