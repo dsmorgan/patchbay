@@ -318,9 +318,9 @@ def take(settings: Any, now: float | None = None) -> dict:
             raise OSError("the backup folder is inside the snapshot delivery directory, "
                           "which a sync client reads")
         with _running(directory) as alone:      # the schedule doesn't wait for Back up now
-            dest, size = _write(settings, directory, when, PREFIX)
-            if alone:
+            if alone:       # first: a leftover that fills the disk would fail every backup
                 sweep(directory)
+            dest, size = _write(settings, directory, when, PREFIX)
         result.update(ok=True, name=os.path.basename(dest), size=size)
     except (OSError, sqlite3.Error) as e:
         result["error"] = f"{type(e).__name__}: {e}"[:300]

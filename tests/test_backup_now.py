@@ -386,6 +386,23 @@ def test_a_scheduled_backup_leaves_a_running_ones_files_alone(settings):
     assert not set(slow) & set(names(settings))
 
 
+def test_a_leftover_that_fills_the_disk_doesnt_fail_the_schedule(settings, monkeypatch):
+    os.makedirs(folder(settings))
+    old = os.path.join(folder(settings), "scheduled-20261201T030000Z.db.partial")
+    open(old, "w").write("x")
+    os.utime(old, (1, 1))
+    real = db.backup
+
+    def backup(*a, **k):
+        if os.path.exists(old):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(*a, **k)
+    monkeypatch.setattr(db, "backup", backup)
+    result = sb.take(settings, at(5))
+    assert result["ok"], result["error"]
+    assert names(settings) == [result["name"]]
+
+
 def test_a_full_disk_is_refused_before_it_fills(signed_in, monkeypatch):
     c, settings = signed_in
     monkeypatch.setattr(sb.shutil, "disk_usage",
