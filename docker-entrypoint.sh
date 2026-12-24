@@ -51,8 +51,9 @@ user:
     sudo chmod 700 DATA
     sudo chmod 600 DATA/.env
 
-or by running the patchbay services as your own user: re-own the data, then
-set user: on both patchbay services in compose:
+or, with compose.app.yaml only (the engines of compose.yaml need uid 10001),
+by running the patchbay services as your own user: re-own the data, then set
+user: on both patchbay services in compose:
 
     sudo chown -R "\$(id -u):\$(id -g)" DATA
     chmod 700 DATA
