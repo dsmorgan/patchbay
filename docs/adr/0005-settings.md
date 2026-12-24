@@ -101,8 +101,8 @@ the earlier release brings back the settings from before the upgrade.
   The collector contract doesn't change. Showing their settings in the UI is
   a later decision. *Superseded by [ADR-0008](0008-plugin-contract.md): a plugin
   declares its settings, and since
-  [#717](https://github.com/dsmorgan/patchbay/issues/717) can't read them from the
-  env file.*
+  [#717](https://github.com/dsmorgan/patchbay/issues/717) one that doesn't isn't
+  loaded.*
 - patchbay stays read-only toward the network. These settings change only
   patchbay.
 

@@ -56,10 +56,9 @@ can't forget to.
 A plugin declares its settings, and patchbay draws the form, encrypts the
 secrets, and passes the values to `collect`. The rules of
 [ADR-0005](0005-settings.md) apply as they do to a built-in source. Every plugin
-declares its settings, if only to say that it has none. patchbay doesn't pass the env
-file's variables to a plugin
-([#717](https://github.com/dsmorgan/patchbay/issues/717)): a credential there is in
-plain text, and patchbay can't mask what it doesn't know about.
+declares its settings, if only to say that it has none, and doesn't read the
+environment ([#717](https://github.com/dsmorgan/patchbay/issues/717)): a credential
+there is in plain text, and patchbay can't mask what it doesn't know about.
 
 ### 5. The contract has a version
 

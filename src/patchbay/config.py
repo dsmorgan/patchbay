@@ -57,20 +57,15 @@ def environment() -> ChainMap:
     return ChainMap(process, file, access.derive(process, file))
 
 
-# What load_settings copies from the env file into os.environ, beside patchbay's
-# own variables: those that the libraries read, and the servers that they start.
-# A plugin's aren't among them, because it declares its settings (#717).
-_LIBRARIES = re.compile(
-    r"(?i:(HTTPS?|ALL|NO)_PROXY)|SSL_CERT_(FILE|DIR)|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE"
-    r"|TZ|LANG|LANGUAGE|LC_[A-Z]+|TMPDIR|TEMP|TMP|FORWARDED_ALLOW_IPS")
-
-# Variables that change what code a program runs. Someone may expect the env
-# file to set one, so the services say that it doesn't (#664). In order: Python,
-# the system's loader and C library, OpenSSL (its config can load a module), a
-# shell's start, where programs are found, and the home folder, which has
-# Python's user packages. Python's are spelled out so that PYTHONANYWHERE_TOKEN
-# isn't one. SSLKEYLOGFILE runs nothing, but it writes the keys of every TLS
-# connection to a file.
+# Variables that change what code a program runs: patchbay's own processes
+# inherit what load_settings copies from the env file, and it copies none of
+# these (#664). In order: Python, the system's loader and C library, OpenSSL
+# (its config can load a module), a shell's start, where programs are found,
+# and the home folder, which has Python's user packages. Python's are spelled
+# out so that PYTHONANYWHERE_TOKEN isn't one. SSLKEYLOGFILE
+# runs nothing, but it writes the keys of every TLS connection to a file.
+# Proxies, certificate files, and TZ are the operator's to set, so they are
+# copied. git's aren't here: the build label gives git its own environment.
 _RUNTIME = re.compile(
     r"PYTHON[A-Z0-9]*|PYTHON_.*|__PYVENV_LAUNCHER__"
     r"|LD_.*|DYLD_.*|GLIBC_TUNABLES|GCONV_PATH"
@@ -80,15 +75,15 @@ _RUNTIME = re.compile(
 
 
 def _skipped(name: str) -> bool:
-    """Whether a name in the env file is one that a service says it skips: one
-    of the above, or one that no environment can hold."""
+    """Whether load_settings leaves a name in the env file out of os.environ:
+    one of the above, or one that no environment can hold."""
     return bool(_RUNTIME.fullmatch(name)) or "=" in name or "\0" in name
 
 
 def not_copied(env: ChainMap) -> list[str]:
-    """The names in the env file that the services say they skip. One that the
-    process has too isn't listed: the process's own value counts, as for any
-    other."""
+    """The names in the env file that load_settings doesn't copy into
+    os.environ. One that the process has too isn't listed: the process's
+    own value counts, as for any other."""
     process, file = env.maps[:2]
     return [name for name in file if name not in process and _skipped(name)]
 
@@ -490,7 +485,7 @@ def _plugin_values(stored: settings_store.Stored, doc: Mapping[str, Any],
             # not in use. One that isn't installed is still set up, so its poll
             # fails (#718)
             if fields is None and name not in sources.SOURCES:
-                incomplete[name] = _not_installed()
+                incomplete[name] = _not_installed(name)
             continue
         got, wrong = plugin_settings.resolve(fields, e["settings"], credential)
         if wrong:
@@ -501,10 +496,12 @@ def _plugin_values(stored: settings_store.Stored, doc: Mapping[str, Any],
     return values, checks, unusable, incomplete, idle
 
 
-def _not_installed() -> str:
+def _not_installed(name: str) -> str:
     from .collectors import plugins         # it imports this
 
-    # which plugin didn't load isn't known: it can't say its name
+    if why := next((p["error"] for p in plugins() if p.get("refused") == name), None):
+        return f"The plugin didn't load: {why}. Fix that, or delete the source on Settings."
+    # which other plugin didn't load isn't known: it can't say its name
     what = ("isn't installed, or didn't load: Settings, under Data sources, lists the plugins"
             if any(p["error"] for p in plugins()) else "isn't installed")
     return (f"The plugin {what}. Install it again (in a container, rebuild your plugin image and "
@@ -590,8 +587,8 @@ def load_settings(*, read_db: bool = True) -> Settings:
     unreadable, so it can never drive a poll."""
     environ = environment()
     for var, value in environ.maps[1].items():
-        if ((var.startswith("PATCHBAY_") or _LIBRARIES.fullmatch(var))
-                and var not in settings_store.VARS and var not in sources.VARS
+        # for the libraries, such as a proxy. A plugin declares its settings (#717)
+        if (var not in settings_store.VARS and var not in sources.VARS
                 and not _skipped(var)):
             os.environ.setdefault(var, value)
     env = environ.get

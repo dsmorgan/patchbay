@@ -594,3 +594,11 @@ def test_an_old_mac_table_entry_leaves_a_client_on_the_gateways_wifi(pages, clea
     normalize(conn)
     assert conn.execute("SELECT device FROM endpoints WHERE hostname = 'phone2'"
                         ).fetchone()[0] == "gw1"
+
+
+@pytest.mark.parametrize("speed, stored", [(1000, 10**9), ("1000", 10**9), ("auto", None), (None, None)])
+def test_an_access_points_uplink_speed_can_be_text(conn, clean_env, fake, speed, stored):
+    """Text times a million is a very long text, and not a speed (#717)."""
+    poll(conn, clean_env, fake("self", [SW1, {**AP1, "uplink": {**AP1["uplink"], "speed": speed}}]))
+    assert conn.execute("SELECT i.speed_bps FROM interfaces i JOIN devices d ON d.id = i.device_id "
+                        "WHERE d.name = 'ap1'").fetchone()[0] == stored

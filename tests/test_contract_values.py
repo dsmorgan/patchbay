@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import math
 import re
+import sqlite3
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import alerting, attention, collectors, db, poll, release
+from patchbay import alerting, attention, collectors, db, poll, premigrate, release
 from patchbay.config import load_settings
 from tests import example_plugins as ex
 from tests.test_plugin_contract import cycle, fresh, install, plugin  # noqa: F401
@@ -62,7 +63,7 @@ NUMBERS = [
     *((_rates, "rate_history", f) for f in (
         "in_bps", "out_bps", "in_errors", "out_errors", "in_discards", "out_discards",
         "speed_bps", "ts")),
-    *((_boot, "device_boots", f) for f in ("uptime_s", "booted_at", "as_of", "ts")),
+    *((_boot, "device_boot", f) for f in ("uptime_s", "booted_at", "as_of", "ts")),
     (_tunnel, "tunnels", "last_handshake")]
 EACH_NUMBER = pytest.mark.parametrize("call, table, field", NUMBERS,
                                       ids=[f"{c.__name__}-{f}" for c, _, f in NUMBERS])
@@ -93,9 +94,14 @@ def test_a_field_that_is_a_number_takes_nothing_else(box, call, table, field):
 def test_a_number_as_text_and_none_still_work(box, call, table, field):
     for good in (None, 1, "2", " 30 ", "4.5", 1e3, "1e3"):
         call(box, field, good)
-    for c in [r[1] for r in box.execute(f"PRAGMA table_info({table})") if r[1] == field]:
-        assert {r[0] for r in box.execute(f"SELECT DISTINCT typeof({c}) FROM {table}")} <= {
-            "integer", "real", "null"}
+    if (table, field) == ("rate_history", "speed_bps"):
+        return      # it isn't stored: it only bounds the others
+    column = "seen_at" if (table, field) == ("device_boot", "ts") else field
+    # a good boot time stands beside `field`, or there would be no row
+    if table == "device_boot":
+        db.record_boot(box, "d", "acme", **{"uptime_s": 50, field: "60"})
+    found = {r[0] for r in box.execute(f"SELECT DISTINCT typeof({column}) FROM {table}")}
+    assert found and found <= {"integer", "real", "null"}
 
 
 def test_text_that_is_a_number_counts_as_one(box):
@@ -139,9 +145,19 @@ def _bad_rows(conn):
     for n in range(30):
         conn.execute("INSERT INTO rate_history (ts, device, interface, in_bps, in_errors, out_errors) "
                      "VALUES (?, 'bad1', 'p1', 'x', ?, 0.5)", (now - n * 7200, "" if n % 2 else math.inf))
+    # rows that no prune would ever find old
+    for n, ts in enumerate(BAD_TIMES):
+        conn.execute("INSERT INTO rate_history (ts, device, interface, in_errors, out_errors) "
+                     "VALUES (?, 'bad1', 'p2', 1, 1)", (ts,))
+        conn.execute("INSERT INTO device_boot (device, source, ref, as_of, booted_at, seen_at) "
+                     "VALUES ('bad1', 'acme', ?, 1, 1, ?)", (n, ts))
+        conn.execute("INSERT INTO alert_events (ts, event, key, rule, category, severity, text, href) "
+                     "VALUES (?, 'rebooted', 'k', 'rebooted', 'device', 'info', 't', '/')", (ts,))
+    conn.execute("DELETE FROM app_state WHERE key = ?", (db.NUMBERS_REPAIRED,))
     conn.commit()
 
 
+BAD_TIMES = ("2026-12-24T10:00:00Z", 1.8e18, math.inf, -1e300)
 PAGES = ("/", "/alerts", "/ports", "/device/bad1", "/topology", "/routed", "/ops")
 
 
@@ -151,8 +167,10 @@ def test_an_upgrade_repairs_what_is_stored(clean_env, tmp_path):
     conn = fresh(tmp_path / "test.db")
     _bad_rows(conn)
     client = TestClient(web.app, raise_server_exceptions=False)
+    db.set_state(conn, db.NUMBERS_REPAIRED, "1")
+    conn.commit()
     assert client.get("/ports").status_code == 500      # so the rows are bad enough
-    db.set_state(conn, release.STATE_KEY, "0.49.0")
+    conn.execute("DELETE FROM app_state WHERE key = ?", (db.NUMBERS_REPAIRED,))
     conn.commit()
     db.init(conn)
     assert {p: client.get(p).status_code for p in PAGES} == dict.fromkeys(PAGES, 200)
@@ -161,17 +179,113 @@ def test_an_upgrade_repairs_what_is_stored(clean_env, tmp_path):
                               ).fetchall()[1]) == (10 ** 9, None)
     assert {tuple(r) for r in conn.execute("SELECT in_bps, in_errors, out_errors FROM rate_history")
             } == {(None, None, 0.5)}
+    assert not conn.execute("SELECT 1 FROM device_boot UNION ALL SELECT 1 FROM alert_events").fetchone()
     assert db.repair_numbers(conn) == 0
 
 
 def test_alerting_survives_a_bad_row_that_is_stored(clean_env, tmp_path):
-    """Also without an upgrade: something else can write the database."""
+    """Once the upgrade has repaired it."""
     conn = fresh(tmp_path / "test.db")
     _bad_rows(conn)
     with pytest.raises(TypeError):
         attention.attention_items(conn, load_settings())
+    db.init(conn)
     alerting.run(conn, load_settings())
     attention.attention_items(conn, load_settings())
+
+
+def test_the_repair_runs_once_and_again_only_if_it_was_locked_out(tmp_path, monkeypatch):
+    path = tmp_path / "test.db"
+    conn, ran = fresh(path), []
+    real = db.repair_numbers
+    monkeypatch.setattr(db, "repair_numbers", lambda c: ran.append(1) or real(c))
+    db.init(conn)
+    assert ran == []            # a new database has the marker already
+    _bad_rows(conn)
+    conn.execute("PRAGMA busy_timeout = 0")
+    other = sqlite3.connect(path)
+    other.execute("BEGIN IMMEDIATE")
+    db._repair_once(conn)
+    assert ran == [] and not db.get_state(conn, db.NUMBERS_REPAIRED)
+    other.rollback()
+    for _ in range(3):
+        db.init(conn)
+    assert ran == [1] and db.repair_numbers(conn) == 0
+
+
+def test_the_backup_before_an_upgrade_is_from_before_the_repair(clean_env, tmp_path):
+    path = tmp_path / "test.db"
+    conn = fresh(path)
+    _bad_rows(conn)
+    db.set_state(conn, release.STATE_KEY, "0.49.0")
+    conn.commit()
+    conn.close()
+    assert premigrate.prepare(str(path), "web") is None
+    (backup,) = premigrate.listing(str(tmp_path / "backups"))
+    found = [sqlite3.connect(p).execute(
+        "SELECT (SELECT COUNT(*) FROM rate_history WHERE typeof(ts) = 'text'), (SELECT COUNT(*) "
+        "FROM app_state WHERE key = 'numbers_repaired')").fetchone() for p in (backup, path)]
+    assert found == [(1, 0), (0, 1)]
+
+
+def test_a_repair_that_fails_leaves_no_marker(tmp_path, monkeypatch):
+    conn = fresh(tmp_path / "test.db")
+    _bad_rows(conn)
+    monkeypatch.setattr(db, "repair_numbers", lambda c: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        db.init(conn)
+    assert not db.get_state(conn, db.NUMBERS_REPAIRED)
+
+
+# --- times ------------------------------------------------------------------------------
+
+TIMES = [n for n in NUMBERS if n[2] in ("last_change", "ts", "last_handshake", "booted_at", "as_of",
+                                        "uptime_s")]
+
+
+@pytest.mark.parametrize("call, table, field", TIMES, ids=[f"{c.__name__}-{f}" for c, _, f in TIMES])
+def test_a_time_is_in_seconds(box, call, table, field):
+    n = box.total_changes
+    for bad in (1.8e18, 1_800_000_000 * 10 ** 9, "1e300", -1e300):
+        with pytest.raises(ValueError, match=rf"\b{field} must be in seconds"):
+            call(box, field, bad)
+    assert box.total_changes == n
+
+
+@pytest.mark.parametrize("call, field", [(_rates, "ts"), (_boot, "ts"), (_boot, "booted_at"),
+                                         (_boot, "as_of")])
+def test_a_time_that_says_when_isnt_in_the_future(box, call, field):
+    """No prune would find such a sample old, and it would keep a canary alert."""
+    n = box.total_changes
+    for bad in (db.now() * 1000, db.now() + 2 * 86400):
+        with pytest.raises(ValueError, match=rf"\b{field} must be in seconds, .* in the future"):
+            call(box, field, bad)
+    assert box.total_changes == n
+    call(box, field, db.now() + 3600)       # a clock that is ahead
+
+
+def test_a_built_in_sources_time_that_is_out_of_range_is_unknown(box):
+    db.upsert_interface(box, device_id=1, name="p", source="librenms", last_change=1.8e18)
+    db.save_tunnels(box, device="d", source="opnsense", type_="vpn",
+                    rows=[{"name": "t", "last_handshake": 1e300}])
+    assert db.record_boot(box, "d", "librenms", uptime_s=1e300) is None
+    assert box.execute("SELECT last_change FROM interfaces").fetchone()[0] is None
+    assert box.execute("SELECT last_handshake FROM tunnels").fetchone()[0] is None
+
+
+@pytest.mark.parametrize("at", [1.8e12, db.TIME_MAX, -db.TIME_MAX])
+def test_the_pages_show_any_time_that_passes(clean_env, tmp_path, at):
+    from patchbay import web
+
+    conn = fresh(tmp_path / "test.db")
+    dev = db.upsert_device(conn, name="bad1", source="acme", role="switch", status="up")
+    db.upsert_interface(conn, device_id=dev, name="p1", source="acme", oper_status="down",
+                        last_change=at)
+    db.save_tunnels(conn, device="bad1", source="acme", type_="vpn",
+                    rows=[{"name": "t", "last_handshake": at}])
+    conn.commit()
+    client = TestClient(web.app, raise_server_exceptions=False)
+    assert {p: client.get(p).status_code for p in PAGES} == dict.fromkeys(PAGES, 200)
 
 
 # --- statuses ---------------------------------------------------------------------------
@@ -206,6 +320,9 @@ def test_a_built_in_source_maps_a_word_it_doesnt_know(box):
     assert [device(w) for w in ("Up", "notResponding", "disabled", "heartbeat_missed", "x", 7)] == [
         "up", "notResponding", "disabled", "heartbeat_missed", "unknown", "unknown"]
     assert [port(w) for w in ("UP", "lowerlayerdown", "wedged")] == ["up", "lowerLayerDown", "unknown"]
+    # an empty one says nothing, so what is stored stays
+    port("down")
+    assert [port(w) for w in ("", " ")] == ["down", "down"]
 
 
 def test_every_word_that_a_built_in_source_keeps_has_a_rule(conn):
@@ -331,8 +448,8 @@ def test_an_address_managers_record_wins_whichever_came_first(conn, first, dns_n
     ipam = _book(ipam_name, "ipam", hostname="nas")
     if first != "both":
         cycle(conn, dns if first == "dns" else ipam)
-    for _ in range(2):      # a source's kind counts from its second poll
-        cycle(conn, *sorted((dns, ipam), key=lambda c: c.name))
+    lines = cycle(conn, dns, ipam)      # also at the first poll of both
+    assert "conflict" not in " ".join(lines)
     # whole: the MAC and the description aren't the address manager's
     assert _owner(conn) == [(ipam_name, "nas", None, None)]
     # one that the address manager drops goes back to the other
@@ -340,6 +457,53 @@ def test_an_address_managers_record_wins_whichever_came_first(conn, first, dns_n
     cycle(conn, dns, ipam)
     cycle(conn, dns, ipam)
     assert [r[0] for r in _owner(conn)] == [dns_name]
+
+
+def test_a_first_poll_together_raises_no_conflict(conn):
+    """The lease is live under the DHCP server's name for it, which the address
+    manager has another for. Its record alone counts, from the first poll."""
+    class Dhcp(ex.ExampleDhcp):
+        name = "a-dhcp"
+        records = (("other", "198.51.100.40"),)
+        reservations = ()
+
+    ipam = _book("b-ipam", "ipam", hostname="phone")
+    ipam.rows = [{"ip": "198.51.100.40", "hostname": "phone"}]
+    cycle(conn, Dhcp(), ipam)
+    assert attention.drift_report(conn, load_settings())["conflicts"] == []
+    assert not conn.execute("SELECT 1 FROM alerts WHERE key = 'ipam:conflicts'").fetchone()
+
+
+@pytest.mark.parametrize("kind", ["monitoring", "controller", "firewall", "hypervisor", "dhcp-dns",
+                                  "cable", "other"])
+def test_an_address_manager_ranks_first_for_an_address(conn, kind):
+    other, ipam = _book("a-other", kind, hostname="x"), _book("z-ipam", "ipam", hostname="nas")
+    for cols in ((other,), (other, ipam), (other, ipam)):
+        cycle(conn, *cols)
+    assert [r[0] for r in _owner(conn)] == ["z-ipam"]
+
+
+def test_a_plugin_saves_raw_payloads_under_its_own_name(conn):
+    with db.writing_as("acme"):
+        db.save_raw(conn, source="acme", endpoint="x", payload={})
+        with pytest.raises(ValueError, match="own name, acme"):
+            db.save_raw(conn, source="librenms", endpoint="x", payload={})
+        with pytest.raises(ValueError, match="own name, acme"):
+            db.record_boot(conn, "d", "librenms", uptime_s=5)
+
+
+def test_a_vm_that_is_another_sources_device_gets_a_checked_status(conn):
+    db.upsert_device(conn, name="fw1", source="opnsense", role="firewall", status="up")
+
+    def status(**f):
+        assert db.upsert_vm(conn, name="fw1", source="acme", host="h1", **f) is None
+        return tuple(conn.execute("SELECT status, parent, source FROM devices").fetchone())
+    assert status(status="down") == ("down", "h1", "opnsense")
+    assert status() == ("down", "h1", "opnsense")
+    for bad in ({"status": "running"}, {"cpus": "four"}):
+        with pytest.raises((TypeError, ValueError), match=next(iter(bad))):
+            status(**bad)
+    assert status()[0] == "down"
 
 
 def test_of_two_of_one_kind_the_first_keeps_the_address(conn):
