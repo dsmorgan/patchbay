@@ -120,10 +120,11 @@
   .node text.sub { font: 10.5px var(--font-ui); fill: var(--muted); }
   .node text.specs { font: 10px var(--font-mono); fill: var(--muted); }
   .node.unmanaged-switch rect.box { stroke-dasharray: 5 4; stroke: var(--muted); }
-  /* a discovered neighbor that nothing monitors (#551): a dotted, hollow card,
-     so it reads as "seen, not ours yet" beside the dashed unmanaged switch and
+  /* a discovered neighbor that nothing monitors (#551): a dotted card in the
+     map's own color, which stops the lines at its edge (#680), so it reads as
+     "seen, not ours yet" beside the dashed unmanaged switch and
      the solid monitored cards. Muted tokens only, so both themes work */
-  .node.neighbor rect.box { fill: transparent; stroke: var(--muted); stroke-dasharray: 1.5 3.5;
+  .node.neighbor rect.box { fill: var(--bg); stroke: var(--muted); stroke-dasharray: 1.5 3.5;
                             stroke-linecap: round; stroke-width: 1.8; }
   .node.neighbor rect.ichip { fill: transparent; stroke-dasharray: 2 2; }
   .node.neighbor text.nm { fill: var(--muted); font-style: italic; }
