@@ -140,7 +140,7 @@ connection could read again. Never delete a `-journal` file.
 - `scheduled_backup.py` — the poller's daily database backup, and **Back up now** on
   Ops and setup's last screen (#698): both through `db.backup`, each kind with its own
   name and retention, so neither removes the other's. `holds` says whether a backup has
-  every change so far, by the history's numbers: setup offers no other one.
+  the latest settings, devices, and password: setup offers no other one.
 - `backup_state.py` — how each device's config backups stand, in words, for every
   page and the poll (#682): the one place that maps the engine's errors, by class, never
   by their text. The engine tries a changed line again by itself (`listing` in

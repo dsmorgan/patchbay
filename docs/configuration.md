@@ -392,9 +392,8 @@ copy the files from `data/backups/`. See
 `on-demand-<UTC time>.db` in the same folder. It takes a signed-in session, and it
 works with scheduled backups off. It doesn't count as the day's scheduled backup.
 
-patchbay keeps the newest three of these and the first one of each of the last seven
-days, so selecting the button several times never removes a scheduled backup or one
-from an earlier day. There is no setting for this.
+patchbay keeps the newest five of these, and removes older ones when it makes
+another. It never removes a scheduled backup for one. There is no setting for this.
 
 The page says so when it makes no backup: another one is running, the disk is
 full or would have less than 64 MiB left, patchbay can't write to the folder, or the

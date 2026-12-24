@@ -248,20 +248,32 @@ mkdir -p configs-backup
 docker compose cp config-backup:/home/oxidized/.config/oxidized/repo configs-backup/
 ```
 
-To put it back, for example on a new host after a restore, copy the `repo`
-folder into the engine's folder, and restart the engine. It gives the files
-back to its own user when it starts Oxidized, and that start needs a device
-in the list. Until then patchbay may not be able to read the copy.
+To put it back, for example on a new host after a restore, stop the engine and
+move the history that it has now out of the way:
 
-**The copy replaces the history that's there.** If the engine already has a
-`repo`, its history goes back to where the copy ends, and the commits made since
-are lost. To keep them, first copy the current `repo` out to another folder, as
-above:
+```sh
+docker compose stop config-backup
+docker compose run --rm --no-deps --user oxidized --entrypoint mv config-backup -T \
+  /home/oxidized/.config/oxidized/repo /home/oxidized/.config/oxidized/repo-before
+```
+
+If `mv` says that there is no `repo`, there is nothing to move: go on. If it says
+that `repo-before` isn't empty, you did this before: use another name, such as
+`repo-before-2`.
+
+Then copy your `repo` folder in, and start the engine:
 
 ```sh
 docker compose cp configs-backup/repo config-backup:/home/oxidized/.config/oxidized/
-docker compose restart config-backup
+docker compose start config-backup
 ```
+
+**The copy replaces the history, and doesn't merge with it.** Commits made since
+you took the copy are only in `repo-before`, which patchbay doesn't show. Don't
+leave out the move: a copy over an existing `repo` loses those commits.
+
+The engine gives the files back to its own user when it starts Oxidized, and that
+start needs a device in the list. Until then patchbay may not be able to read the copy.
 
 The copy holds your device configs, so treat it like a backup of the database.
 The engine's other files in `configs` (its config, device list, and
