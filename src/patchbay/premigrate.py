@@ -278,6 +278,56 @@ def prune(directory: str, *, spare: str | None = None,
     return gone
 
 
+def _taken(path: str) -> str:
+    """When the backup at `path` was taken, to sort by: the time in its name, as
+    patchbay writes it, else the file's."""
+    stamp = re.search(r"\d{8}T\d{6}Z", os.path.basename(path))
+    if stamp:
+        return stamp[0]
+    try:
+        then = os.path.getmtime(path)
+    except OSError:
+        then = 0.0
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(then))
+
+
+def openable(directory: str) -> str | None:
+    """The newest backup in `directory`, of any kind, that this release can
+    open, or None. One whose release record is damaged isn't: it may be from
+    after the upgrade."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return None
+    found = [os.path.join(directory, n) for n in names if n.endswith(".db")]
+    for path in sorted(found, key=_taken, reverse=True):
+        start = release.assess(path)
+        if (start.supported and start.kind != "new" and not start.damaged
+                and not_a_database(path) is None):
+            return path
+    return None
+
+
+def _way_back(db_path: str, start: release.Start) -> str | None:
+    """For a database that a later release opened: the one restore that gets it
+    to a state this release opens, as the steps for this install. None for any
+    other start."""
+    later = release.parse(start.recorded or "")
+    if start.supported or not later or later <= release.parse(start.running):
+        return None
+    directory = backup_dir(db_path)
+    backup = openable(directory)
+    if backup is None:
+        return (f"Nothing was changed. {directory} holds no backup that this release can open, "
+                f"so install patchbay {'.'.join(map(str, later))} or a later release.")
+    from .config import environment
+    from .stack import restore_here
+    steps = restore_here(environment(), f"patchbay restore {shlex.quote(backup)}",
+                         start.running)
+    return ("Nothing was changed. To go back instead, and lose what changed since the newest "
+            f"backup that this release can open: {steps}")
+
+
 def _sync_dir(directory: str) -> None:
     """Make a rename or a removal in `directory` survive a power loss."""
     if fcntl is None:   # Windows has no directory handle to sync
@@ -681,11 +731,12 @@ def _info(what: str, message: str) -> None:
     print(f"[info]  {what}: {message}", file=sys.stderr, flush=True)
 
 
-def _refused(what: str, start: release.Start) -> int:
-    """Log a refused start. For a database from before the floor, with the
-    steps for how this process was started (#441)."""
+def _refused(what: str, start: release.Start, db_path: str) -> int:
+    """Log a refused start. For a database from before the floor (#441), or from
+    a later release (#714), with the steps for how this process was started."""
     if not start.too_old:
-        return _fail(what, start.refusal)
+        back = _way_back(db_path, start)
+        return _fail(what, f"{start.refusal} {back}" if back else start.refusal)
     from .config import environment
     from .stack import run_earlier
     return _fail(what, f"{start.refusal} {run_earlier(environment(), release.FLOOR_TAG)}")
@@ -695,7 +746,7 @@ def refusal(path: str, what: str) -> int | None:
     """Only the check of ADR-0006 rule 4, for a command that reads: refuse a
     move between releases it doesn't support. Writes nothing."""
     start = release.assess(path)
-    return _refused(what, start) if start.refusal else None
+    return _refused(what, start, path) if start.refusal else None
 
 
 def _first_run_of_a_stack() -> bool:
@@ -725,12 +776,12 @@ def prepare(path: str, what: str, *, create: bool = True,
     # Before the marker: it names a backup from before the floor too, and
     # putting that back would change a database that is refused anyway.
     if start.too_old:
-        return _refused(what, start)
+        return _refused(what, start, path)
     # Any other refusal with no recorded release is "can't read it": a peer may
     # be migrating right now. Look again under the lock, which waits for it.
     unreadable = start.refusal is not None and start.recorded is None
     if start.refusal and not (unreadable or cut_off):
-        return _refused(what, start)
+        return _refused(what, start, path)
     # A database that exists and counts as new may be one that a peer is making
     # right now, so a command that makes none waits for the lock too.
     if start.kind == "new" and create and not os.path.isdir(directory):
@@ -750,7 +801,7 @@ def prepare(path: str, what: str, *, create: bool = True,
                     return code
             start = release.assess(path)    # a peer may have migrated meanwhile
             if start.refusal:
-                return _refused(what, start)
+                return _refused(what, start, path)
             if start.kind == "new" and create:
                 if _first_run_of_a_stack():
                     # Marked before db.init, which records the release: until
@@ -1341,4 +1392,7 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
     _say_signin(done.notes, with_backup_signin)
     print("the key file was not touched. After the start, Settings lists any "
           "credential that the key can't read.")
+    after = release.assess(db_path)
+    if back := _way_back(db_path, after):   # still from a later release (#714)
+        print(f"this release still refuses the restored database: {after.refusal} {back}")
     return 0

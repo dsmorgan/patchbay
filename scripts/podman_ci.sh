@@ -421,13 +421,16 @@ print(release.recorded_release(c))" | tr -d '\r')
     fi
     echo "upgraded from $old_version to $now"
 
-    step "go back, as the guide does: stop, restore the pre-upgrade backup with the newer image, set the earlier image on patchbay's three units"
+    step "go back, as the guide does: stop, restore the pre-upgrade backup by name with the newer image, set the earlier image on patchbay's three units"
     stop_stack
     # the guide's command shows the newer image, which runs the restore
     newer=$(sctl cat patchbay | grep -o 'ghcr.io/dsmorgan/patchbay:[^ ]*' | sort -u)
     [ "$newer" = ghcr.io/dsmorgan/patchbay:ci ] || fail "the patchbay unit runs '$newer', not this checkout's image"
-    restored=$(podman run --rm -v patchbay-data:/data "$newer" patchbay restore --pre-upgrade 2>&1) \
-        || { echo "$restored"; fail "patchbay restore --pre-upgrade failed"; }
+    name=$(podman run --rm -v patchbay-data:/data "$newer" ls /data/backups | tr -d '\r' \
+        | grep "^pre-upgrade-$old_version-to-" | sort | tail -n 1)
+    [ -n "$name" ] || fail "no pre-upgrade backup from $old_version in /data/backups"
+    restored=$(podman run --rm -v patchbay-data:/data "$newer" patchbay restore "/data/backups/$name" 2>&1) \
+        || { echo "$restored"; fail "patchbay restore of $name failed"; }
     echo "$restored"
     VERSION=$old_version
     for unit in patchbay patchbay-poller patchbay-init; do

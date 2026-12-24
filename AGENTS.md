@@ -287,7 +287,8 @@ connection could read again. Never delete a `-journal` file.
   or empty file. Never call `sqlite3.connect` on the database's path yourself.
 - **From 1.0, moves go forward** (ADR-0006's amendment of 2026-12-24, #714): a
   database that a later minor opened is refused, and the way back is
-  `patchbay restore --pre-upgrade`. Only patch releases of one minor move both
+  `patchbay restore` of the backup that the refusal names (`premigrate.openable`;
+  not `--pre-upgrade`, which after patch upgrades is refused again). Only patch releases of one minor move both
   ways, so a patch changes no schema. A minor can change or remove what an
   earlier one reads, with a migration, but not the engines' database version,
   which changes only in a major. A kept older stack file still works.

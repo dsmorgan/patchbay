@@ -244,23 +244,25 @@ systemctl --user restart patchbay
 
 ### Go back
 
-The way back is the backup that the upgrade took (ADR-0006). Set
-`PATCHBAY_VERSION` to the release that you had, and then run:
+The way back is the backup that the upgrade took (ADR-0006). patchbay keeps the
+last three and the newest from before a minor upgrade. Set `PATCHBAY_VERSION` to
+the release that you had, and run `docker compose up -d`. It refuses the newer
+database, and its log gives the commands, which name the backup:
 
 ```sh
 docker compose stop patchbay poller
-docker compose run --rm patchbay patchbay restore --pre-upgrade
+docker compose run --rm patchbay patchbay restore /data/backups/pre-upgrade-<from>-to-<to>-<time>.db
 docker compose up -d
 ```
 
 On Podman, the `Image=` line of the `patchbay`, `patchbay-poller`, and
 `patchbay-init` units takes the place of `PATCHBAY_VERSION`, and the engines'
-units keep the newer release, as on Docker. Restore the backup
-with the newer image first, then set the earlier image and start:
+units keep the newer release, as on Docker. Restore the backup from before the
+upgrade by its name, then set the earlier image and start:
 
 ```sh
 systemctl --user stop patchbay
-podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:<newer release> patchbay restore --pre-upgrade
+podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:<newer release> patchbay restore /data/backups/pre-upgrade-<from>-to-<to>-<time>.db
 for unit in patchbay patchbay-poller patchbay-init; do
   sed -i "s#^Image=ghcr.io/dsmorgan/patchbay:.*#Image=ghcr.io/dsmorgan/patchbay:<earlier release>#" ~/.config/containers/systemd/$unit.container
 done

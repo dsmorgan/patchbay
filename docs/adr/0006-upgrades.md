@@ -37,8 +37,8 @@ the schema also changes too often for going back to be worth its cost.
 | To the next major | last 1.x → 2.0 | yes, from the last minor only |
 | Back across a major | 2.0 → 1.x | restore the backup |
 
-The way back is the backup that patchbay takes before each upgrade, with
-`patchbay restore --pre-upgrade`. See the amendment of 2026-12-24.
+The way back is the backup that patchbay takes before each upgrade, restored
+with `patchbay restore`. See the amendment of 2026-12-24.
 
 ## Rules from 1.0
 
@@ -55,7 +55,9 @@ The way back is the backup that patchbay takes before each upgrade, with
    earlier minor of the same major.
 
 The same rules cover everything patchbay keeps beside the database, such as
-the settings file and the key file from ADR-0005.
+the settings file and the key file from ADR-0005. A minor doesn't change what
+an earlier minor needs from the key file, because a restore doesn't bring back
+an older one.
 
 ## Before 1.0 ships
 
@@ -277,7 +279,8 @@ on, you can skip releases.
 later minor of the major, and to the next major from the last minor. It
 refuses a database that a later minor opened, before it changes anything. To
 go back, install the earlier release and restore the backup from before the
-upgrade with `patchbay restore --pre-upgrade`. Patch releases of one minor
+upgrade with `patchbay restore`; the refusal gives the commands and names the
+backup. Patch releases of one minor
 still move both ways, because a patch changes no schema. A stack file that you
 kept from an earlier revision of the major still works (rule 3 of the stack
 amendment).
@@ -292,9 +295,9 @@ today.
 - You lose what changed since the upgrade: settings, alert history, and
   everything else in the database that a poll can't rebuild.
 - You go back to the release that you came from. After 1.3 → 1.6, that's 1.3.
-- After a patch upgrade, the command restores the state from before the patch,
-  which an earlier minor still refuses. Restore the backup from before the
-  minor upgrade by its name. patchbay keeps the last three pre-upgrade
+- After a patch upgrade, `--pre-upgrade` restores the state from before the
+  patch, which an earlier minor still refuses, so you restore the backup from
+  before the minor upgrade by its name. patchbay keeps the last three pre-upgrade
   backups, and also the newest one from before a minor upgrade, however many
   patch releases follow (#715).
 - The engines' data isn't in the backup, so it stays as the newer release left

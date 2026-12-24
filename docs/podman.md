@@ -321,18 +321,25 @@ with the newer release's engines: only `patchbay`, `patchbay-poller`, and
    systemctl --user cat patchbay | grep -o 'ghcr.io/dsmorgan/patchbay:[^ ]*' | sort -u
    ```
 
-1. Restore the newest backup that an upgrade took, with the image that the
-   last command printed. To restore a backup of your own, name its path as the
-   container sees it (`patchbay restore /data/backups/NAME.db`). After patch
-   upgrades, name the backup from before the minor upgrade that way to go back
-   past it. See [Restore](deployment.md#restore).
+1. List the backups, with the image that the last command printed:
 
    ```sh
-   podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:X.Y.Z patchbay restore --pre-upgrade
+   podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:X.Y.Z ls /data/backups
    ```
 
-1. Set the three units' image to the earlier release (set `VERSION` to it),
-   and check it. A drop-in that sets `Image=` wins over this edit, so set the
+1. Restore the backup from before the upgrade: the newest
+   `pre-upgrade-<from>-to-<to>-<time>.db` whose `<from>` is the release that you
+   go back to. Don't use `--pre-upgrade` here: after patch upgrades, it restores a
+   state that the earlier release refuses. To restore a backup of your own, name
+   its path the same way. See [Restore](deployment.md#restore). In the command,
+   `X.Y.Z` is the newer image's release, and `NAME.db` is the file that you chose.
+
+   ```sh
+   podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:X.Y.Z patchbay restore /data/backups/NAME.db
+   ```
+
+1. Set the three units' image to the earlier release, and check it. Set
+   `VERSION` to the `<from>` of the backup that you restored. A drop-in that sets `Image=` wins over this edit, so set the
    image there. With full copies for Podman 4.9, run the `sed` with `sudo` on
    `/etc/containers/systemd/users/$(id -u)/$unit.container` too, and on your
    own copies. The next upgrade ends the go back.
@@ -352,7 +359,9 @@ with the newer release's engines: only `patchbay`, `patchbay-poller`, and
    still sets that image. Fix it before you start: a unit on the newer image
    migrates the restored database forward again.
 
-1. Start the stack, and open `/ops` to see the earlier release:
+1. Start the stack, and open `/ops` to see the earlier release. If it refuses
+   the database, `journalctl --user -u patchbay` gives the commands, with the backup
+   to restore:
 
    ```sh
    systemctl --user start patchbay

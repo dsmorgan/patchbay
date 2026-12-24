@@ -1046,12 +1046,12 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
       </div>
     </div>
     <h3 class="gap" style="margin-bottom:8px">Go back</h3>
-    <p>The way back is the backup that the upgrade took, so one always exists. Set <code>PATCHBAY_VERSION</code> to the release you had, and then run three commands. Today's restore is six commands, with <code>sudo</code>.</p>
-<pre class="term" style="max-width:720px"><span class="p">$ </span>docker compose stop patchbay poller
-<span class="p">$ </span>docker compose run --rm patchbay patchbay restore --pre-upgrade
+    <p>The way back is the backup that the upgrade took. patchbay doesn't migrate without one, and it keeps the last three and the newest from before a minor upgrade. Older ones are removed. Set <code>PATCHBAY_VERSION</code> to the release you had and start it: it refuses the newer database, and its log gives three commands, which name the backup.</p>
+<pre class="term" style="max-width:900px"><span class="p">$ </span>docker compose stop patchbay poller
+<span class="p">$ </span>docker compose run --rm patchbay patchbay restore /data/backups/pre-upgrade-&lt;from&gt;-to-&lt;to&gt;-&lt;time&gt;.db
 <span class="p">$ </span>docker compose up -d</pre>
     <h3 class="gap" style="margin-bottom:8px">Upgrade on Podman</h3>
-    <p>Extract the bundle of the new release over the old one, and then reload and restart. That is five commands, which remove the old units first. The checks run in the image, so they work the same way. To hold a version, keep the bundle that you have. To go back, restore the pre-upgrade backup with the newer image, and then a <code>sed</code> sets <code>Image=</code> on the <code>patchbay</code>, <code>patchbay-poller</code>, and <code>patchbay-init</code> units to the earlier release. The engines stay on the newer release, as on Docker, and the next upgrade replaces the units.</p>
+    <p>Extract the bundle of the new release over the old one, and then reload and restart. That is five commands, which remove the old units first. The checks run in the image, so they work the same way. To hold a version, keep the bundle that you have. To go back, restore the backup from before the upgrade by its name, and then a <code>sed</code> sets <code>Image=</code> on the <code>patchbay</code>, <code>patchbay-poller</code>, and <code>patchbay-init</code> units to the earlier release. The engines stay on the newer release, as on Docker, and the next upgrade replaces the units.</p>
 <pre class="term" style="max-width:900px"><span class="p">$ </span>curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/patchbay-quadlet.tar.gz
 <span class="p">$ </span>rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network
 <span class="p">$ </span>tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz

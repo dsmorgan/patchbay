@@ -1625,20 +1625,33 @@ plain text. Delete them when you no longer need them, or replace the URLs.
 `patchbay restore` replaces the database with a backup. It's the way back after
 an upgrade: an older release doesn't run on a database that a newer one has
 migrated ([Supported moves](#supported-moves)), and you lose what changed since
-the upgrade. To go back, pin the earlier image tag (`PATCHBAY_VERSION` in
-`.env`), then run these three commands. To go back to 0.35.0 or earlier, run the
-restore with the newer image instead, so that it keeps the live sign-in state,
-as shown below. The engines stay on the newer release, and their data doesn't
-go back.
+the backup. To go back:
 
-```sh
-docker compose stop patchbay poller
-docker compose run --rm patchbay patchbay restore --pre-upgrade
-docker compose up -d
-```
+1. In the `.env` file beside `compose.yaml`, set `PATCHBAY_VERSION` to the
+   release that you go back to, and run `docker compose up -d`. It refuses the
+   newer database, and changes nothing.
+1. Read the commands in `docker compose logs patchbay`, and run them. They name
+   the newest backup that this release can open:
 
-`--pre-upgrade` restores the newest backup that an upgrade took, in
-`data/backups/` ([the automatic backup](#the-automatic-backup)). To restore a
+   ```sh
+   docker compose stop patchbay poller
+   docker compose run --rm patchbay patchbay restore /data/backups/pre-upgrade-<from>-to-<to>-<time>.db
+   docker compose up -d
+   ```
+
+If the log names no backup, as in a release before this one, list them with
+`docker compose run --rm patchbay ls /data/backups`. Take the newest
+`pre-upgrade-<from>-to-...` file whose `<from>` is the release that you go back
+to, set `PATCHBAY_VERSION` to that `<from>`, and run the same three commands.
+
+To go back to 0.35.0 or earlier, run the restore with the newer image instead,
+so that it keeps the live sign-in state, as shown below. The engines stay on the
+newer release, and their data doesn't go back.
+
+`patchbay restore --pre-upgrade` restores the newest backup that an upgrade
+took, in `data/backups/` ([the automatic backup](#the-automatic-backup)). After
+patch upgrades, that's the state from before the last patch, which an earlier
+minor still refuses, so name the file then. To restore a
 backup of your own, give its path as the container sees it, for example a
 file in a `./data` folder. On the stack file's volume, [put the file
 in](#move-files-into-and-out-of-a-volume) first:
@@ -1970,20 +1983,16 @@ A refused move changes nothing in the database. Both services log one line
 and exit with status 1, for example:
 
 ```
-[fail] web: the database was last migrated by patchbay NEWER, and this release (OLDER) can't go back to it. Install patchbay NEWER or a later release, or restore the backup made before that upgrade with `patchbay restore --pre-upgrade`.
+[fail] web: the database was last migrated by patchbay NEWER, and this release (OLDER) can't go back to it. Install patchbay NEWER or a later release, or restore a backup of the database made before that upgrade. Nothing was changed. To go back instead, and lose what changed since the newest backup that this release can open: `docker compose stop patchbay poller`, `docker compose run --rm patchbay patchbay restore /data/backups/pre-upgrade-OLDER-to-NEWER-20261212T214146Z.db`, then `docker compose up -d`.
 ```
 
 Install the release that the message names, or a later one (set the image tag
-to it). Or [restore](#restore) the database with `patchbay restore
---pre-upgrade`, and the env file that you kept, and lose what changed since the
-upgrade. `--pre-upgrade` restores the database from before your last upgrade.
-If that was a patch upgrade, such as 1.6.0 to 1.6.1, and you want an earlier
-minor, [restore](#restore) the backup from before the minor upgrade by its name
-instead, such as `pre-upgrade-1.5.2-to-1.6.0-<time>.db` in `data/backups/`.
-patchbay keeps the newest one from before a minor upgrade, however many patch
-releases follow it. If
-Compose restarts the service, the line repeats; `docker compose logs patchbay
-poller` shows the line.
+to it). Or go back: run the commands that the line gives, which are for how your
+install runs, and lose what changed since that backup. The line names the newest
+backup in `data/backups/` that the running release can open, so one restore is
+enough. If there's none, it says so: install the later release, or
+[restore](#restore) a backup of your own. If Compose restarts the service, the
+line repeats; `docker compose logs patchbay poller` shows the line.
 
 ### A database from before 0.49.0
 
