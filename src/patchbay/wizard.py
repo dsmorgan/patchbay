@@ -18,6 +18,11 @@ snapshot, or the history reads, and it holds no credential:
 
     {"steps": {"device": "done", "neighbors": "skipped"}, "finished": false}
 
+A row of its own, INSTALLED, holds when the first start made the database. For
+GRACE_S after that, an engine that hasn't written its link file yet, or a
+source that no poll has tried yet, reads as starting and not as a fault
+(`starting`, #683). It ends by the clock alone. A restore takes it away too.
+
 **Stop offering setup** (`dismiss`, #457) adds `"dismissed": true`: Settings
 stops showing "Continue setup", and the sign-in after a password no longer
 leads here, but the screens stay open at `/setup/wizard` (Settings links to
@@ -32,10 +37,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
 KEY = "setup_wizard"
+INSTALLED = "installed_at"
+GRACE_S = 1800      # the engines of a new stack are up within a few minutes
 BASE = "/setup/wizard"
 STEPS = ("device", "neighbors", "finish")
 TITLES = {"device": "Your first switch", "neighbors": "Its neighbors",
@@ -69,6 +77,22 @@ def mark_new(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) "
                  "ON CONFLICT(key) DO NOTHING",
                  (KEY, json.dumps({"steps": {}, "finished": False})))
+    conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) "
+                 "ON CONFLICT(key) DO NOTHING", (INSTALLED, json.dumps(time.time())))
+
+
+def installed_at(raw: str | None) -> float | None:
+    """INSTALLED's value, or None for one that isn't there or isn't a time."""
+    try:
+        at = json.loads(raw or "null")
+    except ValueError:
+        return None
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+
+
+def starting(at: float | None, now: float | None = None) -> bool:
+    """Whether an install made at `at` is still in its first GRACE_S."""
+    return at is not None and 0 <= (time.time() if now is None else now) - at < GRACE_S
 
 
 def _parse(raw: str | None) -> State | None:
@@ -171,7 +195,7 @@ def finish(conn: sqlite3.Connection) -> bool:
 def clear(conn: sqlite3.Connection) -> None:
     """Take the wizard away from a restored database. Doesn't commit."""
     try:
-        conn.execute("DELETE FROM app_state WHERE key = ?", (KEY,))
+        conn.execute("DELETE FROM app_state WHERE key IN (?, ?)", (KEY, INSTALLED))
     except sqlite3.OperationalError as e:
         if "no such table" not in str(e):
             raise

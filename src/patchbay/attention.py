@@ -23,7 +23,7 @@ import sqlite3
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from . import db, silences
+from . import db, silences, wizard
 from .place import place
 from .sources import split_login
 
@@ -182,13 +182,21 @@ def source_freshness(conn: sqlite3.Connection, settings=None, *,
     # one that waits for something on Settings and has never had data isn't
     # stale (#672). One that did have data stays, so its age still shows
     waiting = db.waiting_sources(conn)
+    started_at = db.get_state(conn, wizard.INSTALLED)
+    tried, polled = db.saved_configured_sources(conn), db.last_poll_ts(conn)
+    # nor is one that no poll has tried yet (#683), while the next poll is due soon: on a
+    # new install, and after you add a source. A poller that stopped ends that
+    due = (wizard.starting(wizard.installed_at(started_at), now) if polled is None else
+           tried is not None and now - polled <= STALE_MIN * 60)
+    faulty = {*getattr(settings, "unusable", ()), *getattr(settings, "incomplete", ())}
     out = {}
     for name in names:
         rec = recorded.get(name, {})
         started, finished = rec.get("started"), rec.get("finished")
         if raw.get(name) is not None and (finished is None or raw[name] > finished):
             started, finished = None, raw[name]
-        if finished is None and name in waiting:
+        if finished is None and (name in waiting or due and name not in (tried or ())
+                                 and name not in faulty):
             continue
         # a record from ahead of a clock stepped back reads as just now
         age = None if finished is None else round(max(0.0, now - finished) / 60, 1)

@@ -6,6 +6,8 @@
    move through the screens. #}
 {% from "_settings_macros.html" import box, entry, value_form, chipped %}
 {% from "_login_form.html" import login_form %}
+{% from "_login_pick.html" import login_pick with context %}
+{% from "_field_error.html" import bad, why as fwhy %}
 {% block page_title %}Set up patchbay{% endblock %}
 {% block purpose %}{% endblock %}
 {% block main %}
@@ -23,81 +25,173 @@ here, and everything on these screens is on Settings too.</p>
 {% set dv = device_list %}
 
 {% if step == "device" %}
-<section class="set" id="devices" aria-labelledby="h-devices">
+{% set waits = monitor and monitor.state == "waiting" %}
+{% set backed = logins.rows | selectattr("devices") | list %}
+{# how the backups stand (#682), when patchbay can tell. After a save, a try from before it says
+   nothing about the new login (`older`) #}
+{% set stands = logins.by_device.values() | map(attribute="state") | select | list %}
+{% set refused = stands | selectattr("bad") | rejectattr("name", "in", older) | list %}
+{% set good = stands and not stands | rejectattr("state", "equalto", "ok") | list %}
+{# the engine tries soon, so the step looks again by itself #}
+{% set trying = older or stands | selectattr("state", "in", ("first", "again")) | list or backed and not stands and logins.engine.state in ("written", "current", "pending") %}
+{% set now = none if waits or not dv.editable else 1 if not dv.usable else 2 if not dv.devices else 3 if not backed or refused else none %}
+{# one numbered step's heading: always here, and it says when it is done (#677) #}
+{% macro step_head(n, title, done, optional=false, note="") %}
+<h4 class="stp{{ ' now' if n == now }}{{ ' done' if done }}" id="h-step-{{ n }}"><span class="n" aria-hidden="true">{{ "✓" if done else n }}</span> <span class="sr">Step {{ n }}: </span>{{ title }}
+  {%- if done %} <span class="tag ok">done</span>{% elif note %} <span class="tag">{{ note }}</span>{% elif optional %} <span class="tag">optional</span>{% endif %}</h4>
+{% endmacro %}
+{% macro told(which) %}
+{% if part == which %}
+{# an error about one field is beside it (_field_error.html) #}
+{% if error and not (snmp_typed or typed or login_retry or {}).at %}<p role="alert" class="warn answer">{{ error | code }}{% if adopt_later %} <a href="{{ settings_url('devices') }}">Open Devices</a>{% endif %}</p>{% endif %}
+{% if said %}<p role="status" class="said answer">{{ said }}</p>{% endif %}
+{% if reason %}<p>The monitoring engine said: {{ reason }}</p>{% endif %}
+{% endif %}
+{% endmacro %}
+<section class="set steps" id="devices" aria-labelledby="h-devices">
   <h3 id="h-devices">Your first switch</h3>
-  <p class="help">Give patchbay one switch, and an SNMP credential for it. patchbay adds the switch to
-    the monitoring engine, which checks it over SNMP and shows what it found. Use a switch that runs
-    LLDP or CDP: the next screen lists the devices that it hears.</p>
-  {% if monitor and monitor.state == "waiting" %}
-  {% call box("The monitoring engine is still setting itself up", "monitorwaiting", "--line") %}
-    <p>On a new install that takes a few minutes. {% if monitor.why %}{{ monitor.why[:1] | upper }}{{ monitor.why[1:] }}.{% endif %} Reload this page in a
-    minute.</p>
+  <p class="help">patchbay adds the switch to the monitoring engine, which checks it over SNMP. Use a switch that
+    runs LLDP or CDP: the next screen lists the devices that it hears.</p>
+  {% if waits %}
+  {% call box("The monitoring engine is still starting" if monitor.starting else "patchbay can't reach the monitoring engine", "monitorwaiting", "--line" if monitor.starting else "--warn") %}
+    <p>{% if monitor.starting %}On a new install that takes a few minutes. You can add a switch once it is up.{% elif monitor.why %}{{ monitor.why[:1] | upper }}{{ monitor.why[1:] }}. <a href="/ops">Ops</a> shows how it stands.{% endif %}
+    {% if monitor.starting %}This page shows it by itself. Without JavaScript, reload it.{% else %}Reload this page in a minute.{% endif %}</p>
   {% endcall %}
   {% elif not dv.signed_in %}
   {% call box("Read-only while sign-in is off", "devicessignin", "--line") %}
     <p>Adding a device changes the monitoring engine, so it takes a signed-in session.</p>
   {% endcall %}
   {% endif %}
+
+  <div class="step" id="step-snmp" role="group" aria-labelledby="h-step-1"{% if now == 1 %} aria-current="step"{% endif %}>
+  {{ step_head(1, "SNMP credential", dv.usable) }}
+  {{ told("snmp") }}
+  {% if setup_said == "snmp" and dv.usable %}<p role="status" class="said answer">Saved the SNMP credential.</p>{% endif %}
+  {% if dv.credentials %}
+  <p class="help">{% for c in dv.credentials %}{{ c.text }}{{ ", " if not loop.last }}{% endfor %}.</p>
+  {% if dv.editable %}
+  {% for c in dv.credentials if c.needs %}
+  <details class="adder"{{ " open" if snmp_same == c.name }}><summary class="go">Change the secret of {{ c.name }}</summary>
+  <form method="post" action="/settings/devices/credential/rotate" class="devform edbox" autocomplete="off">
+    <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="name" value="{{ c.name }}">
+    <input type="hidden" name="step" value="save">
+    <div class="ins">{% for name, label in c.parts %}
+      <label class="in">New {{ label | lower }} <input name="{{ name }}" type="password" required autocomplete="new-password" spellcheck="false"{{ " autofocus" if snmp_same == c.name and loop.first }}></label>{% endfor %}</div>
+    {% if c.used %}<p class="hint">The monitoring engine checks every device that uses it with the new secret first, which can take a minute or two.</p>{% endif %}
+    <p class="foot"><button type="submit" class="go">Change the secret</button></p>
+  </form></details>
+  {% endfor %}
+  {% endif %}
+  {% else %}
+  <p class="help">patchbay encrypts the secret with the key file, never shows it again, and leaves it
+    out of exports.</p>
+  {% endif %}
+  {% if dv.editable %}
+  {% set adder_open = not dv.credentials %}
+  {% include "_snmp_credential_form.html" %}
+  {% endif %}
+  </div>
+
+  <div class="step" id="step-switch" role="group" aria-labelledby="h-step-2"{% if now == 2 %} aria-current="step"{% endif %}>
+  {{ step_head(2, "The switch", dv.devices) }}
+  {% if added %}<p role="status" class="said answer">Added {{ added.name }} at {{ added.address }}. The monitoring engine checked it over SNMP, and reads it from now on.</p>{% endif %}
   {% if dv.devices %}
   <div class="tbl"><table class="rows fit" aria-label="Devices">
     <thead><tr><th scope="col">Name</th><th scope="col">Address</th><th scope="col">In the engine</th></tr></thead>
     <tbody>{% for d in dv.devices %}
     <tr class="row"><td class="mono wrap" data-l="Name">{{ d.name }}</td><td class="mono wrap" data-l="Address">{{ d.address }}</td>
-      <td class="wrap" data-l="In the engine">{% if d.missing %}{{ chipped(d.engine) }}{% else %}{{ d.engine }}{% endif %}</td></tr>
+      <td class="wrap" data-l="In the engine">{% if d.missing or d.late %}{{ chipped(d.engine) }}{% else %}{{ d.engine }}{% endif %}</td></tr>
     {% endfor %}</tbody>
   </table></div>
   {% endif %}
-  {% if dv.editable %}
-  <h4>1. An SNMP credential</h4>
-  {% if dv.credentials %}
-  <p class="help">Saved: {% for c in dv.credentials %}{{ c.text }}{{ ", " if not loop.last }}{% endfor %}.</p>
-  {% include "_snmp_credential_form.html" %}
-  {% else %}
-  <p class="help">patchbay encrypts the secret with the key file, never shows it again, and leaves it
-    out of exports.</p>
-  {% set adder_open = true %}
-  {% include "_snmp_credential_form.html" %}
-  {% endif %}
-  <h4>2. The switch</h4>
-  {% if dv.usable %}
-  {% set adder_open = not dv.devices %}
+  {{ told("switch") }}
+  {% if dv.editable and dv.usable %}
+  {% set adder_open, setup = not dv.devices, true %}
   {% include "_device_add_form.html" %}
-  {% else %}
+  {% elif dv.editable %}
   <p class="help">Add the SNMP credential first.</p>
   {% endif %}
-  {% endif %}
+  </div>
 </section>
 
-<section class="set" id="logins" aria-labelledby="h-logins">
-  <h3 id="h-logins">3. Config backup (optional)</h3>
-  <p class="help">To back up the switch's config, give it a read-only login. patchbay encrypts the
-    password, never shows it again, and writes the device list of the config backup engine, which picks
-    it up by itself. The engine checks each device's SSH host key against the one it recorded, and it
-    trusts the first key it sees, so add devices from a network that you trust and use an account that can
-    do nothing else (<a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#ssh-host-keys">SSH host keys</a>).</p>
+<section class="set steps" id="logins" aria-labelledby="h-step-3">
+  <div class="step" id="step-backup"{% if now == 3 %} aria-current="step"{% endif %}>
+  {{ step_head(3, "Config backup", good, true, "needs a look" if refused else "waiting for a backup" if stands else "login saved" if backed else "") }}
+  {{ told("login") }}
+  {% if part == "login" and retype %}<p class="hint said no">Enter the password again. patchbay never sends a password back to the page.</p>{% endif %}
+  {% if setup_said == "login" and logins.rows %}
+  {% set E = logins.engine %}
+  {% if E.state == "off" %}<p role="status" class="said answer">Saved. This install has no config backup engine that the stack file runs, so the login waits for one.</p>
+  {% elif E.state in ("unreachable", "hand-written") %}
+  {% call box("⚠ Saved, but patchbay doesn't write the config backup engine's files", "loginsengine") %}<p>{{ E.why | code }}</p>{% endcall %}
+  {% elif not refused %}<p role="status" class="said answer" id="login-said">Saved.{% if not good %} The config backup engine tries the login within a minute or so.{% endif %}{% if older %} Until then, this step shows the last try.{% endif %}</p>{% endif %}{% endif %}
   {% if logins.rows %}
-  <p class="help">Saved: {% for r in logins.rows %}{{ r.name }} ({{ r.devices | map(attribute="name") | join(", ") or "no devices" }}{% if r.state != "saved" %}; <span style="color: var(--warn)">{{ {"none": "no saved password", "unreadable": "its password can't be read"}.get(r.state, "its password isn't saved for every device") }}</span>{% endif %}){{ ", " if not loop.last }}{% endfor %}.</p>
-  {% include "_backup_states.html" %}
-  {% if logins.editable %}
-  {% for r in logins.rows %}
-  <details class="adder"><summary class="go">Edit the login {{ r.name }}</summary>{{ login_form(r, logins, next) }}</details>
-  {% endfor %}
+  <p class="help">Login{{ "s" if logins.rows | length > 1 }}: {% for r in logins.rows %}{{ r.name }} ({{ r.devices | map(attribute="name") | join(", ") or "no devices" }}{% if r.state != "saved" %}; <span style="color: var(--warn)">{{ {"none": "no saved password", "unreadable": "its password can't be read"}.get(r.state, "its password isn't saved for every device") }}</span>{% endif %}){{ ", " if not loop.last }}{% endfor %}.</p>
   {% endif %}
-  {% endif %}
+  {% if logins.rows %}<div id="backup-state" role="status"{% if trying %} data-trying{% endif %}>{% include "_backup_states.html" %}</div>{% endif %}
   {% if not logins.editable %}
   <p class="help">Device credentials take sign-in.</p>
-  {% elif dv.devices %}
-  <details class="adder" id="add-login"{{ " open" if not logins.rows }}><summary class="go">Add a login</summary>{{ login_form(None, logins, next) }}</details>
-  <datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
+  {% elif not dv.devices %}
+  <p class="help">Add the switch first. Then you can give patchbay a read-only login to back up its config.</p>
   {% else %}
-  <p class="help">Add the switch first.</p>
+  {% if not backed %}
+  <p class="help">To back up the config, give patchbay a read-only login on the switch. patchbay encrypts the
+    password and never shows it again. The engine trusts the first SSH host key that it sees, so do this from a
+    network that you trust, with an account that can do nothing else
+    (<a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#ssh-host-keys">SSH host keys</a>).</p>
   {% endif %}
+  {# a model that may be wrong, corrected here (#677): the save keeps the login, and takes no password #}
+  {% for name, b in logins.by_device.items() if b.state and b.state.why and name in refused | map(attribute="name") and (b.state.why.fix == "device" or b.state.why.kind == "enable") %}
+  {% set mine = typed if part == "login" and login_for == name and typed else none %}
+  <details class="adder" data-fix="{{ name }}" open><summary class="go">Change the model of {{ name }}</summary>
+  <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off">
+    <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="device" value="{{ name }}"><input type="hidden" name="login" value="{{ b.login }}">
+    <div class="ins"><label class="in">Oxidized model <input name="model" required list="oxidized-models" spellcheck="false" value="{{ mine.model if mine else b.model }}"{{ bad(mine, "model") }}></label></div>
+    {{ fwhy(mine, "model") }}
+    <p class="foot"><button type="submit" class="go">Save the model</button></p>
+  </form></details>
+  {% endfor %}
+  {% for r in logins.rows %}
+  {% set again = login_retry if login_retry and login_retry.old == r.name else none %}
+  {% set fix = refused | selectattr("name", "in", r.devices | map(attribute="name") | list) | selectattr("why") | selectattr("why.fix", "equalto", "login") | list %}
+  <details class="adder"{{ " open" if again or fix }} data-login="{{ r.name }}"><summary class="go">Edit the login {{ r.name }}</summary>{{ login_form(again or r, logins, next) }}</details>
+  {% endfor %}
+  {% set free = logins.devices | rejectattr("login") | list %}
+  {% if free and logins.rows and not (login_retry and not login_retry.old) %}
+  {% for d in free %}
+  {% set mine = part == "login" and login_for == d.name %}
+  <details class="adder"{{ " open" if mine or not backed or free | length == 1 }}><summary class="go">Back up {{ d.name }}</summary>
+  <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off">
+    <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="device" value="{{ d.name }}">
+    <fieldset class="f"><legend class="sr">Config backup for {{ d.name }}</legend>
+    {{ login_pick(logins, logins.boxes.get(d.name, {}), typed.login if mine and typed else logins.rows[0].name, typed.model if mine and typed else d.suggested, "oxidized-models", typed if mine and typed else {}, d.name) }}
+    <p class="foot"><button type="submit" class="go">Save</button></p></fieldset>
+  </form></details>
+  {% endfor %}
+  {% elif free %}
+  <div class="adder" id="add-login">{{ login_form(login_retry, logins, next, simple=true) }}</div>
+  {% endif %}
+  <datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
+  {% endif %}
+  </div>
 </section>
 
 {% elif step == "neighbors" %}
 <p class="help">patchbay lists these once the monitoring engine has read your switch and patchbay has
-  polled it: usually within {{ poll_minutes + 10 }} minutes of the add. If the list is empty, reload this
-  page later, or skip it and come back from Settings.</p>
+  polled it: usually within {{ poll_minutes + 10 }} minutes of the add. You don't have to wait for the list:
+  go on, and come back to it from Settings.</p>
+{% if added %}
+<p role="status" class="said answer">Added {{ added.name }} at {{ added.address }}. The monitoring engine checked it over SNMP, and reads it from now on.
+  {% if added.name not in logins.by_device %}<a href="{{ wizard_base }}/device#logins">Give it a config backup login</a> if you want one.{% endif %}</p>
+{% endif %}
+{% if part == "switch" %}
+<section class="set" id="adding" aria-labelledby="h-adding">
+  <h3 id="h-adding">{% if typed and typed.neighbor_name %}Add {{ typed.neighbor_name }}{% else %}Add a device{% endif %}</h3>
+  {% if error and not (typed or {}).at %}<p role="alert" class="warn answer">{{ error | code }}{% if adopt_later %} <a href="{{ settings_url('devices') }}">Open Devices</a>{% endif %}</p>{% endif %}
+  {% if said %}<p role="status" class="said answer">{{ said }}</p>{% endif %}
+  {% if typed %}{% set setup = true %}{% include "_device_add_form.html" %}{% endif %}
+</section>
+{% endif %}
 {% if poll_result == "done" %}
 <p class="help" role="status">patchbay polled just now. The list fills in once the monitoring engine has read
   your switch and a poll has seen it: if it is still empty, try <b>Poll now</b> again in a few minutes.</p>
@@ -109,11 +203,10 @@ here, and everything on these screens is on Settings too.</p>
   <button type="submit" class="go">Poll now</button>
   <span class="muted">Runs the poll that <a href="/ops">Ops</a> runs; it can take a minute.</span>
 </form>
-{% include "_neighbor_suggestions.html" %}
+{% set in_setup_wait = true %}{% include "_neighbor_suggestions.html" %}
 
 {% else %}
-<p class="help">What SNMP can't see: add the firewall, the wireless controller, the hypervisor, and
-  IPAM that you run, and use <b>Test connection</b>. Add none, some, or all of them.</p>
+{% set in_setup = true %}
 {% include "_settings_sources.html" %}
 
 <section class="set" id="keyfile" aria-labelledby="h-keyfile">
@@ -173,7 +266,87 @@ here, and everything on these screens is on Settings too.</p>
 <style>
   .wnav { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 1rem 0 2rem; }
   .wpoll { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 0.6rem 0; }
+  .steps .step { margin: 0 0 1.2rem; }
+  .steps .step:last-child { margin-bottom: 0; }
+  .steps .step:first-child .stp { margin-top: 0; }
+  .fix legend { padding-top: 0.5rem; }
+  .stp { display: flex; align-items: center; gap: 0.45rem; margin: 0.8rem 0 0.3rem; color: var(--ink2); }
+  .stp.now, .stp.done { color: var(--ink); }
+  .stp .n { display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem;
+            flex: none; border: 1px solid var(--line); border-radius: 50%; font-size: 0.8rem; }
+  .stp.now .n { border-color: var(--accent); }
+  .stp.done .n { border-color: var(--ok); color: var(--ok); }
+  .stp .tag { font-weight: 400; }
+  .offers { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 0.4rem 1.6rem;
+            max-width: 60rem; }
+  #live-kinds { flex: 1 1 100%; min-width: 0; white-space: normal; }
+  .set:has(> .slot > form) .offers { display: none; }
+  .offer h4 { margin: 0.6rem 0 0.1rem; }
+  .offer .help { margin: 0 0 0.4rem; }
+  .answer, .fwhy { max-width: 760px; font-size: 0.88rem; margin: 0.4rem 0; }
   .wnav p { flex-basis: 100%; margin: 0; font-size: 0.85rem; }
 </style>
 {% if readable %}{% include "_settings_script.html" %}{% endif %}
+{% if monitor and monitor.starting and step in ("device", "neighbors") %}
+<script>
+// the engine is still starting: show the page again once what it says changes (#683). No form shows until then
+(() => {
+  const box = d => d.querySelector("#monitorwaiting, #neighborslocked")?.textContent ?? "";
+  const was = box(document);
+  setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const r = await fetch(location.pathname, {cache: "no-store"});
+      if (r.ok && !r.redirected && box(new DOMParser().parseFromString(await r.text(), "text/html")) !== was)
+        location.replace(location.pathname);
+    } catch (e) { /* the next one tries again */ }
+  }, 10000);
+})();
+</script>
+{% endif %}
+{% if trying %}
+<script>
+// the engine tries the login soon: show how that went, and leave every form that someone may type in (#677)
+(() => {
+  const at = "{{ next }}", url = at + (location.pathname === at ? location.search : "");
+  const said = e => e?.textContent.replace(/\s+/g, " ").trim();
+  const mine = s => document.querySelector(s);
+  async function again() {
+    if (document.hidden) return;
+    let got;
+    try {
+      const r = await fetch(url, {cache: "no-store"});
+      if (!r.ok || r.redirected) return;
+      got = new DOMParser().parseFromString(await r.text(), "text/html");
+    } catch (e) { return; }       // the next one tries again
+    const old = mine("#backup-state"), now = got.querySelector("#backup-state");
+    if (!old || !now) return;
+    if (!now.hasAttribute("data-trying")) clearInterval(timer);
+    if (said(old) === said(now)) return;
+    old.replaceChildren(...now.childNodes);
+    const head = got.querySelector("#h-step-3");
+    mine("#h-step-3").className = head.className;
+    mine("#h-step-3").replaceChildren(...head.childNodes);
+    mine("#step-backup").toggleAttribute("aria-current", false);
+    if (got.querySelector("#step-backup[aria-current]")) mine("#step-backup").setAttribute("aria-current", "step");
+    const line = got.querySelector("#login-said");
+    if (line) mine("#login-said")?.replaceChildren(...line.childNodes); else mine("#login-said")?.remove();
+    const fixes = [...document.querySelectorAll("[data-fix]")], next = [...got.querySelectorAll("[data-fix]")];
+    const has = (list, e) => list.some(x => x.dataset.fix === e.dataset.fix);
+    old.after(...next.filter(e => !has(fixes, e)));
+    for (const e of fixes) {
+      const i = e.querySelector("[name=model]");
+      if (!has(next, e) && !e.contains(document.activeElement) && i.value === i.defaultValue) e.remove();
+    }
+    for (const e of got.querySelectorAll("[data-login][open]"))
+      for (const d of document.querySelectorAll("[data-login]")) if (d.dataset.login === e.dataset.login) d.open = true;
+  }
+  const timer = setInterval(again, 10000);
+})();
+</script>
+{% endif %}
+{% if readable and step in ("device", "neighbors") %}
+{% include "_login_pick_script.html" %}
+{% include "_device_add_script.html" %}
+{% endif %}
 {% endblock %}

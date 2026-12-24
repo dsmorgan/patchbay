@@ -246,6 +246,30 @@ def test_a_rows_mistyped_address_takes_one_correction(engine, signed_in, start, 
     assert tried(engine) == [("core1", "192.0.2.9")]
 
 
+@pytest.mark.parametrize("host, address, says", [
+    ("192.0.2.9", "192.0.2.888", "Address takes an IPv4 or IPv6 address"),
+    ("192.0.2.888", "192.0.2.9", "192.0.2.888 is neither a hostname nor"),
+    ("192.0.2.777", "192.0.2.888", "192.0.2.777 is neither a hostname nor"),
+])
+def test_a_second_value_that_cant_be_used_is_an_error_and_never_dropped(
+        engine, signed_in, start, host, address, says):
+    b = Browser(signed_in, seeded_page(signed_in, "core1"), "core1").press(address="192.0.2.999")
+    b.press(host=host, address=address)
+    assert b.status == 400 and says in b.html and b.shows("host", "address") == (host, address)
+    b.press()                                   # as it was: still an error, and nothing is sent
+    assert b.status == 400 and says in b.html and tried(engine) == []
+    b.press(host="192.0.2.9", address="192.0.2.999")    # the row's own typo is dropped
+    assert tried(engine) == [("core1", "192.0.2.9")]
+
+
+def test_one_new_value_that_cant_be_used_takes_the_typos_place(engine, signed_in, start):
+    b = Browser(signed_in, seeded_page(signed_in, "core1"), "core1").press(address="192.0.2.999")
+    b.press(host="192.0.2.888")
+    assert b.status == 400 and b.shows("host", "address") == ("192.0.2.888",) * 2
+    b.press(address="192.0.2.9")
+    assert tried(engine) == [("core1", "192.0.2.9")]
+
+
 def test_a_rows_two_corrections_that_differ_are_a_question(engine, signed_in, start):
     page = seeded_page(signed_in, "core1")
     b = Browser(signed_in, page, "core1").press(address="192.0.2.999")
@@ -287,7 +311,7 @@ def is_ip(text):
     return re.fullmatch(r"192\.0\.2\.\d{1,2}|2001:db8::\d+", text) is not None
 
 
-def meant(kind, was, now):
+def meant(kind, was, now, typo=""):
     """The one address that a person means who had `was` on the page and posts
     `now`, or None. This is the test's own rule, from what they saw and what they changed:
     it reads no marker and calls no code of device_form's."""
@@ -295,7 +319,9 @@ def meant(kind, was, now):
     if kind == "row":
         return now["address"] if is_ip(now["address"]) else None
     host, address, pick = now["host"], now["address"], now.get("pick", "")
-    if kind == "typo":          # a row's Address that can't be used, in both fields
+    if kind == "typo":          # a row's Address that can't be used: only that text is dropped
+        if {host, address} & set(UNUSABLE) - {"", typo}:
+            return None
         said = {v for v in (host, address) if v and v not in UNUSABLE}
         return said.pop() if len(said) == 1 and is_ip(min(said)) else None
     if kind == "settled" and "host" not in changed:
@@ -314,6 +340,7 @@ def walk(client, engine, first, rng, down):
     """One person who changes and submits the form at random. Yields what is wrong, and what they
     did to get there."""
     form, kind, log = first, "row" if "host" not in first.fields else "first", []
+    typo = ""
     hosts = []
     for _ in range(rng.randint(3, 5)):
         down[0] = rng.random() < 0.08
@@ -338,9 +365,12 @@ def walk(client, engine, first, rng, down):
         sent = [address for _, address in tried(engine)]
         log.append(f"{kind} {was} -> {button[1] if button else 'add'} {edits}: sent {sent}")
         says = {**{"address": ""}, **now}
-        address = meant(kind, was, says) if kind != "first" else None
+        address = meant(kind, was, says, typo) if kind != "first" else None
         if sent and (button or address != sent[0]):
             yield f"sent an address that nobody meant, from a {kind} page", log
+        if kind == "typo" and {now["host"], now["address"]} & set(UNUSABLE) - {"", typo} and (
+                "Nothing was saved" not in r.text):
+            yield "dropped a second value that can't be used", log
         name = now.get("name", "")
         filled = kind == "settled" and "name" not in edits and is_ip(now["host"])
         if (not sent and not button and address and name and not filled and (
@@ -356,6 +386,8 @@ def walk(client, engine, first, rng, down):
             # what the page showed holds only while its main field is there
             kind = ("settled" if kind == "settled" and "host" not in edits else
                     "typo" if kind in ("row", "typo") else "error")
+            if kind == "typo" and shown["host"] == shown["address"]:
+                typo = shown["host"]
         elif "address" not in form.fields:
             kind = "first"
         else:

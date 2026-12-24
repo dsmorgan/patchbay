@@ -27,6 +27,10 @@
     settings of your own LibreNMS, or delete that source under
     <a href="/settings/sources">Data sources</a> to use the stack's engine.</p>
   {% endcall %}
+  {% elif dv.starting %}
+  {% call box("The monitoring engine is still starting", "snmplocked", "--line") %}
+    <p>On a new install that takes a few minutes. You can add SNMP credentials once it is up. Reload this page then.</p>
+  {% endcall %}
   {% elif not dv.managed %}
   {% call box("Read-only: the stack doesn't run your monitoring engine", "snmplocked", "--line") %}
     <p>patchbay uses these credentials only with a monitoring engine that the stack file runs. Set

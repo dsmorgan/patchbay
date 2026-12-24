@@ -177,7 +177,8 @@ def _probe(name: str, settings: Settings) -> None:
 # --- what happened, in words ---------------------------------------------------------
 
 def _late() -> str:
-    return f"No complete answer within {LIMIT_S:g} seconds."
+    return (f"No complete answer within {LIMIT_S:g} seconds. Check the address and the port, and "
+            "that no firewall between patchbay and the server blocks it.")
 
 
 def _causes(e: BaseException | None) -> Iterator[BaseException]:
@@ -220,8 +221,10 @@ def explain(name: str, e: BaseException, title: str) -> str:
         return "The server answered, and refused the credential."
     if "SSLCertVerificationError" in kinds or any(
             "CERTIFICATE_VERIFY_FAILED" in str(c) for c in chain):
-        return ("patchbay doesn't trust the server's certificate. Use a CA file that covers it, "
-                "or the name that's in the certificate.")
+        return ("patchbay doesn't trust the server's certificate. Enter the name that's in the "
+                "certificate, and under Certificate check, pick on, with a CA file, for the CA "
+                "that signed it. If it is self-signed and you have no CA file, pick off: accept "
+                "any certificate. Then nothing proves which server gets the credential.")
     if "SSLError" in kinds or any("[SSL" in str(c) for c in chain):
         return "The server doesn't answer with HTTPS there. Check the port, and http or https."
     if "TimeoutException" in kinds or "TimeoutError" in kinds:

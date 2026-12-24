@@ -1,0 +1,5 @@
+{# An error beside the field that it is about (#683). `t`: what a refused form holds, whose `at`
+   names the field and `why` says what is wrong. `bad` marks the field, which gets the focus, and
+   `why` goes after its row, for each name that the row has. #}
+{% macro bad(t, name) %}{% if t and t.at == name %} aria-invalid="true" aria-describedby="field-why" autofocus{% endif %}{% endmacro %}
+{% macro why(t) %}{% if t and t.at and t.at in varargs %}<p class="hint said no fwhy" id="field-why" role="alert">{{ t.why | code }}</p>{% endif %}{% endmacro %}

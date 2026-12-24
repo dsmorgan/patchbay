@@ -6,57 +6,83 @@
    nothing, answers with the name and the address: `lookup`, a device_form.Settled. Without a
    script: every button submits the form. The first one, which nobody sees, is what Enter
    presses, so Enter in any field does what **Add this device** does. After a lookup, `focus`
-   is the next thing to fill in; a question gets none, so a second Enter doesn't answer it. #}
+   is the next thing to fill in; a question gets none, so a second Enter doesn't answer it.
+   `setup`, the wizard's form (#677): it asks for the device alone, because the login has a step of
+   its own, and _device_add_script.html looks up what you type while you are still on the page.
+   `fix`: the device answered a ping and not SNMP, so the form takes a new secret for the
+   credential (#683). `typed.neighbor`: the discovered neighbor that this adds. `typed.at`: the field
+   that an error is about (_field_error.html). Each `data-part` is what a lookup can change, and all
+   that the script changes. #}
 {% from "_login_pick.html" import login_pick with context %}
+{% from "_field_error.html" import bad, why as fwhy %}
 {% set t = typed or {} %}
 {% set found = lookup if lookup is defined and lookup else none %}
 {% set both = found or t.name or t.address %}
 {% set shown = typed or adder_open %}
 {% set out, yes = public_address(t.address), (t.confirm_public or "").split() %}
-{% set focus = none if not found or found.ask else "pick" if found.picks else "address" if not t.address
+{% set focus = none if t.at else "fix" if fix else none if not found or found.ask else "pick" if found.picks else "address" if not t.address
    else "name" if not t.name else "snmp" if dv.usable | length > 1 and t.snmp not in dv.usable
-   else "password" if retype else "public" if out and out not in yes else "add" %}
+   else "password" if retype and not setup else "public" if out and out not in yes else "add" %}
 {% macro here(what) %}{{ " autofocus" if focus == what }}{% endmacro %}
 {% if shown %}<div class="adder" id="add-device">{% else %}
 <details class="adder" id="add-device">
   <summary class="go">Add a device</summary>{% endif %}
-  <form method="post" action="/settings/devices/add" class="devform edbox" autocomplete="off">
+  <form method="post" action="/settings/devices/add" class="devform edbox" autocomplete="off"{% if setup %} data-auto data-answered="{{ t.host if found or (t.settled and t.settled[0] != '!') }}"{% endif %}>
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  {% if t.neighbor %}<input type="hidden" name="neighbor" value="{{ t.neighbor }}"><input type="hidden" name="neighbor_name" value="{{ t.neighbor_name }}">{% endif %}
   <button type="submit" class="sr" tabindex="-1" aria-hidden="true" formnovalidate>Add this device</button>
     <fieldset class="f"><legend class="sr">Add a device</legend>
-    {% if found and found.ask %}
+    <div data-part="ask">{% if found and found.ask %}
     <div class="which" role="alert"><p class="said no">Nothing was added. {{ found.ask }} Which one is right?</p>
       <p>{% for use, label in found.choices %}<button type="submit" class="go" name="use" value="{{ use }}" formnovalidate>{{ label }}</button> {% endfor %}</p></div>
-    {% endif %}
+    {% endif %}</div>
     <div class="ins host">
-      <label class="in">Hostname or IP address <input name="host" spellcheck="false" autocapitalize="off" placeholder="e.g. new-switch.example.net" value="{{ t.host }}"></label>
-      <button type="submit" class="go" name="do" value="lookup" formnovalidate>Look up</button>
+      <label class="in">Hostname or IP address <input name="host" spellcheck="false" autocapitalize="off" placeholder="e.g. new-switch.example.net" value="{{ t.host }}"{{ bad(t, "host") }}></label>
+      <span data-part="look" class="flat">{% if both or not setup %}<button type="submit" class="{{ 'lk' if setup else 'go' }}" name="do" value="lookup" formnovalidate>Look up</button>{% endif %}</span>
     </div>
-    {% if found and found.text %}
+    {{ fwhy(t, "host") }}
+    <div data-part="said">{% if found and found.text %}
     <p class="hint said{{ ' no' if found.warn }}" role="status">{{ found.text }}{% if found.complete %} Nothing is added yet. Check it, then select <b>Add this device</b>.{% endif %}</p>
-    {% endif %}
-    {% if found and found.picks %}
+    {% endif %}</div>
+    <div data-part="picks">{% if found and found.picks %}
     <fieldset class="f picks"><legend class="sr">Address</legend>{% for a in found.picks %}
       <label class="check"><input type="radio" name="pick" value="{{ a }}"{{ " checked" if a == t.pick }}{{ here("pick") if a == (t.pick or found.picks[0]) }}> <span class="mono">{{ a }}</span></label>{% endfor %}
     </fieldset>
-    {% endif %}
-    {% if both %}
+    {% endif %}</div>
+    <div data-part="marks">{% if both %}
     {% if t.settled %}<input type="hidden" name="settled" value="{{ t.settled }}">{% endif %}
     <input type="hidden" name="filled_name" value="{{ t.filled_name }}">
-    {% endif %}
+    {% endif %}</div>
     <div class="ins">
-      {% if both %}
-      <label class="in">Name <input name="name" spellcheck="false" autocapitalize="off" placeholder="e.g. new-switch.example.net" value="{{ t.name }}"{{ here("name") }}></label>
-      <label class="in">{{ "Another address" if found and found.picks else "Address" }} <input name="address" spellcheck="false" autocapitalize="off" placeholder="e.g. 192.0.2.10" value="{{ t.address }}"{{ here("address") }}></label>
-      {% endif %}
-      <label class="in">SNMP credential <select name="snmp" required{{ here("snmp") }}>{% if dv.usable | length > 1 %}
+      <span data-part="both" class="flat">{% if both %}
+      <label class="in">Name <input name="name" spellcheck="false" autocapitalize="off" placeholder="e.g. new-switch.example.net" value="{{ t.name }}"{{ here("name") }}{{ bad(t, "name") }}></label>
+      <label class="in"><span data-part="label">{{ "Another address" if found and found.picks else "Address" }}</span> <input name="address" spellcheck="false" autocapitalize="off" placeholder="e.g. 192.0.2.10" value="{{ t.address }}"{{ here("address") }}{{ bad(t, "address") }}></label>
+      {% endif %}</span>
+      {% if setup and dv.usable | length == 1 %}<input type="hidden" name="snmp" value="{{ dv.usable[0] }}">
+      {% else %}<label class="in">SNMP credential <select name="snmp" required{{ here("snmp") }}{{ bad(t, "snmp") }}>{% if dv.usable | length > 1 %}
         <option value="">Pick one</option>{% endif %}{% for n in dv.usable %}
-        <option{{ " selected" if n == t.snmp }}>{{ n }}</option>{% endfor %}</select></label>
-      <label class="in">Note (optional) <input name="note" value="{{ t.note }}"></label>
+        <option{{ " selected" if n == t.snmp }}>{{ n }}</option>{% endfor %}</select></label>{% endif %}
+      {% if not setup %}<label class="in">Note (optional) <input name="note" value="{{ t.note }}"></label>{% endif %}
     </div>
-    {% if out %}<label class="check warn"><input type="checkbox" name="confirm_public" value="{{ out }}"{{ " checked" if out in yes }}{{ here("public") }}> Send the credentials to <span class="mono">{{ out }}</span>, an address on the internet</label>{% endif %}
+    {{ fwhy(t, "name", "address", "snmp") }}
+    {% if fix %}
+    <fieldset class="f fix"><legend>New secret for {{ fix.name }}</legend>
+      <input type="hidden" name="new_secret" value="{{ fix.name }}">
+      <div class="ins">{% for name, label in fix.labels %}
+        <label class="in">{{ label }} <input type="password" name="{{ name }}" autocomplete="new-password" spellcheck="false"{{ here("fix") if loop.first }}{{ bad(t, name) }}></label>{% endfor %}
+      </div>
+      {{ fwhy(t, "new_community", "new_auth_password", "new_privacy_password") }}
+      <p class="hint{{ " said no" if fix_again }}">{% if fix_again %}Enter the new secret again: patchbay never sends one back to the page.
+        {% else %}If the saved one is wrong, enter the right one here.{% endif %}
+        <b>Add this device</b> saves it, also if the device doesn't answer. Leave this empty to keep the saved one.</p></fieldset>
+    {% elif snmp_in_use %}
+    <p class="hint">Other devices use this SNMP credential. If this device has another secret, add a credential for it
+      {% if next %}in <a href="{{ wizard_base }}/device#step-snmp">SNMP credential</a>{% else %}on <a href="{{ settings_url('snmp_credentials') }}">SNMP credentials</a>{% endif %}.</p>
+    {% endif %}
+    <div data-part="public">{% if out %}<label class="check warn"><input type="checkbox" name="confirm_public" value="{{ out }}"{{ " checked" if out in yes }}{{ here("public") }}{{ bad(t, "confirm_public") }}> Send the credentials to <span class="mono">{{ out }}</span>, an address on the internet</label>{% endif %}</div>
+    {{ fwhy(t, "confirm_public") }}
     </fieldset>
-    {% if logins is defined and logins and logins.editable %}
+    {% if not setup and logins is defined and logins and logins.editable %}
     {# its config backup login (#552): optional, saved with the device #}
     <fieldset class="f backup"><legend>Config backup (optional)</legend>
     {{ login_pick(logins, logins.boxes_new, t.login or "", t.model or "", "oxidized-models-add", dict(t, focus=focus)) }}
@@ -64,8 +90,11 @@
     {% if retype %}<p class="hint said no">Enter the config backup password again. patchbay never sends a password back to the page.</p>
     {% else %}<p class="hint">You can give the device a login later.</p>{% endif %}</fieldset>
     {% endif %}
-    <p class="hint">patchbay's monitoring software, LibreNMS, must reach the device over SNMP before
-      anything is saved, which can take up to a minute.</p>
-    <p class="foot"><button type="submit" class="go"{{ here("add") }}>Add this device</button></p>
+    <p class="hint">patchbay's monitoring software, LibreNMS, checks the device over SNMP first, which can take up
+      to a minute. patchbay adds the device only if it answers.</p>
+    <p class="foot"><button type="submit" class="go"{{ here("add") }}>Add this device</button>
+      {% if t.neighbor %}<button type="submit" class="lk del" form="dismiss-typed" aria-label="Dismiss {{ t.neighbor_name or t.neighbor }}">Dismiss</button>{% endif %}</p>
   </form>
+  {% if t.neighbor %}<form method="post" action="/settings/devices/neighbors/dismiss" id="dismiss-typed">
+    <input type="hidden" name="key" value="{{ t.neighbor }}"><input type="hidden" name="name" value="{{ t.neighbor_name }}">{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}</form>{% endif %}
 {{ "</div>" | safe if shown else "</details>" | safe }}

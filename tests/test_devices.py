@@ -870,7 +870,7 @@ def test_the_add_form_asks_only_for_what_the_picked_login_needs(engine, signed_i
     r = signed_in.post("/settings/devices/add", headers=SAME,
                        data={**DEVICE, "login": "backup", "model": "ios"})
     assert r.status_code == 409 and engine.seen == []
-    assert re.search(r'name="password"[^>]*spellcheck="false"></label>', r.text)
+    assert re.search(r'name="password"[^>]*aria-invalid="true" aria-describedby="field-why" autofocus></label>', r.text)
     assert "backup is new to this device. Enter its password." in r.text
     # another password than the saved one is refused before the engine is asked
     r = signed_in.post("/settings/devices/add", headers=SAME, data={
@@ -944,6 +944,7 @@ def test_a_busy_database_after_the_engine_took_the_device_says_so(engine, signed
                        headers=SAME)
     assert r.status_code == 409 and DEVICE["name"] in engine.devices
     page = " ".join(r.text.split())
-    assert "Device added to the engine only" in page and "Adopt it" in page
+    assert "Device added to the engine only" in page and "after the next poll" in page
+    assert '<a href="/settings/devices">Open Devices</a>' in page
     assert "devices" not in stored().doc
     assert LOGIN_PW not in r.text and LOGIN_PW not in caplog.text

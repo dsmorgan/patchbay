@@ -516,7 +516,9 @@
     if (!b || b.closest("[inert]")) return;
     const section = b.closest(".set"), row = b.closest(".row"), form = b.closest("form");
     switch (b.dataset.do) {
-      case "add": edit(section, null); break;
+      case "add":         // setup has a button for each kind (#679)
+        if (b.dataset.kind) $("[data-kinds]", section).value = b.dataset.kind;
+        edit(section, null); break;
       case "edit": edit(section, row); break;
       case "delete": remove(section, row); break;
       case "test": test(form); break;
@@ -562,7 +564,9 @@
   });
 
   // a reload would lose an open editor, a change that isn't saved, or a filter
-  window.patchbayHold = () => busy(document) || $$("[data-find]").some(i => i.value);
+  const typing = i => i.type === "checkbox" || i.type === "radio" ? i.checked !== i.defaultChecked
+    : i.type !== "hidden" && i.value !== i.defaultValue;
+  window.patchbayHold = () => busy(document) || $$("form.devform input").some(typing) || $$("[data-find]").some(i => i.value);
 
   // --- arriving from another page ---
   // A link (settings_view.asked) opens an editor or points at an entry, once:

@@ -171,6 +171,89 @@ def test_setup_says_it_too(engine, requests_dir):
     assert "sw2" not in page and "Reload this page" in page
 
 
+def test_setups_third_step_follows_the_backup(client, conn, env, engine, requests_dir, tmp_path,
+                                              monkeypatch):
+    """Not done because a login exists: a refused one is open to correct, and done takes a backup."""
+    import json
+
+    from patchbay import db, managed
+    from tests.test_install_messages import MONITOR_LINK
+    (tmp_path / "link").mkdir()
+    (tmp_path / "link" / managed.MONITOR_FILE).write_text(json.dumps(MONITOR_LINK))
+    monkeypatch.setattr(managed, "LINK_DIR", str(tmp_path / "link"))
+
+    def third(saved=""):
+        page = client.get("/setup/wizard/device" + saved).text
+        head = re.search(r'<h4 class="([^"]*)" id="h-step-3">(.*?)</h4>', page, re.S)
+        opened = re.search(r'<details class="adder"( open)? data-login="switches"><summary class="go">Edit', page)
+        return page, head[1].split(), re.sub("<[^>]+>", "", head[2]), bool(opened[1])
+    _written(conn, env, engine)
+    db.set_state(conn, "setup_wizard", json.dumps({"steps": {}, "finished": False}))
+    conn.commit()
+    now = time.time()
+    _engine(engine, listed=now - 60)
+    _run(engine, "sw1", "success", now)
+    _, cls, words, opened = third()
+    assert "done" not in cls and "waiting for a backup" in words and not opened
+    _run(engine, "sw2", "no_connection", now, AUTH)
+    page, cls, words, opened = third()
+    assert "done" not in cls and "needs a look" in words and opened
+    assert "Correct it below, under <b>Edit the login switches</b>." in page and SECRET not in page
+    # right after the correction, the last try is still the refused one
+    _run(engine, "sw2", "no_connection", now - 30, AUTH)
+    page, cls, words, opened = third("?saved=login")
+    assert not opened and "Until then, this step shows the last try." in page
+    assert "Correct it below" not in page and "done" not in cls
+    # the same page reloaded, after the engine tried the new one and the device refused it too
+    _run(engine, "sw2", "no_connection", now + 5, AUTH)
+    page, _, words, opened = third("?saved=login")
+    assert opened and "needs a look" in words and 'id="login-said"' not in page
+    _run(engine, "sw2", "success", now)
+    page, cls, words, opened = third()
+    assert "done" in cls and not opened and "data-trying>" not in page
+
+
+@pytest.mark.parametrize("enable", [False, True])
+def test_a_wrong_model_is_corrected_in_setup(client, conn, env, engine, requests_dir, tmp_path,
+                                             monkeypatch, enable):
+    """The step's own form changes the model, takes no password, and comes back."""
+    import json
+
+    from patchbay import db, managed, settings_store
+    from tests.page_forms import forms
+    from tests.test_config_backup import SAME
+    from tests.test_install_messages import MONITOR_LINK
+    (tmp_path / "link").mkdir()
+    (tmp_path / "link" / managed.MONITOR_FILE).write_text(json.dumps(MONITOR_LINK))
+    monkeypatch.setattr(managed, "LINK_DIR", str(tmp_path / "link"))
+    monkeypatch.setattr(bs, "_enables", lambda *a: {"switches": enable})
+    screen = "/setup/wizard/device"
+    _written(conn, env, engine)
+    db.set_state(conn, "setup_wizard", json.dumps({"steps": {}, "finished": False}))
+    conn.commit()
+    now = time.time()
+    _engine(engine, listed=now - 60)
+    _run(engine, "sw1", "no_connection", now + 5, "Timeout::Error")
+    _run(engine, "sw2", "success", now + 5)
+    page = client.get(screen).text
+    assert "Change the model of sw1" in page and "Change the model of sw2" not in page
+    assert "enable password" in page and "under <b>Edit the login switches</b>" in page
+    form = forms(page, "/settings/devices/login")[0]
+    assert form.fields["model"] == "ios" and "password" not in form.fields
+    bad = client.post(form.action, headers=SAME, data=form.filled(model="not a model!"))
+    assert bad.status_code == 400 and f'action="{screen}"' in bad.text
+    assert "Change the model of sw1" in bad.text and 'value="not a model!"' in bad.text
+    r = client.post(form.action, headers=SAME, data=form.filled(model="nxos"))
+    assert (r.status_code, r.headers["location"]) == (303, screen + "?saved=login#logins")
+    logins = {e["device"]: e for e in settings_store.read(conn).doc["device_logins"]}
+    assert logins["sw1"]["model"] == "nxos" and logins["sw1"]["login"] == "switches"
+    # the try from before the save: the step waits, looks again by itself, and offers no form
+    _run(engine, "sw1", "no_connection", now - 5, "Timeout::Error")
+    page = client.get(r.headers["location"].split("#")[0]).text
+    assert "Until then, this step shows the last try." in page and "data-trying>" in page
+    assert "Change the model of" not in page and SECRET not in page
+
+
 # --- the engine's side ---------------------------------------------------------------
 
 def test_a_refused_login_is_one_try_a_round():

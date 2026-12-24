@@ -463,13 +463,40 @@ def _plugin_rows(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[st
 def _plugin_kinds(here: Iterable[str]) -> list[dict[str, Any]]:
     """What the form needs of each installed plugin that declares settings."""
     return [{"name": n, "title": src.title(n), "plugin": True, "hint": f"The plugin {n}.",
-             "here": n in here, "tests": tests_itself(n),
+             "kind": source_kinds.kind_of(all_collectors()[n]), "here": n in here, "tests": tests_itself(n),
              "fields": [{"name": f.name, "label": f.label, "help": f.help,
                          "kind": type(f).__name__, "required": getattr(f, "required", True),
                          "example": getattr(f, "example", ""),
                          "options": list(getattr(f, "options", {}).items())} for f in fields],
              "blank": {"verify": "", **_plugin_inputs(fields, {})}}
             for n in sorted(all_collectors()) if (fields := src.plugin_fields(n))]
+
+
+# what each kind of source adds, for someone who hasn't seen patchbay's pages yet (#679)
+ROLES = (
+    (source_kinds.FIREWALL, "Firewall",
+     "Adds its interfaces, gateways, and DHCP leases, so that devices get names and the map "
+     "shows your internet connection."),
+    (source_kinds.CONTROLLER, "Wireless controller",
+     "Adds your access points and the clients on them."),
+    (source_kinds.HYPERVISOR, "Hypervisor",
+     "Adds your hosts, their virtual machines, and the switch ports that they use."),
+    (source_kinds.IPAM, "IP address management",
+     "Adds your documented subnets and addresses, and shows where the network differs."),
+    (source_kinds.DHCP_DNS, "DHCP or DNS server", "Adds names and addresses."),
+    (source_kinds.CABLE, "Gear that works as a cable",
+     "Adds what your switches can't see between two ports, such as powerline adapters."),
+    (source_kinds.MONITORING, "Monitoring or config backup", "Adds what it already collects."),
+    (source_kinds.OTHER, "Other", "From the plugins that you installed."),
+)
+
+
+def offers(kinds: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """What setup offers to add, by what it is: each role with the products
+    that patchbay supports and that aren't set up yet (#679)."""
+    left = [k for k in kinds if not k["here"]]
+    return [{"title": title, "adds": adds, "kinds": mine} for kind, title, adds in ROLES
+            if (mine := [k for k in left if k["kind"] == kind])]
 
 
 def _go_on(without: tuple[str, ...], run: set[str], env: Mapping[str, str]) -> str:
@@ -567,15 +594,22 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                       "here": n in here,
                       "poll": last_poll(n, fresh, failed) if configured else None})
     kinds = ([{"name": n, "title": s.title, "parts": PARTS[n], "example": EXAMPLES[n],
-               "hint": HINTS[n], "here": n in here, "blank": {"verify": ""}, "tests": True}
+               "hint": HINTS[n], "kind": source_kinds.kind_of(all_collectors().get(n)), "here": n in here,
+               "blank": {"verify": ""}, "tests": True}
               for n, s in SOURCES.items()] if editable else []) + (
         _plugin_kinds(here) if plugins_editable else [])
+    polls = {m.source: last_poll(m.source, fresh, failed, waits) for m in settings.managed
+             if m.state == "polled"}
     return {
         "plugins": plugs,
+        # not what the stack's own engines do, also while one of them is still starting
+        "offers": offers(k for k in kinds if k["name"] not in {m.source for m in settings.managed}),
         "managed": [{"role": m.role, "title": m.title, "engine": SOURCES[m.source].title,
                      "address": m.address, "state": m.state, "why": m.why,
-                     "typed": m.typed,
-                     "poll": last_poll(m.source, fresh, failed, waits) if m.state == "polled" else None}
+                     "typed": m.typed, "starting": m.starting, "poll": polls.get(m.source),
+                     # what setup shows an engine for, which it otherwise leaves out (#679)
+                     "trouble": not m.starting if m.state != "polled" else
+                     polls[m.source]["state"] in ("failed", "broken")}
                     for m in settings.managed],
         "failed": sorted(failed),
         "rows": rows, "unlisted": unlisted, "owned": owned, "editable": editable,

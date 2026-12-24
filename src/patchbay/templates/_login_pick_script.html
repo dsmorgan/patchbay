@@ -1,9 +1,12 @@
-{# A device's login form shows only the boxes that the picked login needs (#637, _login_pick.html). #}
+{# A device's login form shows only the boxes that the picked login needs (#637, _login_pick.html).
+   A device that gets a login needs its model, so the browser asks for that before the submit (#683):
+   a refused save would ask for the password again. #}
 <script>
 (() => {
   function fit(pick) {
     const o = pick.selectedOptions[0], form = pick.form;
     const asks = (o?.dataset.asks ?? "").split(" ");
+    if (form.elements.model) form.elements.model.required = !!pick.value;
     for (const at of form.querySelectorAll("[data-for]"))
       at.hidden = !at.dataset.for.split(" ").some(x => asks.includes(x));
     for (const i of form.querySelectorAll("[data-for] input")) i.disabled = !!i.closest("[data-for][hidden]");
@@ -11,7 +14,23 @@
     form.querySelector("[data-says]:not(option)").textContent = o?.dataset.says ?? "";
     form.querySelector("[data-change]").href = o?.dataset.href ?? "";
   }
+  function need(box) {        // a login's form that lists devices
+    const model = box.form?.elements[`model.${box.value}`];
+    if (model) model.required = box.checked;
+  }
+  const DEVICE = "input[type=checkbox][name=device]";
+  const start = () => {
+    for (const p of document.querySelectorAll("select[data-pick]"))
+      if (p.form.elements.model) p.form.elements.model.required = !!p.value;
+    document.querySelectorAll(DEVICE).forEach(need);
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+  // the browser can't point at a field that is folded away
+  document.addEventListener("invalid", e => {
+    for (let d = e.target.closest("details"); d; d = d.parentElement.closest("details")) d.open = true;
+  }, true);
   document.addEventListener("change", e => {
+    if (e.target.matches(DEVICE)) need(e.target);
     if (!e.target.matches("select[data-pick]")) return;
     // a password typed for one login never goes to another
     for (const i of e.target.form.querySelectorAll("[data-for] input[type=password]")) i.value = "";
@@ -21,6 +40,7 @@
   document.addEventListener("reset", e => {
     const pick = e.target.querySelector("select[data-pick]");
     if (pick) setTimeout(() => fit(pick));
+    setTimeout(() => e.target.querySelectorAll(DEVICE).forEach(need));
   });
 })();
 </script>

@@ -1,0 +1,150 @@
+{# Setup's add form looks up what you type while you are still on the page (#677), so a hostname
+   takes one submit: the same request that **Add this device** makes without this script, whose
+   answer is a page that shows the address. Nothing is ever added from here: `do=lookup` only
+   looks (device_form.settle).
+   The answer changes only the form's `data-part`s, never a box that you type in: Name and Address
+   take the answer when they still hold what was asked about and you aren't in them. Otherwise
+   nothing changes at all, because half an answer would vouch for an address that DNS didn't
+   give, and the lookup runs again when you leave the box. No secret goes with a lookup.
+   An address counts as seen only once it was there for SEEN_MS: an Enter that you pressed for the
+   lookup never adds the device, and a line says to press again. #}
+<p class="sr" role="status" id="add-says"></p>
+<script>
+(() => {
+  const SEEN_MS = 600;
+  const says = document.getElementById("add-says");
+  const form = at => (at ?? document).querySelector("#add-device form[data-auto]");
+  const part = (f, name) => f.querySelector(`[data-part=${name}]`);
+  const host = f => f.elements.host.value.trim();
+  const fresh = f => host(f) && host(f) !== f.dataset.answered;
+  const FILLED = ["name", "address"];
+  // a page that a submit led to shows its address from now on
+  let timer, run, shown = form()?.dataset.answered ? performance.now() : -Infinity;
+
+  function fits(f, got, sent) {
+    return FILLED.every(n => {
+      const now = f.elements[n], to = got.elements[n];
+      return !now || !to || now.value === to.value
+        || now.value === sent[n] && now !== document.activeElement;
+    });
+  }
+
+  function apply(f, got) {
+    const inside = document.activeElement?.closest("[data-part]");
+    const ticked = [...part(f, "public").querySelectorAll("input:checked")].map(i => i.value);
+    for (const name of ["ask", "said", "picks", "marks", "public"])
+      part(f, name).replaceChildren(...part(got, name).childNodes);
+    for (const i of part(f, "public").querySelectorAll("input")) i.checked = ticked.includes(i.value);
+    if (!part(f, "look").childElementCount) part(f, "look").replaceChildren(...part(got, "look").childNodes);
+    if (!part(f, "both").childElementCount) part(f, "both").replaceChildren(...part(got, "both").childNodes);
+    else if (part(got, "both").childElementCount) {
+      for (const n of FILLED)
+        if (f.elements[n].value !== got.elements[n].value) f.elements[n].value = got.elements[n].value;
+      part(f, "label").textContent = part(got, "label").textContent;
+    }
+    held();
+    // what the last answer said is about another address
+    for (const old of f.querySelectorAll(".fwhy")) old.remove();
+    for (const i of f.querySelectorAll("[aria-invalid]")) {
+      i.removeAttribute("aria-invalid");
+      i.removeAttribute("aria-describedby");
+    }
+    for (const old of f.closest(".step, .set")?.querySelectorAll(".answer") ?? []) old.remove();
+    if (inside && !document.activeElement?.closest("form")) f.elements.host.focus();
+  }
+
+  // a line under the button, or none: why a submit did nothing
+  function held(why = "") {
+    const f = form();
+    let line = f?.querySelector(".held");
+    if (!why) { line?.remove(); return; }
+    if (!line) {
+      line = document.createElement("p");
+      line.className = "hint said no held";
+      f.querySelector(".foot").after(line);
+    }
+    line.textContent = says.textContent = why;
+  }
+
+  // whether the form shows the answer
+  function look(f) {
+    clearTimeout(timer);
+    if (!fresh(f)) { run?.stop.abort(); return Promise.resolve(false); }
+    if (run?.host === host(f)) return run.answer;
+    run?.stop.abort();
+    const mine = run = {host: host(f), stop: new AbortController()};
+    return mine.answer = ask(f, mine).finally(() => { if (run === mine) run = null; });
+  }
+
+  async function ask(f, mine) {
+    const data = new URLSearchParams(new FormData(f)), sent = {};
+    for (const i of f.querySelectorAll("input[type=password]")) data.delete(i.name);
+    for (const n of FILLED) sent[n] = f.elements[n]?.value;
+    data.set("do", "lookup");
+    says.textContent = "Looking it up.";
+    try {
+      const r = await fetch(f.action, {method: "POST", body: data, signal: mine.stop.signal, redirect: "error"});
+      if (!r.ok && r.status !== 409) return false;       // the submit shows an error, not this
+      const got = form(new DOMParser().parseFromString(await r.text(), "text/html"));
+      if (!got || run !== mine || host(f) !== mine.host || !fits(f, got, sent)) return false;
+      const next = got.querySelector("[autofocus]");
+      mine.next = next?.type === "password" || next?.closest(".foot") ? "" : next?.name ?? null;
+      apply(f, got);
+      f.dataset.answered = mine.host;
+      shown = performance.now();
+      says.textContent = [part(f, "ask"), part(f, "said")]
+        .map(p => p.textContent.replace(/\s+/g, " ").trim()).filter(Boolean).join(" ");
+      return mine;
+    } catch (e) {
+      return false;       // the form works without it
+    } finally {
+      if (says.textContent === "Looking it up." && (run === mine || !run)) says.textContent = "";
+    }
+  }
+
+  document.addEventListener("input", e => {
+    const f = form();
+    if (!f || e.target !== f.elements.host) return;
+    clearTimeout(timer);
+    held();
+    if (host(f) !== f.dataset.answered) {
+      // what the last answer said is about another host. Its return is looked up again
+      f.dataset.answered = "";
+      for (const name of ["ask", "said", "picks"]) part(f, name).replaceChildren();
+    }
+    timer = setTimeout(() => look(f), 800);
+  });
+  document.addEventListener("focusout", e => {
+    const f = form();
+    // the focus has moved by then
+    if (f && ["host", ...FILLED].some(n => e.target === f.elements[n])) setTimeout(() => look(f));
+  });
+  // Enter that is held down is one Enter
+  document.addEventListener("keydown", e => {
+    if (e.key === "Enter" && e.repeat && form()?.contains(e.target)) e.preventDefault();
+  });
+  // submitted before the answer came: show it here, and the next submit adds the device
+  document.addEventListener("submit", async e => {
+    const f = e.target;
+    if (f !== form()) return;
+    if (!e.submitter?.name && performance.now() - shown < SEEN_MS) {
+      e.preventDefault();
+      held("Check the address, then select Add this device again.");
+      return;
+    }
+    clearTimeout(timer);
+    if (f.dataset.asked || e.submitter?.name || !fresh(f)) { run?.stop.abort(); return; }
+    e.preventDefault();
+    const got = await look(f);
+    if (got) {
+      // the next thing to fill in, or the button. A question gets no focus: Enter mustn't answer it
+      if (got.next === "") f.querySelector(".foot button").focus();
+      else if (got.next) f.querySelector(`[name="${got.next}"]`)?.focus();
+      return;
+    }
+    if (!fresh(f)) return;
+    f.dataset.asked = "1";
+    f.requestSubmit();
+  });
+})();
+</script>

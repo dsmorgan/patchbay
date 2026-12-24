@@ -34,6 +34,8 @@ PROBE_TIMEOUT_S = 4.0
 # not keeping up (or has stopped)
 POLLER_STALE_MIN = 30
 ERRORS_SHOWN = 8
+# how long after an add on Settings the engine may still not have polled any device
+FIRST_POLL_GRACE = 900
 
 # the next level of troubleshooting, by role: what to run where the stack
 # file is, and the Podman unit's equivalent (docs/plan/install-lifecycle.md#troubleshoot)
@@ -103,10 +105,11 @@ def _json(client: httpx.Client, path: str, headers: dict | None = None) -> Any:
     return r.json()
 
 
-def _monitor(settings: Any, now: float) -> dict:
+def _monitor(settings: Any, now: float, added: float | None = None) -> dict:
     """The monitoring engine, through LibreNMS's API: its version and database
     from /system, its poller from the newest `last_polled` of its devices.
-    The API says nothing of the cache (Redis), so the row says that."""
+    The API says nothing of the cache (Redis), so the row says that. `added`:
+    when Settings last added a device (FIRST_POLL_GRACE, #683)."""
     out: dict = {"version": None, "parts": [], "last_work": None, "problems": []}
     auth = {"X-Auth-Token": settings.librenms_token}
     try:
@@ -145,6 +148,8 @@ def _monitor(settings: Any, now: float) -> dict:
                          if isinstance(d, dict) and str(d.get("disabled")) != "1") if t is not None]
     if not devices:
         out["parts"].append(_part("Poller", "ok", "no devices yet, so nothing to poll"))
+    elif not times and added is not None and 0 <= now - added < FIRST_POLL_GRACE:
+        out["parts"].append(_part("Poller", "waiting", "polls the first device within a few minutes"))
     elif not times:
         out["parts"].append(_part("Poller", "warn", "no device has been polled yet"))
     else:
@@ -281,11 +286,13 @@ def _poll_errors(lines: list[str], source: str) -> list[str]:
 
 def rows(settings: Any, lines: list[str] | None = None, now: float | None = None,
          probe: bool = True, waiting: config_backup.Waiting | None = None,
-         backups: Mapping[str, "backup_state.State"] | None = None) -> list[dict]:
+         backups: Mapping[str, "backup_state.State"] | None = None,
+         added: float | None = None) -> list[dict]:
     """One row for each engine that the stack file runs, or [] when it runs
     none. Calls each engine's API once (`probe=False` skips that). `waiting`:
     config_backup.waiting, so that an engine with nothing to do yet doesn't
-    read as broken. `backups`: backup_state.read, for the reasons (#682)."""
+    read as broken. `backups`: backup_state.read, for the reasons (#682).
+    `added`: devices.last_added, for the engine's first poll of a device (#683)."""
     now = time.time() if now is None else now
     out = []
     for m in getattr(settings, "managed", ()):
@@ -293,14 +300,17 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
         row: dict = {"role": m.role, "source": m.source, "title": m.title, "managed": m.state,
                      "state": "ok", "version": None, "last_work": None, "last_work_ago": None,
                      "parts": [], "errors": [], "fixes": [], "next": None}
-        if m.state == "waiting":
+        if m.state == "waiting" and m.starting:
+            row.update(state="waiting", parts=[_part("Connection", "waiting", (
+                m.why or "").removeprefix(f"the {m.title.lower()} is "))])
+        elif m.state == "waiting":
             row.update(state="fail", errors=[m.why or "the engine hasn't told patchbay how to reach it"])
         elif m.state == "shadowed":
             row.update(state="unknown", parts=[_part(
                 "Connection", "unknown", "patchbay polls the source entry that you typed, so it doesn't "
                 "check this engine")])
         elif probe:
-            found = (_monitor(settings, now) if m.role == "monitor"
+            found = (_monitor(settings, now, added) if m.role == "monitor"
                      else _config_backup(settings, now, waiting, backups))
             polled = _poll_errors(lines or [], m.source)
             if waiting and m.role == "config-backup" and not found["problems"]:
@@ -327,7 +337,8 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
 def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None,
            now: float | None = None, probe: bool = True,
            waiting: config_backup.Waiting | None = None,
-           backups: Mapping[str, "backup_state.State"] | None = None) -> dict:
+           backups: Mapping[str, "backup_state.State"] | None = None,
+           added: float | None = None) -> dict:
     """The support bundle: what someone needs to help, and nothing that
     grants access. It holds versions, the stack revision, the health rows,
     recent errors, and the settings as the Settings export shows them
@@ -337,7 +348,7 @@ def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None
     remove what it knows as a credential: a note that you typed into a
     setting ships as it is, so read the file before you share it."""
     now = time.time() if now is None else now
-    health = rows(settings, lines, now, probe, waiting, backups)
+    health = rows(settings, lines, now, probe, waiting, backups, added)
     state = stack.view(env)
     doc = {
         "format": BUNDLE_FORMAT,

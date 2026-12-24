@@ -108,7 +108,8 @@ def test_an_upgraded_install_isnt(clean_env, tmp_path):
 
 def test_the_password_screen_goes_on_into_the_wizard(client, stack):
     r = client.get(wizard.BASE)
-    assert r.status_code == 303 and r.headers["location"] == wizard.path("device")
+    assert r.status_code == 303
+    assert r.headers["location"] == wizard.path("device")
     page = client.get(wizard.path("device"))
     assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
     assert "Your first switch" in page.text
@@ -184,16 +185,19 @@ def test_the_whole_way_through(client, stack):
     # 1. the SNMP credential, with the Settings route, back to the screen
     r = client.post("/settings/devices/credential", headers=SAME,
                     data={**CREDENTIAL, "next": wizard.path("device")})
-    assert r.status_code == 303 and r.headers["location"] == wizard.path("device")
+    assert r.status_code == 303
+    assert r.headers["location"] == wizard.path("device") + "?saved=snmp#devices"
     page = client.get(wizard.path("device")).text
     assert COMMUNITY not in page
     assert 'action="/settings/devices/add"' in page and 'value="/setup/wizard/device"' in page
     # 2. the switch: the engine's answer, and the way on
     r = client.post("/settings/devices/add", headers=SAME,
                     data={**DEVICE, "next": wizard.path("device")})
-    assert r.status_code == 200 and "Device added" in r.text and "WS-C2960" in r.text
-    assert 'href="/setup/wizard/device"' in r.text and "Continue setup" in r.text
-    assert COMMUNITY not in r.text
+    assert r.status_code == 303
+    assert r.headers["location"] == wizard.path("device") + "?added=sw1.example.net#devices"
+    page = client.get(r.headers["location"]).text
+    assert "Added sw1.example.net at 192.0.2.10." in page and "WS-C2960" in page
+    assert COMMUNITY not in page
     assert len(stack.posts()) == 1
     page = client.get(wizard.path("device")).text
     assert "sw1.example.net" in page and 'action="/settings/logins"' in page
@@ -272,7 +276,7 @@ def test_engines_that_you_run_yourself_skip_the_device_screens(client, stack, cl
 def test_an_engine_still_setting_itself_up_keeps_the_device_screens(client, stack):
     (stack.link / managed.MONITOR_FILE).unlink()
     page = client.get(wizard.path("device"))
-    assert page.status_code == 200 and "still setting itself up" in page.text
+    assert page.status_code == 200 and "The monitoring engine is still starting" in page.text
     assert 'action="/settings/devices/add"' not in page.text
 
 
@@ -299,12 +303,13 @@ def test_the_other_settings_routes_go_back_too(client, stack):
     r = client.post("/settings/logins", headers=SAME,
                     data={"name": "core", "user": "backup", "password": "l0ginCANARY",
                           "next": wizard.path("device")})
-    assert r.status_code == 303 and r.headers["location"] == wizard.path("device")
+    assert r.status_code == 303
+    assert r.headers["location"] == wizard.path("device") + "?saved=login#logins"
     assert "l0ginCANARY" not in client.get(wizard.path("device")).text
-    # a failed add says where to go back to
+    # a failed add stays on the screen
     r = client.post("/settings/devices/add", headers=SAME,
                     data={**DEVICE, "snmp": "", "next": wizard.path("neighbors")})
-    assert r.status_code == 400 and 'href="/setup/wizard/neighbors"' in r.text
+    assert r.status_code == 400 and 'action="/setup/wizard/neighbors"' in r.text
 
 
 # --- a restore takes it away -------------------------------------------------------------

@@ -14,11 +14,12 @@ docker compose up -d
 docker compose logs patchbay
 ```
 
-You need no env file, no `chown`, and no `sudo`. The log ends with the
-release, the stack revision, and a setup code:
+You need no env file, no `chown`, and no `sudo`. The first lines that say
+what to do are the release, the stack revision, and a setup code. Your release
+and your code differ:
 
 ```text
-patchbay  | patchbay 0.48.0, stack revision 2
+patchbay  | patchbay 0.50.0, stack revision 2
 patchbay  | This install has no password yet.
 patchbay  | Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
 patchbay  | (That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
@@ -29,23 +30,25 @@ Lines from the web server follow, and end with
 patchbay can't see which port the host gives its container.
 
 The browser takes it from there, on `http://<this host>:8113/setup`, the port
-that the stack file publishes. A new install takes 7 actions in all: the 4
-commands above, and then 3 screens.
+that the stack file publishes. A new install takes 8 steps in all: the 4
+commands above, and then 4 screens.
 
 5. **A password.** Enter the setup code, and choose a password. Sign-in is on
    from then. See [Set the first password](#set-the-first-password).
-6. **Your first switch.** Enter its address and an SNMP credential, and, if
-   you want its config backed up, a read-only login. patchbay adds the switch
-   to the monitoring engine, and to the config backup engine when you give it
-   a login, and shows what the monitoring engine found.
+6. **Your first switch.** Enter an SNMP credential, and then the switch's
+   hostname or IP address. patchbay looks up the other one and shows you both,
+   and **Add this device** adds the switch to the monitoring engine. If you want
+   its config backed up, enter a read-only login after that.
 7. **Its neighbors.** patchbay lists the devices that the switch hears over
-   LLDP or CDP and that nothing monitors yet. Add the ones that you want.
+   LLDP or CDP and that nothing monitors yet, usually within 15 minutes. You
+   don't have to wait for the list: it's on **Settings** too.
+8. **Platforms, key file, and backups.** Add what SNMP can't see, if you run it:
+   the firewall, the wireless controller, the hypervisor, and IPAM, each with
+   **Test connection**. Copy the key file off the host with the command that the
+   screen shows, and check the switch for scheduled backups.
 
-A last screen offers what SNMP can't see: the firewall, the wireless
-controller, the hypervisor, and IPAM, each with **Test connection**. It shows
-the command that copies the key file off the host, and the switch for
-scheduled backups. You edit no file. See [Finish the setup](#finish-the-setup)
-for each screen.
+You edit no file, and you can skip any screen after the password. See
+[Finish the setup](#finish-the-setup) for each one.
 
 **Requirements:** Docker Engine 24.0 or later, with Docker Compose 2.20.1 or
 later (the `docker compose` plugin, not the old `docker-compose`). Check with
@@ -431,7 +434,7 @@ docker compose logs patchbay
 ```
 
 ```text
-patchbay 1.0.0, stack revision 2
+patchbay 0.50.0, stack revision 2
 This install has no password yet.
 Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
 (That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
@@ -477,32 +480,50 @@ leaving the screens open. An
 install that you upgraded, moved, or restored has its devices already, and
 doesn't show the wizard.
 
-1. **Your first switch.** Add an SNMP credential (a v2c community, or a v3
-   user), then the switch, by hostname or IP address: patchbay looks the other
-   one up in DNS and shows you both before anything is added. patchbay asks the monitoring
-   engine to add it, monitored by that address, and shows what the engine
-   found: its name, operating system, and hardware. The engine checks the
-   switch over SNMP first, which can take up to a minute. For config backup,
-   add a read-only login for the switch too, in the form that adds the switch
-   (**New login...**) or in the step after it: patchbay writes the config backup
-   engine's device list, and the engine starts by itself
-   ([Config backup logins](configuration.md#config-backup-logins)). The
-   engine checks each device's SSH host key against the one it recorded, and
-   trusts the first key it sees, so add devices from a network that you trust,
-   and use an account that can do nothing else
-   ([SSH host keys](configuration.md#ssh-host-keys)). On a new install the
-   monitoring engine can take a few minutes to set itself up; until then the
-   screen says what it waits for.
+1. **Your first switch.** The screen has three steps, which stay in view and
+   say when they are done:
+
+   1. **SNMP credential:** a v2c community, or a v3 user.
+   2. **The switch:** enter its hostname or IP address. patchbay looks the other
+      one up in DNS and shows you both. The lookup adds nothing: check the name
+      and the address, and select **Add this device**. (Without JavaScript, or if
+      you are faster than the lookup, the first **Add this device** only looks up,
+      and the second one adds.) patchbay asks the monitoring engine to add the
+      switch, monitored by that address, and shows the operating system and the
+      hardware that the engine found. The engine checks the switch over SNMP
+      first, which can take up to a minute. If the switch answers a ping and not
+      SNMP, the form also takes the right community or password for the
+      credential, until a device uses it.
+   3. **Config backup** (optional): a read-only login on the switch. patchbay
+      writes the config backup engine's device list, and the engine starts by
+      itself ([Config backup logins](configuration.md#config-backup-logins)). It
+      fills in the **Oxidized model**, which tells the engine which commands to
+      use, when it knows the one for the operating system. Otherwise, pick it
+      yourself: see [Choose an Oxidized
+      model](configuration.md#choose-an-oxidized-model). The engine checks each
+      device's SSH host key against the one it recorded, and trusts the first key
+      it sees, so add devices from a network that you trust, and use an account
+      that can do nothing else ([SSH host keys](configuration.md#ssh-host-keys)).
+      The step is done when a backup succeeded. If the switch refuses the login,
+      the step says so by itself, and you correct the login there, or the model
+      if that may be wrong. Without JavaScript, reload the page.
+
+   On a new install the monitoring engine can take a few minutes to set itself
+   up; until then the screen says that it is starting.
 2. **Its neighbors.** patchbay lists the devices that your switches hear over
    LLDP or CDP and that match no device it knows. The list comes from the
-   polls: it fills once the engine has read the new switch and patchbay has
-   polled it, usually within 15 minutes. Add the ones that you want, with the
-   same SNMP credential or another, or dismiss them. Enable LLDP or CDP on
-   your switches: neighbor discovery is where the topology map's strongest
-   evidence comes from.
-3. **Platforms, key file, and backups.** Add the platform APIs that you run
-   (OPNsense or pfSense, UniFi, vSphere, phpIPAM) as data sources, and use
-   **Test connection**. Then copy the key file off the host. In the folder of
+   polls: the engine reads a new switch within about 5 minutes, and patchbay
+   polls the engine every 5 minutes, so the list usually fills within 15
+   minutes of the add. You can go on and come back to it on **Settings**. Add the
+   ones that you want, with the same SNMP credential or another, or dismiss
+   them. Enable LLDP or CDP on your switches: neighbor discovery is where the
+   topology map's strongest evidence comes from.
+3. **Platforms, key file, and backups.** The screen offers the other systems
+   that patchbay can read by what they are: a firewall (OPNsense or pfSense), a
+   wireless controller (UniFi), a hypervisor (vSphere), IP address management
+   (phpIPAM), and what your plugins add. Add the ones that you run, and use
+   **Test connection**, or skip this and add them later on **Settings**. The
+   stack's own engines aren't on this list unless one has a problem. Then copy the key file off the host. In the folder of
    your `compose.yaml`:
 
    ```sh
@@ -645,15 +666,18 @@ regenerated, so back it up.
 docker compose logs -f poller
 ```
 
-Every configured source should report `[ok]`. For a source that you added
+Every configured source should report `[ok]`. On a new install, the two engines
+are still starting for the first few minutes, and patchbay says so instead of
+warning you: a warning that is still there after 30 minutes is a real one. For a
+source that you added
 yourself, `401` from LibreNMS means the token is wrong, and
 `Connection refused` means an address points at the host instead of a name
 that the container reaches. **Test connection** on **Settings** checks one
 source at a time.
 
 Open `http://<this host>:8113`: the dashboard lists every device, and the
-topology map draws what the first poll saw. Give LibreNMS two poll cycles
-(about 10 minutes) before you judge the results: port graphs and LLDP links
+topology map draws what the first poll saw. Give LibreNMS about 15 minutes
+after you add a switch before you judge the results: port graphs and LLDP links
 fill in on its schedule, not patchbay's. Declare what no protocol can
 discover (cables to dumb devices, patch panels, internet connections) on the
 **Settings** page as you go; the [README](../README.md#operator-declarations)
