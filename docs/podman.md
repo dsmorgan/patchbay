@@ -210,18 +210,23 @@ To put a volume in a host folder, make its unit a bind mount. This moves
 put the `[Volume]` keys in a full copy of the unit). CI doesn't test it.
 
 ```sh
-systemctl --user stop patchbay
-mkdir -p ~/patchbay/data
-podman volume export patchbay-data | podman unshare tar -x -C ~/patchbay/data
-podman unshare chown 10001:10001 ~/patchbay/data
-podman unshare chmod 700 ~/patchbay/data
-podman volume rm patchbay-data
-mkdir -p ~/.config/containers/systemd/patchbay-data.volume.d
-printf '[Volume]\nDevice=%s\nType=none\nOptions=bind\n' "$HOME/patchbay/data" > ~/.config/containers/systemd/patchbay-data.volume.d/local.conf
-systemctl --user daemon-reload
-systemctl --user stop patchbay-data-volume.service
+systemctl --user stop patchbay && \
+mkdir -p ~/patchbay/data && \
+podman volume export -o ~/patchbay/data.tar patchbay-data && \
+podman unshare tar -x -C ~/patchbay/data -f ~/patchbay/data.tar && \
+podman unshare chown 10001:10001 ~/patchbay/data && \
+podman unshare chmod 700 ~/patchbay/data && \
+podman volume rm patchbay-data && \
+mkdir -p ~/.config/containers/systemd/patchbay-data.volume.d && \
+printf '[Volume]\nDevice=%s\nType=none\nOptions=bind\n' "$HOME/patchbay/data" > ~/.config/containers/systemd/patchbay-data.volume.d/local.conf && \
+systemctl --user daemon-reload && \
+systemctl --user stop patchbay-data-volume.service && \
 systemctl --user start patchbay
 ```
+
+If a step fails, the ones after it don't run, so the volume goes only after its
+copy is in the folder. When patchbay works again, delete `~/patchbay/data.tar`.
+It holds everything in the volume, including the key file.
 
 `Device=` takes an absolute path. The `stop` of the volume's service makes
 systemd create the volume again with your options. With SELinux enforcing,
