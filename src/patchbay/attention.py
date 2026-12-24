@@ -1106,6 +1106,7 @@ def attention_items(conn: sqlite3.Connection, settings, *,
     items += _snapshot_failed(conn, now)
     items += _expected_tunnel_missing(conn, now, checked)
     items += _port_canary(conn, settings, now, checked)
+    items += _chosen_role_missing(conn, settings, checked, fresh)
 
     # transport-failing: an alert transport whose last three dispatch cycles
     # failed. Silence about a dead receiver is the one failure the receiver
@@ -1157,6 +1158,43 @@ def _apply_rule_settings(conn, items: list[dict]) -> list[dict]:
             it["severity"] = r["severity"]
         out.append(it)
     return out
+
+
+def _chosen_role_missing(conn, settings, checked: list[str],
+                         fresh: dict[str, SourceFreshness]) -> list[dict]:
+    """chosen-role-missing (#697): a role that someone chose names no device, so
+    it's in no alert and has no role of its own. The device probably has a new name.
+    Only when every source has just answered and the monitoring engine has every device
+    of patchbay's list: until then, such as after a restore, it may still come."""
+    from . import chosen_roles, settings_store as store, stack_health
+    from .settings_view import row_ids
+
+    try:
+        doc = store.read(conn).doc
+    except store.DeclarationReadError:
+        return []
+    entries = doc.get("device_roles", [])
+    if not entries or not fresh or any(f.stale for f in fresh.values()) \
+            or set(configured_sources(settings) if settings is not None else ()) - set(fresh) \
+            or not db.last_poll_was_complete(conn) or stack_health.awaited(conn, doc, settings):
+        return []
+    checked.append("every chosen role has a device")
+    names, resolve = {r[0] for r in conn.execute("SELECT name FROM devices")}, \
+        chosen_roles.resolver(conn)
+    gone = sorted((e["device"], rid) for rid, e in zip(row_ids("device_roles", entries), entries)
+                  if resolve(e["device"]) not in names)
+    if not gone:
+        return []
+    listed = ", ".join(name for name, _ in gone)
+    return [{
+        "rule": "chosen-role-missing",
+        "key": f"chosen-role:{listed}",
+        "category": "device",
+        "severity": "warn",
+        "text": f"{len(gone)} chosen {'role has' if len(gone) == 1 else 'roles have'} "
+                f"no device: {listed}",
+        "href": f"/settings/devices?show=device_roles&entry={quote(gone[0][1], safe='')}",
+    }]
 
 
 def _device_down(conn, settings, now: float, checked: list[str],
@@ -1540,7 +1578,7 @@ DETAIL_ELSEWHERE = "(error detail on the /alerts page)"
 NO_RECORDED_DETAIL = frozenset({
     "device-down", "link-down", "gateway-degraded", "slow-link",
     "config-changed", "ipam-drift", "expected-tunnel-missing", "stale-source",
-    "port-canary", "librenms-pin", "engine-empty",
+    "port-canary", "librenms-pin", "engine-empty", "chosen-role-missing",
 })
 
 

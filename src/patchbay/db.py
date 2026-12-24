@@ -3246,9 +3246,10 @@ def _chosen(conn: sqlite3.Connection) -> dict[str, Any]:
     return json.loads(get_state(conn, CHOSEN_ROLES) or '{"on": false, "was": {}}')
 
 
-def chosen_devices(conn: sqlite3.Connection) -> set[str]:
-    """The devices whose chosen role was in effect after the last normalize."""
-    return set(_chosen(conn)["was"])
+def chosen_devices(conn: sqlite3.Connection) -> dict[str, list]:
+    """The devices whose chosen role was in effect after the last normalize, each
+    with the role and role_guess that patchbay worked out."""
+    return _chosen(conn)["was"]
 
 
 def uncover_roles(conn: sqlite3.Connection) -> None:
@@ -3290,17 +3291,19 @@ def _own_address(stored: str | None) -> str | None:
     return None if a.is_unspecified or a.is_loopback or a.is_link_local else str(a)
 
 
-def stated_at(conn: sqlite3.Connection) -> dict[str, set[str]]:
+def stated_at(conn: sqlite3.Connection, *, guessed: bool = False) -> dict[str, set[str]]:
     """Each management address with the devices there whose role a source
-    stated. A VM's or an inferred switch's role doesn't count, nor does a
-    record that nothing reports now: a firewall's stays after another make
-    took its place and its address."""
+    stated, or with `guessed` also those that patchbay worked out. A VM's or
+    an inferred switch's role doesn't count, nor does a record that nothing
+    reports now: a firewall's stays after another make took its place and its
+    address."""
     from .attention import DEVICE_STALE_S
 
     out: dict[str, set[str]] = {}
     for r in conn.execute(
             f"SELECT name, mgmt_ip FROM devices WHERE role IS NOT NULL "
-            f"AND role_guess IS NULL AND role NOT IN ({','.join('?' * len(WEAK_ROLES))}) "
+            f"{'' if guessed else 'AND role_guess IS NULL '}"
+            f"AND role NOT IN ({','.join('?' * len(WEAK_ROLES))}) "
             f"AND last_seen >= ?", (*WEAK_ROLES, now() - DEVICE_STALE_S)):
         if address := _own_address(r[1]):
             out.setdefault(address, set()).add(r[0])
@@ -3308,12 +3311,12 @@ def stated_at(conn: sqlite3.Connection) -> dict[str, set[str]]:
 
 
 def shown_elsewhere(stated: Mapping[str, set[str]], mgmt_ip: str | None,
-                    names: Iterable[str]) -> bool:
-    """Whether another device record than `names` has the role for this address:
+                    names: Iterable[str]) -> set[str]:
+    """The device records other than `names` that have the role for this address:
     one box under two names, such as a firewall that its own source calls by its
     address (#681). Records merge by name alone, so with a guessed role the box
     would be on the map, and alert, twice. `stated` is stated_at's answer."""
-    return bool(stated.get(_own_address(mgmt_ip) or "", set()) - set(names))
+    return stated.get(_own_address(mgmt_ip) or "", set()) - set(names)
 
 
 def drop_doubled_roles(conn: sqlite3.Connection) -> None:

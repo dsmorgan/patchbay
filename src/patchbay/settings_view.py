@@ -25,7 +25,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Mapping
 
-from . import settings_store as store
+from . import chosen_roles, settings_store as store
 from .attention import human_speed
 from .device_view import seen_stale
 from .link_sources import marks
@@ -289,7 +289,9 @@ TABLES: dict[str, Table] = {
         "Device roles", "Choose a role",
         "patchbay works out what each device is from what its sources say. If it can't, or gets "
         "it wrong, choose the role here. Your choice wins everywhere, on the maps and in the "
-        "alerts too, and a backup keeps it. To go back to automatic, delete the entry.",
+        "alerts too, and a backup keeps it. To go back to automatic, delete the entry. If one "
+        "device is in patchbay under two names, only one of them can have a role: with two, the "
+        "device is on the map, and alerts, twice.",
         {"device": Field("Device", Device()),
          "role": Field("Role", Choice((("switch", "Switch"), ("router", "Router"),
                                        ("firewall", "Firewall"), ("ap", "Access point"),
@@ -669,6 +671,7 @@ class Known:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
         self._resolve = declared_name_resolver(conn)
+        self.doubled = chosen_roles.doubled(conn)
         self._ids = {r[0]: r[1] for r in conn.execute("SELECT name, id FROM devices")}
         self._hosts: dict[str, str] = {}
         for name, ip in conn.execute("SELECT hostname, ip FROM endpoints "
@@ -831,6 +834,12 @@ def _vlan_mark(e: Mapping[str, Any], known: Known) -> dict[str, str] | None:
             "text": f"Differs from the switch's config (config: {vlan_text(config)})"}
 
 
+def _role_mark(other: str | None) -> dict[str, str] | None:
+    """What a device role says about itself, when `other` is the same device."""
+    return other and {"kind": "differs", "text": f"Same device as {other}, so it's on the map and "
+                                                 "alerts twice. Delete this entry"}
+
+
 def default_text(name: str) -> str:
     s = SINGLES[name]
     if name == "snapshot_keep":
@@ -858,7 +867,8 @@ def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
             inputs = {input_name(k, p): text for k, f in t.fields.items()
                       for p, text in f.input.fill(e.get(k)).items()}
             rows.append({"id": rid, "cells": cells, "note": e.get("note", ""),
-                         "mark": _vlan_mark(e, known) if name == "vlan_filters" else None,
+                         "mark": _vlan_mark(e, known) if name == "vlan_filters" else
+                         _role_mark(known.doubled(e["device"])) if name == "device_roles" else None,
                          "text": value_text(name, {k: v for k, v in e.items() if k != "note"}),
                          "inputs": {**inputs, "note": e.get("note", "")}})
         if not ordered:

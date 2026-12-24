@@ -2376,7 +2376,8 @@ def stored_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
     return resolve
 
 
-def declared_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
+def declared_name_resolver(conn: sqlite3.Connection, *,
+                           stored_first: bool = False) -> Callable[[str], str]:
     """Resolve a device name an operator typed into a declaration the way
     discovered names resolve (#126): through the aliases table, then by
     canonical name ("core1.lab.example" and "Core1" are "core1"), then by
@@ -2384,7 +2385,9 @@ def declared_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
     a cable's far end for a device that the cable doesn't end at (#257). A
     name that resolves to nothing known stays as written: a name-only far end
     ("basement-tv") is often a host no source reports. Call it after the
-    merge and rename passes, once the aliases table is final."""
+    merge and rename passes, once the aliases table is final. `stored_first`:
+    a stored device's own name is that device, even if it's another name for a
+    second stored one, since an alias doesn't merge two that sources report."""
     names = {r[0] for r in conn.execute("SELECT name FROM devices")}
     alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases").fetchall())
     # read once, and only for a name that the rules before it don't know
@@ -2399,7 +2402,7 @@ def declared_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
 
     def resolve(name: str) -> str:
         for n in (name, canonical_name(name)):
-            if n in alias_map:
+            if n in alias_map and not (stored_first and n in names):
                 return follow(n)
             if n in names:
                 return n

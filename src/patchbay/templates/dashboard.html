@@ -191,7 +191,7 @@
     {% for d in others %}
     <tr>
       <td><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></td>
-      {% if roles %}<td>{% if roles[d.name] %}<a href="{{ roles[d.name].href }}" aria-label="{{ roles[d.name].text }}: {{ d.name }}">{{ "choose" if roles[d.name].text.startswith("Choose") else "change" }}</a>{% endif %}</td>{% endif %}
+      {% if roles %}<td>{% set r = roles[d.name] %}{% if r %}<a href="{{ r.href }}" aria-label="{{ r.text }}: {{ d.name }}">{{ {"Choose its role": "choose", "Change its role": "change"}.get(r.text) or "same device as " ~ r.text.removeprefix("Same device as ") }}</a>{% endif %}</td>{% endif %}
       <td class="mono">{{ d.mgmt_ip or '-' }}</td>
       <td class="muted">{{ d | hw or '-' }}</td>
       <td class="muted">{{ d.os or '-' }}</td>

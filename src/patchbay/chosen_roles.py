@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from typing import Callable
 
 from . import db
 
@@ -22,12 +23,46 @@ def _choices(conn: sqlite3.Connection) -> list[tuple[str, str]]:
         "SELECT entry FROM settings WHERE setting = 'device_roles' ORDER BY position"))]
 
 
+def resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
+    """The device that an entry names."""
+    from .normalize import declared_name_resolver
+
+    return declared_name_resolver(conn, stored_first=True)
+
+
+def same_box(conn: sqlite3.Connection) -> Callable[[str], str | None]:
+    """A function that gives the other record of a device that already has a role:
+    one box under two names, such as a firewall that its own source calls by its
+    address. With a role on both, it's on the map, and alerts, twice."""
+    from .normalize import NETWORK_ROLES
+
+    shown = db.stated_at(conn, guessed=True)
+    roles = dict(conn.execute("SELECT name, role FROM devices"))
+    address = dict(conn.execute("SELECT name, mgmt_ip FROM devices"))
+    return lambda name: min((n for n in db.shown_elsewhere(shown, address.get(name), {name})
+                             if roles[n] in NETWORK_ROLES), default=None)
+
+
+def doubled(conn: sqlite3.Connection) -> Callable[[str], str | None]:
+    """A function that gives the other record of the device that an entry names,
+    if the entry is why the device is there twice."""
+    from .normalize import NETWORK_ROLES
+
+    resolve, other, chosen = resolver(conn), same_box(conn), db.chosen_devices(conn)
+
+    def find(device: str) -> str | None:
+        name = resolve(device)
+        own = chosen.get(name)
+        return None if own is None or own[0] in NETWORK_ROLES else other(name)
+    return find
+
+
 def apply(conn: sqlite3.Connection) -> None:
     """Give each device its chosen role, by any name that patchbay knows it by.
     Two entries for one device: the last one counts. Call it after the merge and
     rename passes, once the aliases table is final. Never commits."""
     from . import known_cables
-    from .normalize import NETWORK_ROLES, declared_name_resolver
+    from .normalize import NETWORK_ROLES
 
     db.uncover_roles(conn)
     before = db.chosen_devices(conn)
@@ -35,7 +70,7 @@ def apply(conn: sqlite3.Connection) -> None:
     if not entries and not before:
         db.drop_doubled_roles(conn)
         return
-    resolve = declared_name_resolver(conn)
+    resolve = resolver(conn)
     was, first = {}, set()
     for name, role in {resolve(device): role for device, role in entries}.items():
         row = conn.execute("SELECT role, role_guess FROM devices WHERE name = ?",

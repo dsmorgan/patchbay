@@ -177,6 +177,11 @@ RULES: dict[str, Rule] = {
                 "and at least the lowest rate set below. It clears below the clear "
                 "multiple. Until the port has enough hours of samples, only the "
                 "lowest rate counts. Discard rates are collected but not judged."),
+    "chosen-role-missing": Rule(
+        category="device", route="none",
+        summary="A role that you chose for a device names no device in patchbay, so it does "
+                "nothing. The device probably has a new name. Checked only while every "
+                "data source answers."),
     # an alert transport that failed three polls running (#61); routed by
     # default like any rule, which reaches the other transports when the
     # default is not the one that is failing

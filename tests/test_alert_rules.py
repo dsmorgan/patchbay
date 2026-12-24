@@ -656,7 +656,7 @@ def test_catalog_defaults_per_adr(conn):
         "for": 1, "remind": 0, "retain_days": 30}
     # config changed and slow link inform without paging
     assert {n for n, r in rows.items() if r["route"] == "none"} == {
-        "config-changed", "slow-link"}
+        "config-changed", "slow-link", "chosen-role-missing"}
     assert alerting.RULES["config-changed"].event
     assert alerting.RULES["snapshot-failed"].event
 
