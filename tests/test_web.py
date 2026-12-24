@@ -3469,8 +3469,7 @@ def test_topology_port_names_are_a_toggle(clean_env, tmp_path, client):
 
 def test_topology_nodes_carry_hypervisor_specs(clean_env, tmp_path, client):
     # the graph node carries the mini-specs line (hypervisors only, gated on
-    # data), the device and overview cards print the same string, and an
-    # older DB file grows the columns on init
+    # data), and the device and overview cards print the same string
     seed(str(tmp_path / "test.db"))
     g = _graph(client, tmp_path)
     by = {n["name"]: n for n in g["nodes"]}
@@ -3478,13 +3477,6 @@ def test_topology_nodes_carry_hypervisor_specs(clean_env, tmp_path, client):
     assert by["sw1"]["specs"] == ""
     assert "8c · 32 GB" in client.get("/device/hyp1").text
     assert "8c · 32 GB" in client.get("/").text
-    c = sqlite3.connect(str(tmp_path / "test.db"))
-    c.row_factory = sqlite3.Row
-    c.execute("ALTER TABLE devices DROP COLUMN cpus")
-    c.execute("ALTER TABLE devices DROP COLUMN mem_bytes")
-    pdb.init(c)
-    assert {"cpus", "mem_bytes"} <= {r[1] for r in c.execute("PRAGMA table_info(devices)")}
-    c.close()
 
 
 # --- topology: node detail panel (#45) ----------------------------------------

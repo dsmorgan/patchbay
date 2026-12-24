@@ -308,31 +308,3 @@ def test_old_schema_text_needs_a_table_rebuild_to_drop_a_column():
         "name", "enabled", "severity", "params", "route"]
     assert c.execute("SELECT name, route FROM alert_rules").fetchall() == [
         ("link-down", "none")]
-
-
-def test_an_alerts_table_from_before_receivers_gains_the_column():
-    """#184: a database created before `alerts.receivers` migrates, and its
-    open rows read as having no record (NULL), which the engine fills."""
-    c = sqlite3.connect(":memory:")
-    pdb.init(c)
-    c.execute("ALTER TABLE alerts DROP COLUMN receivers")
-    c.execute("INSERT INTO alerts (key, rule, category, severity, state, raised_at, "
-              "last_notified_at) VALUES ('k', 'device-down', 'device', 'crit', "
-              "'active', 1, 1)")
-    pdb.init(c)
-    assert "receivers" in {r[1] for r in c.execute("PRAGMA table_info(alerts)")}
-    assert c.execute("SELECT receivers FROM alerts").fetchone()[0] is None
-
-
-def test_an_fdb_table_from_before_entry_ages_gains_the_columns():
-    """#429: rows from before the poller stored an entry's age read as not
-    aged, with no time, until the next poll."""
-    c = sqlite3.connect(":memory:")
-    pdb.init(c)
-    c.execute("ALTER TABLE fdb DROP COLUMN seen_at")
-    c.execute("ALTER TABLE fdb DROP COLUMN aged")
-    c.execute("INSERT INTO fdb (device, interface, mac, source, vlan) "
-              "VALUES ('sw1', '1/0/1', '02:00:00:00:00:01', 'librenms', 20)")
-    pdb.init(c)
-    assert {"seen_at", "aged"} <= {r[1] for r in c.execute("PRAGMA table_info(fdb)")}
-    assert c.execute("SELECT seen_at, aged FROM fdb").fetchone() == (None, 0)

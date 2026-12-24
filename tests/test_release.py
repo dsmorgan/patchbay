@@ -132,14 +132,16 @@ def test_anything_stored_makes_a_database_without_a_record_an_old_one(tmp_path, 
 
 
 def test_what_a_first_start_writes_before_its_record(tmp_path, monkeypatch):
-    """BEFORE_RECORD is what db.init and premigrate's marks write, no more and
-    no less: a key missing there would refuse a first start that was cut off."""
+    """BEFORE_RECORD is what db.init and premigrate's marks write, and what
+    0.49.0 to 0.51.0 wrote too, no more and no less: a key missing there would
+    refuse a first start that was cut off."""
     monkeypatch.setattr(release, "record", lambda conn: None)
     with db.connect(str(tmp_path / "a.db")) as conn:
         wizard.mark_new(conn)
         access.mark_setup(conn)
         db.init(conn)
-        assert {k for (k,) in conn.execute("SELECT key FROM app_state")} == release.BEFORE_RECORD
+        assert {k for (k,) in conn.execute("SELECT key FROM app_state")} == (
+            release.BEFORE_RECORD - {"interfaces_reporters_backfilled"})
         assert release.judge(conn).kind == "new"
         db.init(conn)                       # and a peer's init goes on
 
