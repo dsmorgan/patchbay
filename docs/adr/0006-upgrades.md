@@ -1,6 +1,7 @@
 # ADR-0006 — Upgrades and going back
 
-*Status: accepted (2026-12-06)*
+*Status: accepted (2026-12-06), amended (2026-12-24: from 1.0, forward only;
+see [the last amendment](#amendment-2026-12-24-forward-only-from-10-issue-714))*
 
 ## Context
 
@@ -26,39 +27,32 @@ the schema also changes too often for going back to be worth its cost.
 - **The only way back is your backup**: the old image with the database you
   backed up before the upgrade. You lose what changed since.
 
-### From 1.0: forward to any later minor, back one
+### From 1.0: forward to any later minor
 
 | Move | Example | Supported |
 |---|---|---|
 | Between patch releases of one minor | 1.4.0 ↔ 1.4.3 | yes |
 | To any later minor | 1.3 → 1.6 | yes |
-| Back to the previous minor, same database | 1.6 → 1.5 | yes |
-| Back two or more minors | 1.6 → 1.4 | restore the backup |
+| Back to an earlier minor, same database | 1.6 → 1.5 | no: restore the backup |
 | To the next major | last 1.x → 2.0 | yes, from the last minor only |
 | Back across a major | 2.0 → 1.x | restore the backup |
 
-You can go back one minor even if the upgrade skipped some: after 1.3 → 1.6,
-that's 1.5, not 1.3. Going back keeps your data and settings. The older
-release ignores what only the newer one understands, and leaves it in place
-for when you upgrade again.
+The way back is the backup that patchbay takes before each upgrade, with
+`patchbay restore --pre-upgrade`. See the amendment of 2026-12-24.
 
 ## Rules from 1.0
 
 1. **A patch release doesn't change the schema** or the meaning of stored
    data.
-2. **A minor release only adds.** It doesn't remove, rename, or change the
-   meaning of anything the previous minor reads.
-3. **Removing something takes two minors.** The first stops using it and
-   keeps it correct for the release before. The next one removes it.
+2. *Dropped (2026-12-24): a minor release only adds.*
+3. *Dropped (2026-12-24): removing something takes two minors.*
 4. **The database records which release last migrated it.** patchbay refuses
    to start on a database outside the moves in the table, changes nothing,
-   and names the release to install instead.
+   and names the release to install instead, or the backup to restore.
 5. **Every migration stays until the next major**, so an upgrade can skip
    minors.
-6. **CI tests the supported moves.** Each change runs against the previous
-   minor's real code: upgrade its database, change something, go back, and
-   upgrade again. CI also upgrades a database from each earlier minor of the
-   same major.
+6. **CI tests the upgrades.** Each change upgrades a database from each
+   earlier minor of the same major.
 
 The same rules cover everything patchbay keeps beside the database, such as
 the settings file and the key file from ADR-0005.
@@ -67,8 +61,8 @@ the settings file and the key file from ADR-0005.
 
 - Rule 4 must be in 1.0.0 itself. A release can't refuse a newer database
   unless it already knows how to check.
-- The CI test must run against the last 0.x release for the upgrade, and
-  in both directions from 1.1.
+- The CI test must upgrade a database from the floor, and from each earlier
+  minor of the major from 1.1.
 - The example compose files use the `latest` tag, which can cross a major.
   They must use a major tag, such as `1`, which the image build publishes
   from 1.0.0. The 1.0.0 release switches the shipped files to it.
@@ -78,8 +72,8 @@ the settings file and the key file from ADR-0005.
 
 - **Before 1.0, schema changes stay cheap**, and a backup before each
   upgrade matters.
-- **After 1.0, a cleanup takes two releases**, and old columns stay a little
-  longer.
+- **After 1.0, a minor can rename or remove something in the database** in
+  one release, with a migration.
 - **Migration code and upgrade tests grow until the next major**, which can
   drop them.
 
@@ -92,8 +86,6 @@ the settings file and the key file from ADR-0005.
   turn.
 - **Going back any number of releases.** Nothing could ever be removed, and
   the number of paths to test would grow with every release.
-- **Forward only after 1.0, too.** A bad release would leave you waiting for
-  a fix, or losing every change since your backup.
 
 ## Amendment (2026-12-12): the stack file and the engine images, issue #334
 
@@ -137,26 +129,22 @@ revision changes only when the layout changes.
    an image contains, such as an engine's security update, but not the file.
 2. **A minor release only adds to the revision.** It can add a service, a
    volume, or an `.env` key with a default. It doesn't remove, rename, or
-   change the meaning of anything the previous minor uses. This is rule 2,
-   applied to the stack.
+   change the meaning of anything the previous minor uses.
 3. **A release supports every stack revision of its major.** A minor only
    adds to the file (rule 2), so an older revision lacks newer services and
    nothing else. An operator who hasn't refreshed the file keeps a working
    install, and **Ops** says that the file is behind and shows the commands
    that refresh it. This matches "any later minor" in the table above.
 4. **Removing a service takes two steps.** A minor first replaces its image
-   with a placeholder that does nothing, behind the same name, once the
-   previous minor no longer needs the service (rule 5). The next major then
-   removes the service from the stack file. This is rule 3, applied to the
-   stack, with the second step in a major because removing a service from
-   the file is a revision change that a minor can't make (rule 2).
-5. **The previous minor runs against the current minor's engines, and CI
-   tests it.** An upgrade moves the engines with `patchbay`, and going back
-   one minor leaves them on the newer version, so the test makes "back one
-   minor" true for the stack.
-6. **The engines' own database changes version only in a major.** A minor
-   can't move the monitoring database to a version that the previous minor's
-   engine can't read, because going back would then fail.
+   with a placeholder that does nothing, behind the same name. The next major
+   then removes the service from the stack file. The second step waits for a
+   major because removing a service from the file is a revision change that a
+   minor can't make (rule 2).
+5. *Dropped (2026-12-24): the previous minor runs against the current
+   minor's engines.*
+6. *Dropped (2026-12-24): the engines' own database changes version only in
+   a major.* Rule 3 still applies: a minor moves it only if an install with
+   an older kept file keeps working.
 
 ### Why
 
@@ -164,7 +152,7 @@ revision changes only when the layout changes.
   public a promise as the database schema. A change to a name or a volume
   breaks scripts and loses data, and an operator can't see it coming.
 - The engines are part of the release: CI tests the stack as a unit, and one
-  pull moves it. Rule 5 keeps that and still allows a way back.
+  pull moves it.
 - Phases 5 and 6 replace the engines with native collectors. The placeholder
   step lets that happen without an operator editing the file, and the major
   removes the leftover service on a schedule that you can plan for.
@@ -175,10 +163,6 @@ revision changes only when the layout changes.
 
 - **Phase 2 settles the revision that 1.0.0 ships**, so it must hold what phases 3
   and 4 need.
-- **The CI job for rule 5 is new work.** It runs the previous minor's image
-  against the current minor's engines, as part of the stack test of #338.
-- **Engine database upgrades wait for a major**, which can make an engine's
-  upstream version lag.
 
 ## Amendment (2026-12-13): the Podman unit bundle, issue #347
 
@@ -229,9 +213,8 @@ override file depends on service names, so the bundle is part of the layout.
    whose `PATCHBAY_STACK` revision is behind the running release, as it does
    for the stack file, with the Podman refresh steps (#348). A full copy of a unit
    on 4.9 is the operator's to refresh: it keeps its old `Image=` and keys.
-3. **The minimum Podman version rises only in a major**, as the engine
-   database does (rule 6 of the stack amendment). A minor can use only what
-   4.9 reads.
+3. **The minimum Podman version rises only in a major.** A minor can use only
+   what 4.9 reads.
 4. **What isn't listed isn't promised.** The unit's other keys, such as
    health checks and `PodmanArgs=`, can change in any release, because they
    implement the layout and aren't part of it.
@@ -282,3 +265,36 @@ Why: 1.0 would otherwise carry, and have to test, every conversion since the
 first release. The cost is one extra step, once, for an install that is far
 behind. This doesn't reopen "one minor at a time", rejected above: from 0.49.0
 on, you can skip releases.
+
+## Amendment (2026-12-24): forward only from 1.0, issue #714
+
+**Decision.** From 1.0, patchbay moves forward only between minors: to any
+later minor of the major, and to the next major from the last minor. It
+refuses a database that a later minor opened, before it changes anything. To
+go back, install the earlier release and restore the backup from before the
+upgrade with `patchbay restore --pre-upgrade`. Patch releases of one minor
+still move both ways, because a patch changes no schema. A stack file that you
+kept from an earlier revision of the major still works (rule 3 of the stack
+amendment).
+
+**Reason.** An older release resets or drops some of what a newer one added,
+and can't know that it did. Every later release would have to be built and
+tested around that. The backup and the restore command exist and are tested
+today.
+
+**What it costs.**
+
+- You lose what changed since the upgrade: settings, alert history, and
+  everything else in the database that a poll can't rebuild.
+- You go back to the release that you came from. After 1.3 → 1.6, that's 1.3.
+- patchbay keeps the last three pre-upgrade backups, and patch upgrades count.
+  After a patch upgrade, the command first restores the state from before the
+  patch. Run it again, and it prints how to restore the one before that. After
+  three patch upgrades of a minor, the backup from before that minor is gone,
+  so keep a copy of your own if you might need it.
+- The engines don't go back: their data stays with the newer release. patchbay
+  doesn't promise that an earlier release works with newer engines. CI still
+  runs the restore steps on Podman after an upgrade from the previous release
+  (#504).
+
+**The floor.** It stays 0.49.0 for 0.90.0 and all of 1.x.

@@ -53,8 +53,9 @@ unless a line here says otherwise:
   are named `patchbay-<name>`, with no move from Docker. netavark is
   required, and Compose's `service_healthy` became start order plus
   `Restart=always` (#344, #348).
-- **The previous minor against the current engines** is checked from 1.1, not
-  in phase 2 (#428). ADR-0006 still places it in #338.
+- **The previous minor against the current engines** was to be checked from
+  1.1 (#428). ADR-0006's amendment of 2026-12-24 dropped that rule: from 1.0,
+  patchbay moves forward only, and the way back is the backup (#714).
 - **Upgrades start from 0.49.0.** patchbay refuses a database that an older
   release last migrated, and says to run 0.49.x first (#441, ADR-0006's
   amendment of 2026-12-23).
@@ -243,12 +244,7 @@ systemctl --user restart patchbay
 
 ### Go back
 
-From 1.0, going back one minor keeps your data (ADR-0006). Set
-`PATCHBAY_VERSION` to the previous minor in `.env`, and run
-`docker compose up -d`. The engines stay on the newer version, which the
-previous minor supports.
-
-Before 1.0, the way back is the backup that the upgrade took. Set
+The way back is the backup that the upgrade took (ADR-0006). Set
 `PATCHBAY_VERSION` to the release that you had, and then run:
 
 ```sh
@@ -259,7 +255,7 @@ docker compose up -d
 
 On Podman, the `Image=` line of the `patchbay`, `patchbay-poller`, and
 `patchbay-init` units takes the place of `PATCHBAY_VERSION`, and the engines'
-units keep the newer release, as on Docker. Before 1.0, restore the backup
+units keep the newer release, as on Docker. Restore the backup
 with the newer image first, then set the earlier image and start:
 
 ```sh

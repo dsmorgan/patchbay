@@ -4,7 +4,9 @@
 The database records the highest release that has migrated it, in
 `app_state` under `db_release`. On start, before anything writes, patchbay
 compares that release with its own and refuses a move outside the table in
-the ADR. A refusal writes nothing.
+the ADR. A refusal writes nothing. Moves go forward; the one way back on the
+same database is to an earlier patch of the same minor, from 1.0. The way back
+further is the pre-upgrade backup.
 
 `FLOOR` is the oldest release whose database this one upgrades (#441). An
 older database is refused, and so is one that holds data and no record: the
@@ -25,8 +27,7 @@ upgrade). Call `assess(path)` before the first write; it never writes:
     start.too_old       # True when that reason is the floor
 
 `db.init` records the running release once the migrations ran, and only when
-it is later than the record: going back one minor keeps the newer record, so
-a second step back is still refused.
+it is later than the record: going back a patch keeps the newer record.
 """
 from __future__ import annotations
 
@@ -66,7 +67,7 @@ Version = tuple[int, int, int]
 
 # new: no database yet, or an empty one. same: the record equals this release,
 # or can't be parsed. upgrade: a later release than the record. back: an
-# earlier release, inside the supported moves. refused: outside them, or older
+# earlier patch of the recorded minor, from 1.0. refused: outside them, or older
 # than FLOOR, or unreadable.
 Kind = Literal["new", "same", "upgrade", "back", "refused"]
 
@@ -131,8 +132,6 @@ def move(recorded: Version, running: Version) -> tuple[Kind, str | None]:
     if o_major == r_major:
         if o_minor > r_minor:
             return "upgrade", None
-        if o_minor == r_minor - 1:
-            return "back", None
         return "refused", _newer(recorded)
     if o_major < r_major:
         return "refused", _newer(recorded)
@@ -174,8 +173,8 @@ def _start_first(recorded: str | None, running: str) -> str:
 def _newer(recorded: Version) -> str:
     return (f"the database was last migrated by patchbay {_text(recorded)}, "
             f"and this release ({__version__}) can't go back to it. Install "
-            f"patchbay {_text(recorded)} or a later release, or restore a backup "
-            "of the database made before that upgrade.")
+            f"patchbay {_text(recorded)} or a later release, or restore the backup "
+            "made before that upgrade with `patchbay restore --pre-upgrade`.")
 
 
 def recorded_release(conn: sqlite3.Connection) -> str | None:

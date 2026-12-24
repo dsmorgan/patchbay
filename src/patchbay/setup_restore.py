@@ -360,6 +360,14 @@ def _check_backup(path: str) -> release.Start:
             f"{release.FLOOR_MINOR} with an empty data directory, restore this backup on its setup "
             f"page, let it poll once, and then upgrade it to {release.__version__}.")
     if start.refusal:
+        made_by = release.parse(start.recorded or "")
+        if made_by and made_by > release.parse(start.running):
+            # this install has no pre-upgrade backup to name, as a start would
+            later = ".".join(map(str, made_by))
+            raise Refused(
+                f"patchbay can't open this backup: patchbay {later} made it, and this release "
+                f"({start.running}) can't go back to it. Install patchbay {later} or a later "
+                "release, or choose a backup made before that upgrade.")
         raise Refused(f"patchbay can't open this backup: {start.refusal}")
     return start
 

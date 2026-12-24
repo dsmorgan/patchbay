@@ -307,11 +307,12 @@ others, the notes, or the backup.
 
 ## Go back
 
-Going back runs the earlier release of patchbay on the newer release's
-engines ([ADR-0006](adr/0006-upgrades.md)): only `patchbay`,
-`patchbay-poller`, and `patchbay-init` change their image. Don't put the
-earlier bundle back. You can go back one minor only, and patchbay never
-migrates its database backwards, so restore the upgrade's backup first.
+An earlier release doesn't run on a database that a newer one has migrated,
+except an earlier patch release of the same minor from 1.0
+([ADR-0006](adr/0006-upgrades.md)). So restore the upgrade's backup first, and
+lose what changed since the upgrade. Then run the earlier release of patchbay
+with the newer release's engines: only `patchbay`, `patchbay-poller`, and
+`patchbay-init` change their image. Don't put the earlier bundle back.
 
 1. Stop the stack, and find the newer image:
 

@@ -72,10 +72,33 @@ def test_a_start_with_nothing_to_migrate_takes_no_backup(home, recorded):
 
 def test_a_supported_step_back_takes_no_backup(home, monkeypatch):
     tmp, path = home
-    make(path, "1.5.0")
+    make(path, "1.4.3")
     monkeypatch.setattr(release, "__version__", "1.4.2")
     assert release.assess(path).kind == "back"
     assert premigrate.prepare(path, "web") is None and backups(tmp) == []
+
+
+def test_a_minor_back_is_refused_before_anything_changes(home, monkeypatch, capsys):
+    tmp, path = home
+    make(path, "1.5.0")
+    before = fingerprint(path)
+    monkeypatch.setattr(release, "__version__", "1.4.2")
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert "1.5.0 or a later release" in err and "`patchbay restore --pre-upgrade`" in err
+    assert fingerprint(path) == before and backups(tmp) == []
+
+
+def test_the_command_that_the_refusal_names_goes_back(home, monkeypatch, capsys):
+    tmp, path = home
+    make(path, "1.4.0")
+    monkeypatch.setattr(release, "__version__", "1.5.0")
+    assert premigrate.prepare(path, "web") is None and len(backups(tmp)) == 1
+    monkeypatch.setattr(release, "__version__", "1.4.2")
+    assert premigrate.prepare(path, "web") == 1
+    assert premigrate.run_restore(path, None, True) == 0
+    assert release.assess(path).recorded == "1.4.0"
+    assert premigrate.prepare(path, "web") is None
 
 
 def test_only_three_upgrade_backups_are_kept_and_others_never_removed(home):

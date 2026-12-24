@@ -285,6 +285,11 @@ connection could read again. Never delete a `-journal` file.
 - **Only a start or a command creates the database** (#716): `premigrate.prepare`, which
   each calls first, and `demo` for its own file. After it, `db.connect` and `db.open_existing` raise `db.Missing` for a missing
   or empty file. Never call `sqlite3.connect` on the database's path yourself.
+- **From 1.0, moves go forward** (ADR-0006's amendment of 2026-12-24, #714): a
+  database that a later minor opened is refused, and the way back is
+  `patchbay restore --pre-upgrade`. Only patch releases of one minor move both
+  ways, so a patch changes no schema. A minor can change or remove what an
+  earlier one reads, with a migration. A kept older stack file still works.
 - **Evidence ages out**: non-declared links and inferred switches expire after
   `EVIDENCE_TTL` (2h; `HINT_TTL` gives a hypervisor's intermittent hints
   24h) without a refresh, except a link touching a down or notresponding
