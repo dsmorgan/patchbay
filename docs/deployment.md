@@ -39,7 +39,7 @@ commands above, and then 4 screens, or 3 if a UniFi controller runs your network
    hostname or IP address. patchbay looks up the other one and shows you both,
    and **Add this device** adds the switch to the monitoring engine. If you want
    its config backed up, enter a read-only login after that. If a UniFi controller
-   runs your network, select **A UniFi controller** at the top instead: [its
+   or console runs your network, select **UniFi** at the top instead: [its
    screen](#set-up-with-a-unifi-controller) takes the place of this one and the next.
 7. **Its neighbors.** patchbay lists the devices that the switch hears over
    LLDP or CDP and that nothing monitors yet, usually within 15 minutes. You
@@ -483,8 +483,9 @@ install that you upgraded, moved, or restored has its devices already, and
 doesn't show the wizard.
 
 The first screen asks **What runs your network?** If patchbay is to read your
-switches over SNMP, go on with the screen as it is. If a UniFi controller runs your
-network, select **A UniFi controller**, or **Both** if UniFi runs only some of it, such as your access points:
+switches over SNMP, go on with the screen as it is. If a UniFi controller or
+console runs your network, select **UniFi (a controller or console)**, or **Both** if
+UniFi runs only some of it, such as your access points:
 see [Set up with a UniFi controller](#set-up-with-a-unifi-controller). You can change
 the answer there until you finish.
 
@@ -560,13 +561,27 @@ the answer there until you finish.
 
 ### Set up with a UniFi controller
 
-A UniFi controller already knows its switches, access points, and clients, so patchbay
-reads them from it. They need no SNMP credential and no config backup login. With
-**A UniFi controller**, setup has these screens after the password:
+A UniFi controller already knows its gateways, switches, access points, and clients, so
+patchbay reads them from it. They need no SNMP credential and no config backup login. The
+controller can be the Network application on your own server, or a UniFi OS console or
+gateway, such as a Dream Machine. **UniFi OS and UniFi gateways haven't been tested on real
+hardware yet**: see [UniFi controllers](configuration.md#unifi-controllers).
 
-1. **Your UniFi controller.** Make an account for patchbay on the controller first: a
-   local one, with **View Only** access to the Network application. Enter the
-   controller's address, and the account's user name and password. Most controllers at
+With **UniFi (a controller or console)**, setup has these screens after the password:
+
+1. **Your UniFi controller.** Make an account for patchbay on the controller or
+   console first: a local one, not a ui.com account, with **View Only** access to the
+   Network application and without two-step sign-in. Enter the account's user name and
+   password, and the address:
+
+   - A console or gateway: `https://` and its IP address, without a port.
+   - The application on your own server: its name and port, such as
+     `https://unifi.example.net:8443`.
+
+   **Site** is only for a controller with more than one site. Enter the ID of the one to
+   read, which is in the address of the application's pages, after `/network/` or `/site/`.
+
+   Most controllers at
    home sign their own certificate: under **Certificate check**, pick **off: accept any
    certificate**. patchbay then can't tell if something else on your network answers in
    the controller's place, and gets the password. To rule that out, use a CA file.

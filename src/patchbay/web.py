@@ -3866,7 +3866,8 @@ def settings_source_controller(request: Request, f: dict[str, str] = Depends(_co
     if _in_setup(_back(f.get("next"))) != "controller":
         raise HTTPException(409, "Nothing was saved: setup is finished, or you changed what runs "
                                  "your network. Add the controller on Settings, under Data sources.")
-    shown = {k: f[k] for k in ("address", "verify", "ca_file", *source_view.PARTS[name]) if k in f}
+    shown = {k: f[k] for k in ("address", "site", "verify", "ca_file",
+                                *source_view.PARTS[name]) if k in f}
 
     shown["address"], login = sources.split_login(shown.get("address", "").strip())
 
