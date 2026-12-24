@@ -131,11 +131,14 @@ def ask(conn: sqlite3.Connection, env: Mapping[str, str], who: str, name: str,
         if (waiting := pending(conn)) is not None:
             raise Refused(f"The monitoring engine is still changing the secret of the SNMP "
                           f"credential {waiting['credential']}. Wait until it ends.")
+        vault = Vault(env)
         try:
-            secret = store.check_snmp_secret(entry, given)
+            secret = store.check_snmp_secret(
+                entry, store.fill_snmp_secret(vault, stored, entry, given))
         except store.BadField as e:
             raise Refused(f"The {e.field.replace('_', ' ')} {e.why}.") from None
-        vault = Vault(env)
+        except KeyProblem:
+            raise Refused(store.ENTER_EACH) from None
         try:
             if store.snmp_secret(vault, stored, name) == secret:
                 raise Refused("That is the secret that patchbay has saved for it already.")

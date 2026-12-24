@@ -2,6 +2,7 @@
 {% block title %}{{ heading }} — patchbay{% endblock %}
 {# A device or SNMP credential change's answer, and a deletion's review,
    in the Settings page's styles (#486). #}
+{% from "_device_nothing.html" import gave_nothing %}
 {% block page_title %}{{ heading }}{% endblock %}
 {% block purpose %}{% endblock %}
 {% block main %}
@@ -10,16 +11,19 @@
 {% if confirm %}
 <p>patchbay deletes <b>{{ confirm.name }}</b> ({{ confirm.address }}) from its device list, and asks
 the monitoring engine to delete it. The engine deletes {{ deletes }}. That history can't come back,
-even if you add the device again.</p>
+even if you add the device again.{% if again %} The form to add it again comes next, with its name and address.{% endif %}</p>
 <form method="post" action="/settings/devices/remove">
   <input type="hidden" name="name" value="{{ confirm.name }}">
   <input type="hidden" name="confirmed" value="yes">
+  {% if again %}<input type="hidden" name="again" value="yes">{% endif %}
+  {% if back %}<input type="hidden" name="next" value="{{ back }}">{% endif %}
   <p class="foot"><button type="submit" class="go">Delete {{ confirm.name }} and its history</button>
-  <a href="{{ settings_url('devices') }}">Cancel</a></p>
+  <a href="{{ back or settings_url('devices') }}">Cancel</a></p>
 </form>
 {% else %}
 {% if error and not (typed or snmp_typed or {}).at %}<p role="alert" class="warn">{{ error }}{% if adopt_later %} <a href="{{ settings_url('devices') }}">Open Devices</a>{% endif %}</p>{% endif %}
 {% if said %}<p role="status">{{ said }}</p>{% endif %}
+{% if nothing %}{{ gave_nothing(nothing, settings_url("snmp_credentials"), back) }}{% endif %}
 {% if found %}
 <p>The monitoring engine found:</p>
 <table class="rows" aria-label="What the monitoring engine found">
@@ -55,7 +59,7 @@ even if you add the device again.</p>
   {% include "_snmp_credential_form.html" %}
 </section>
 {% endif %}
-{% if back %}<p><a class="go" href="{{ back }}">{{ "Continue setup" if found or said else "Back to setup" }}</a></p>
+{% if back %}<p><a class="go" href="{{ back }}">{{ "Continue setup" if found or said or nothing else "Back to setup" }}</a></p>
 {% else %}<p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>{% endif %}
 {% endif %}
 </div>

@@ -144,6 +144,28 @@ def test_a_v3_request_carries_the_credential_as_an_add_does(engine, signed_in, a
     assert saved("core") == {"auth_password": "newAUTHpass1", "privacy_password": "newPRIVpass1"}
 
 
+@pytest.mark.parametrize("used", [True, False])
+def test_one_v3_password_can_change_alone(engine, signed_in, answers, used):
+    if used:
+        with_device(signed_in, V3, {**DEVICE, "snmp": "core"})
+    else:
+        assert form_credential(signed_in, V3).status_code == 303
+    form = signed_in.post("/settings/devices/credential/rotate", data={"name": "core"}, headers=SAME)
+    assert "A password that you leave empty stays as saved." in form.text
+    assert "required" not in form.text.split('name="step"')[1].split("</form>")[0]
+    r = rotate(signed_in, "core", auth_password="", privacy_password="newPRIVpass1")
+    assert r.status_code == 200, r.text
+    assert saved("core") == {"auth_password": V3["auth_password"], "privacy_password": "newPRIVpass1"}
+    if used:
+        assert answers.seen[0][0]["snmp"]["auth_password"] == V3["auth_password"]
+    # both empty is still no change, and a saved one that can't be read is never guessed
+    assert "is empty" in rotate(signed_in, "core", auth_password="", privacy_password="").text
+    Path(vault.key_file(environment())).unlink()
+    r2 = rotate(signed_in, "core", auth_password="newAUTHpass1", privacy_password="")
+    assert r2.status_code == 409 and "so enter each password" in r2.text
+    assert_no_secret(form.text, r.text, r2.text)
+
+
 def test_a_failed_check_keeps_the_old_secret_and_shows_the_engines_reason(
         engine, signed_in, answers):
     with_device(signed_in)

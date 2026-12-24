@@ -106,14 +106,18 @@ def hide(text: str, settings: Any, secret: Mapping[str, str] | None = None) -> s
     return sources.hide(text, settings, "librenms")
 
 
-def _said(r: httpx.Response, settings: Any, secret: Mapping[str, str] | None) -> str:
+def _message(r: httpx.Response) -> str:
+    """The engine's own text, which can quote a secret: see hide."""
     try:
         body = r.json()
     except ValueError:
         body = None
     message = body.get("message") if isinstance(body, dict) else None
-    text = message if isinstance(message, str) and message.strip() else r.text
-    return hide(" ".join(text.split()), settings, secret)[:300]
+    return " ".join((message if isinstance(message, str) and message.strip() else r.text).split())
+
+
+def _said(r: httpx.Response, settings: Any, secret: Mapping[str, str] | None) -> str:
+    return hide(_message(r), settings, secret)[:300]
 
 
 def _client(settings: Any, poll: bool) -> httpx.Client:
@@ -129,7 +133,36 @@ def _base(settings: Any) -> str:
     return settings.librenms_url.rstrip("/")
 
 
-FOUND = ("hostname", "sysName", "os", "hardware", "version", "device_id")
+FOUND = ("hostname", "sysName", "os", "hardware", "version", "device_id", "sysDescr",
+         "sysObjectID")
+
+
+def gave_nothing(row: Mapping[str, Any]) -> bool:
+    """Whether the engine's row of a device says that it answered over SNMP and
+    told it nothing: no system name and no type (#695). LibreNMS takes any
+    answer as one, also a refusal such as authorizationError. An add then gives
+    the device its hostname as its system name, and `generic` as its system."""
+    return (row.get("os") == "generic"
+            and not any(row.get(k) for k in ("hardware", "sysDescr", "sysObjectID"))
+            and name_key(row.get("sysName")) in ("", name_key(row.get("hostname"))))
+
+
+def likely_cause(credential: Mapping[str, Any] | None) -> str:
+    """Why a device with this SNMP credential may tell the engine nothing."""
+    if credential is None:
+        return "Check its SNMP credential."
+    name, level = credential["name"], credential.get("level")
+    if credential["version"] == "v2c":
+        return (f"The likely cause is the community of the SNMP credential {name}, which may read "
+                "too little. Let it read everything on the device, or delete the device here and "
+                "add it again with another community.")
+    if level != "authPriv":
+        return (f"The likely cause is the level of the SNMP credential {name}, {level}: a device "
+                "that requires a higher one, such as authPriv, answers only with an error. Add an "
+                "SNMP credential with the level that the device requires, and then delete the "
+                "device here and add it again with that one.")
+    return (f"The likely cause is what the user {credential['user']} of the SNMP credential {name} "
+            "may read, which can be too little: on the device, check the user's group and its view.")
 
 
 def _no_answer(e: httpx.HTTPError) -> str:
@@ -146,6 +179,30 @@ def _no_answer(e: httpx.HTTPError) -> str:
 UNREACHABLE = re.compile(r"Could not connect to (\S+) using (ICMP|SNMP)\.")
 
 
+DUPLICATE = re.compile(r"Already have device \S+ due to duplicate sysName: (.+)")
+
+
+class SameName(EngineError):
+    """The engine has another device with the new one's system name."""
+
+
+# LibreNMS's text names only the new device
+SAME_NAME = ("The device at {address} calls itself {sysname}, and so does {has}, which the "
+             "monitoring engine has already. Each device needs a system name of its own. Change the "
+             "system name (the hostname setting) on {address}, and add it again. If both are one "
+             "device, you have it already.")
+
+
+def _has_name(client: httpx.Client, base: str, headers: Mapping[str, str], sysname: str) -> str:
+    """The engine's device that has this system name (#695), from its list."""
+    try:
+        listed = client.get(f"{base}{API}", headers=headers).json()["devices"]
+        return next(str(d["hostname"]) for d in listed
+                    if name_key(d.get("sysName")) == name_key(sysname))
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return "another device"     # the advice is the same without its name
+
+
 def unanswered(e: EngineError, device: Mapping[str, Any]) -> str:
     """What the device didn't answer: "ICMP", or "SNMP" after a ping that it
     answered, for which a wrong community is the usual reason (#683). Empty for
@@ -159,7 +216,7 @@ def refusal(e: EngineError, device: Mapping[str, Any], credential: Mapping[str, 
     address and the SNMP credential that were tried, and, for a device that it
     couldn't reach, which check failed and what to look at. Any other answer
     is the engine's own text."""
-    if e.status is None:        # no answer at all: it says so itself
+    if e.status is None or isinstance(e, SameName):     # it says all of it itself
         return str(e)
     address, name = device["address"], credential["name"]
     version = "SNMPv2c" if credential["version"] == "v2c" else "SNMPv3"
@@ -184,10 +241,17 @@ def add(settings: Any, device: Mapping[str, Any], credential: Mapping[str, Any],
     """Add a device to the managed monitoring engine. Returns what the engine
     found (FOUND), or raises EngineError with its answer, the secret hidden."""
     base = _base(settings)
+    headers = {"X-Auth-Token": settings.librenms_token}
     try:
         with _client(settings, poll) as client:
             r = client.post(f"{base}{API}", json=payload(device, credential, secret),
-                            headers={"X-Auth-Token": settings.librenms_token})
+                            headers=headers)
+            twin = DUPLICATE.search(_message(r)) if r.status_code != 200 else None
+            if twin:
+                has = _has_name(client, base, headers, twin[1])
+                raise SameName(SAME_NAME.format(
+                    address=device["address"], sysname=hide(twin[1], settings, secret)[:200],
+                    has=hide(has, settings, secret)[:200]), r.status_code)
     except httpx.HTTPError as e:
         raise EngineError(_no_answer(e)) from None
     except sources.BadCA as e:
@@ -342,7 +406,8 @@ def mark(conn: sqlite3.Connection, name: str, done: bool = False,
                 if isinstance(v.get("at"), (int, float)) and now - v["at"] < RETRY_S}
         busy[name] = {**busy.get(name, {}), "done": now} if done else {"at": now}
         if done and found is not None:
-            busy[name]["found"] = {k: found[k] for k in SYSTEM if found.get(k)}
+            busy[name]["found"] = {**{k: found[k] for k in SYSTEM if found.get(k)},
+                                   **({NOTHING: "yes"} if gave_nothing(found) else {})}
         db.set_state(conn, BUSY_KEY, json.dumps(busy))
         conn.commit()
     except BaseException:
@@ -352,6 +417,7 @@ def mark(conn: sqlite3.Connection, name: str, done: bool = False,
 
 # what a device runs, of what the engine says about it
 SYSTEM = ("os", "hardware")
+NOTHING = "nothing"     # beside them in mark's `found`: gave_nothing
 # a poll reads the engine's list some time before patchbay stores it
 LIST_LAG_S = 120
 
@@ -367,7 +433,7 @@ def just_added(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
         if (isinstance(found, dict) and isinstance(done, (int, float)) and now - done < RETRY_S
                 and (newest is None or newest < done + LIST_LAG_S)
                 and refused.get(name, {}).get("at", 0) < done):
-            out[name_key(name)] = {k: str(found[k]) for k in SYSTEM if found.get(k)}
+            out[name_key(name)] = {k: str(found[k]) for k in (*SYSTEM, NOTHING) if found.get(k)}
     return out
 
 
@@ -380,10 +446,10 @@ def last_added(conn: sqlite3.Connection) -> float | None:
 
 def systems(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
     """What each device runs (SYSTEM), by name, as the engine detected it: from
-    the last poll, or from the add when no poll has listed the device yet."""
+    the last poll, or from the add when no poll has listed the device since."""
     listed = {name: {k: str(d[k]) for k in SYSTEM if d.get(k)}
               for name, d in (engine_devices(conn) or {}).items()}
-    return {**just_added(conn), **listed}
+    return {**listed, **just_added(conn)}
 
 
 def _busy(entry: Mapping[str, Any] | None, since: float, now: float) -> bool:
@@ -508,12 +574,16 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                     "needs": bool(store.snmp_parts(e)),
                     "parts": [(p, PART_LABELS[p]) for p in store.snmp_parts(e)], "used": used.get(e["name"], 0)}
                    for e in doc.get("snmp_credentials", ())]
-    rows = []
+    rows, by_name = [], {e["name"]: e for e in doc.get("snmp_credentials", ())}
     since, now = store.paused_since(conn), db.now()
     done = {name_key(k): e["done"] for k, e in _refusals(conn, BUSY_KEY).items()
             if isinstance(e.get("done"), (int, float))}
     for d in doc.get("devices", ()):
-        there, late = have.get(name_key(d["name"])), False
+        # an older list can have the device as it was before you deleted it and added it again
+        mine = new.get(name_key(d["name"]))
+        there, late = None if mine is not None else have.get(name_key(d["name"])), False
+        nothing = bool(mine.get(NOTHING)) if mine is not None else bool(
+            there and gave_nothing(there))
         paused = d.get("polling") == "paused"
         # a pause that someone undid in the engine itself, or one made there:
         # shown, never put back (#552)
@@ -538,7 +608,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         elif "snmp" not in d:
             # a device for config backups only, as patchbay settings import can add
             engine = "not monitored: it has no SNMP credential"
-        elif (mine := new.get(name_key(d["name"]))) is not None:
+        elif mine is not None:
             engine = " · ".join(("added", *(mine[k] for k in SYSTEM if k in mine)))
         elif d["name"] in refused:
             engine = f"not there: {refused[d['name']].get('why', '')}"
@@ -547,6 +617,8 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         rows.append({**d, "engine": engine, "late": late, "missing": there is None and "snmp" in d
                      and name_key(d["name"]) not in new,
                      "paused": paused, "mismatch": mismatch,
+                     # why it may have told the engine nothing (#695), or empty
+                     "nothing": likely_cause(by_name.get(d.get("snmp"))) if nothing else "",
                      "since": since.get(("devices", d["name"])) if paused else None})
     editable = managed(settings) and signed_in
     # a LibreNMS source that you typed takes the stack's engine's place (#539)

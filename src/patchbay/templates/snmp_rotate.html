@@ -29,10 +29,11 @@
   <input type="hidden" name="step" value="save">
   <div class="set"><fieldset class="f"><legend>New secret for {{ form.name }}</legend><div class="ins">
     {% for p in form.parts %}
-    <label class="in">{{ form.labels[p] }} <input name="{{ p }}" type="password" required
+    <label class="in">{{ form.labels[p] }} <input name="{{ p }}" type="password"{{ " required" if not form.keeps }}
       autocomplete="new-password" spellcheck="false"></label>
     {% endfor %}
   </div>
+  {% if form.keeps %}<p class="hint">A password that you leave empty stays as saved.</p>{% endif %}
   {% if users %}<p class="hint">The engine checks every device before it answers, which can take a minute or
     two.</p>{% endif %}
   <p><button type="submit" class="go">Change the secret</button></p></fieldset></div>

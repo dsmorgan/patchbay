@@ -491,7 +491,8 @@ the answer there until you finish.
 1. **Your first switch.** The screen has three steps, which stay in view and
    say when they are done:
 
-   1. **SNMP credential:** a v2c community, or a v3 user.
+   1. **SNMP credential:** a v2c community, or a v3 user. For v3, pick the level that
+      the switch requires; the form starts at `authPriv`.
    2. **The switch:** enter its hostname or IP address. patchbay looks the other
       one up in DNS and shows you both. The lookup adds nothing: check the name
       and the address, and select **Add this device**. (Without JavaScript, or if
@@ -501,7 +502,9 @@ the answer there until you finish.
       hardware that the engine found. The engine checks the switch over SNMP
       first, which can take up to a minute. If the switch answers a ping and not
       SNMP, the form also takes the right community or password for the
-      credential, until a device uses it.
+      credential, until a device uses it. If the switch answers and gives no name
+      and no type, the step isn't done: it names the likely cause, such as an SNMPv3
+      level that is too low, and lets you delete the switch and add it again.
    3. **Config backup** (optional): a read-only login on the switch. patchbay
       writes the config backup engine's device list, and the engine starts by
       itself ([Config backup logins](configuration.md#config-backup-logins)). It

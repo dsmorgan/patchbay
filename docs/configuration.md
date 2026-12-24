@@ -988,8 +988,9 @@ patchbay owns the device list ([ADR-0007](adr/0007-managed-engines.md)). The lis
 then outlives the engine: a new host gets its devices back from a backup.
 
 - **SNMP credentials** are named, so many devices can share one. Each is SNMPv2c,
-  with a community, or SNMPv3, with a user, a level (`noAuthNoPriv`, `authNoPriv`,
-  or `authPriv`), and the protocols and passwords that its level uses. The secret
+  with a community, or SNMPv3, with a user, a level (`authPriv`, `authNoPriv`, or
+  `noAuthNoPriv`, from the most secure to the least; the form starts at `authPriv`),
+  and the protocols and passwords that its level uses. The secret
   follows the rules for source credentials: it's encrypted with
   [the key file](#the-key-file), never shown again, left out of exports, and the
   history records only that it was saved. The engine keeps a copy for each device.
@@ -1034,9 +1035,23 @@ then outlives the engine: a new host gets its devices back from a backup.
   no such field.
 - **A wrong SNMP secret** (#683): when the device answers a ping and not SNMP, the
   form takes a new secret for the credential, and patchbay saves it and tries again.
-  The new secret stays saved also if the device doesn't answer to it either.
+  The new secret stays saved also if the device doesn't answer to it either. For
+  SNMPv3, a password that you leave empty stays as saved.
   patchbay shows no saved secret. When another device uses the credential, only **Change
   secret** changes it, because the engine checks each of those devices first.
+- **A device that gives no details** (#695): LibreNMS takes any SNMP answer as one,
+  also an error such as the one for an SNMPv3 level that is too low. When a device
+  gives no system name, no description, and no type, patchbay keeps it, and says so
+  where you added it and on **Settings** under **Devices**, with the likely cause: the
+  level, or what the user or the community may read. A device's credential never
+  changes, so add one with the right level first, and then select **Delete it and add it
+  again**. patchbay asks before it deletes, and then shows the add form with the name and
+  the address filled in. If you correct the access on the device instead, the message goes
+  away after the engine's next discovery. A few devices give no more: you can leave those.
+- **Two devices with one system name** (#695): the engine refuses a second device that
+  gives the same system name (SNMP `sysName`), as two new switches with their factory
+  name do. The page says which device has the name. Change the system name on the new
+  switch, usually its hostname setting, and add it again.
 - **A lookup** adds and saves nothing, and sends nothing to the device. It takes a
   signed-in session, waits at most 3 seconds, and always asks DNS again. At most
   four run at a time, and one of those is kept for **Look up**. It asks the resolver
@@ -1099,7 +1114,8 @@ then outlives the engine: a new host gets its devices back from a backup.
   secret only after the engine says it's done, and the page waits for that, which
   can take a minute or two. If a device doesn't answer, nothing changes, in the
   engine or in patchbay, and **Settings** shows the engine's reason. So give the
-  devices the new secret first, or let them take both for a while. One change runs
+  devices the new secret first, or let them take both for a while. For SNMPv3, a
+  password that you leave empty stays as saved. One change runs
   at a time, and meanwhile **Settings** adds no device with that credential. A
   credential that no device uses saves the new secret at once. The history records
   that a change was asked for and how it ended, never a value.

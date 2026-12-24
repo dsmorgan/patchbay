@@ -1,0 +1,14 @@
+{# A device that answered over SNMP and gave the monitoring engine no name and no type (#695):
+   the likely cause, and the way to correct it. `d` has its name, its address, and the cause in
+   `nothing`. `credentials` leads to the SNMP credentials, and `next` back to setup. #}
+{% macro gave_nothing(d, credentials, next=none) %}
+<div class="nothing" role="alert">
+  <p class="warn">{{ d.name }} at {{ d.address }} is in the monitoring engine, but it gave no system name and no type.
+    Until it does, patchbay has no ports or neighbors from it.</p>
+  <p class="help">{{ d.nothing }}</p>
+  <form method="post" action="/settings/devices/remove"><input type="hidden" name="name" value="{{ d.name }}"><input type="hidden" name="again" value="yes">
+    {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+    <p class="foot"><button type="submit" class="go">Delete it and add it again</button> <a href="{{ credentials }}">SNMP credentials</a></p></form>
+  <p class="hint">A few devices give no more than this. You can leave one as it is.</p>
+</div>
+{% endmacro %}
