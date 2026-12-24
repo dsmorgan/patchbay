@@ -529,7 +529,7 @@ def test_ops_shows_the_podman_steps_under_podman(settings, clean_env, monkeypatc
             "/patchbay-quadlet.tar.gz") in page
     for step in ("rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network",
                  "tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz",
-                 "systemctl --user daemon-reload", "systemctl --user restart patchbay"):
+                 "systemctl --user daemon-reload", "systemctl --user start patchbay"):
         assert step in page
     assert "docker compose" not in page
 
@@ -544,7 +544,9 @@ def test_ops_shows_the_docker_steps_when_the_container_is_not_podman(settings, c
 
 def test_the_podman_steps_remove_the_old_units_before_extracting():
     steps = stack.refresh_podman().splitlines()
-    assert [s.split()[0] for s in steps] == ["curl", "rm", "tar", "systemctl", "systemctl"]
+    assert [s.split()[0] for s in steps] == ["curl", "systemctl", "rm", "tar", "systemctl", "systemctl"]
+    # a unit that a release drops stops only while its file is still there (#515)
+    assert steps[1] == "systemctl --user stop patchbay" and steps[-1] == "systemctl --user start patchbay"
     assert stack.under_podman({"container": "podman"}) and not stack.under_podman({})
 
 

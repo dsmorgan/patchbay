@@ -178,6 +178,14 @@ services:
     # Docker's default set has it and Podman's doesn't, so the units get it
     # here (#520)
     cap_add: [NET_RAW]
+    # the upstream image's own HEALTHCHECK, spelled out as for patchbay's:
+    # Podman ignores the image's (#515). The poller's is the same one.
+    healthcheck: &monitor-health
+      test: ["CMD", "/usr/local/bin/healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     networks:
       engines:
       default:
@@ -201,6 +209,7 @@ services:
       - engine-secrets:/run/patchbay/engine:ro
       - link:/run/patchbay/link:ro                       # its dispatcher only reads: the folder, a rotation's state
     cap_add: [NET_RAW]                                   # its pollers ping each device, as the engine does (#520)
+    healthcheck: *monitor-health
     networks: [engines, default]
     depends_on:
       monitor:

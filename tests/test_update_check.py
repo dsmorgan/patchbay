@@ -283,7 +283,7 @@ def test_ops_names_a_newer_release_and_the_command(settings):
     assert "PATCHBAY_VERSION=0.99.0" in page and "PATCHBAY_ENGINES=0.99.0" in page
     assert flat.count("<details") == 3 and page.count('<span class="muted">(default)</span>') == 1 and "(detected)" not in page and 'data-install="pinned" open' in page
     assert 'data-install="podman" open' not in page and 'data-install="latest" open' not in page
-    assert "systemctl --user restart patchbay" in page   # collapsed, still there
+    assert "systemctl --user start patchbay" in page   # collapsed, still there
     assert __version__ in page and "Last check for a newer release: 2 min ago" in page
 
 
@@ -367,7 +367,8 @@ def test_podman_view_has_the_bundle_steps(tmp_path, monkeypatch):
     assert [k for k, i in by.items() if i["open"]] == ["podman"]
     lines = by["podman"]["command"].splitlines()
     assert lines[0] == "VERSION=0.41.0" and "v$VERSION/patchbay-quadlet.tar.gz" in lines[1]
-    assert lines[-2:] == ["systemctl --user daemon-reload", "systemctl --user restart patchbay"]
+    assert lines[2] == "systemctl --user stop patchbay" and lines[3].startswith("rm -f ")
+    assert lines[-2:] == ["systemctl --user daemon-reload", "systemctl --user start patchbay"]
     assert "docs/podman.md#upgrade" in v["guide"]
 
 

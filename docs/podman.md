@@ -165,10 +165,10 @@ can, including every source's credential
 
 1. Create `~/patchbay-plugins/Dockerfile` as in step 1 there.
 
-1. Build it on the release that your units run:
+1. Build it on the release that your units run (set `VERSION` to it):
 
    ```sh
-   VERSION=0.44.0
+   VERSION=X.Y.Z
    podman build --pull=newer --build-arg PATCHBAY_VERSION=$VERSION \
      -t localhost/patchbay-plugins:$VERSION ~/patchbay-plugins
    ```
@@ -198,8 +198,8 @@ can, including every source's credential
    ```
 
 The drop-ins pin patchbay to that release. At each [upgrade](#upgrade), after
-you replace the units and before you restart, repeat the build and the drop-ins
-with the new version. Otherwise the two units stay on the old release. To
+you replace the units and before you start the stack, repeat the build and the
+drop-ins with the new version. Otherwise the two units stay on the old release. To
 [go back](#go-back), build on the earlier release and set the drop-ins to it.
 
 ### Keep a volume in a host folder
@@ -262,16 +262,24 @@ see [Rotate the engine's credentials](deployment.md#rotate-the-engines-credentia
    release between yours and the new one. If yours is older than 0.49.0,
    [upgrade to 0.49.x first](deployment.md#a-database-from-before-0490).
 
-1. Download the new bundle, replace the units, and restart. Remove the old
-   files first, so that a unit a release dropped doesn't stay:
+1. Download the new bundle. Set `VERSION` to the release to install, such as
+   `VERSION=1.2.3`. If the download fails, stop here:
 
    ```sh
-   VERSION=0.44.0
+   VERSION=X.Y.Z
    curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v$VERSION/patchbay-quadlet.tar.gz
+   ```
+
+1. Stop the stack, replace the units, and start it. Stop it before you remove
+   the old files: a unit that the new release dropped would otherwise keep
+   running.
+
+   ```sh
+   systemctl --user stop patchbay
    rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network
    tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz
    systemctl --user daemon-reload
-   systemctl --user restart patchbay
+   systemctl --user start patchbay
    ```
 
    patchbay backs up its database before it migrates it
@@ -305,17 +313,17 @@ migrates its database backwards, so restore the upgrade's backup first.
    [Restore](deployment.md#restore).
 
    ```sh
-   podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:0.44.0 patchbay restore --pre-upgrade
+   podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:X.Y.Z patchbay restore --pre-upgrade
    ```
 
-1. Set the three units' image to the earlier release, and check it. A drop-in
-   that sets `Image=` wins over this edit, so set the image there. With full
-   copies for Podman 4.9, run the `sed` with `sudo` on
+1. Set the three units' image to the earlier release (set `VERSION` to it),
+   and check it. A drop-in that sets `Image=` wins over this edit, so set the
+   image there. With full copies for Podman 4.9, run the `sed` with `sudo` on
    `/etc/containers/systemd/users/$(id -u)/$unit.container` too, and on your
    own copies. The next upgrade ends the go back.
 
    ```sh
-   VERSION=0.43.0
+   VERSION=X.Y.Z
    for unit in patchbay patchbay-poller patchbay-init; do
      sed -i "s#^Image=ghcr.io/dsmorgan/patchbay:.*#Image=ghcr.io/dsmorgan/patchbay:$VERSION#" ~/.config/containers/systemd/$unit.container
    done

@@ -15,11 +15,11 @@ docker compose logs patchbay
 ```
 
 You need no env file, no `chown`, and no `sudo`. The first lines that say
-what to do are the release, the stack revision, and a setup code. Your release
-and your code differ:
+what to do are the release, the stack revision, and a setup code. Your release,
+revision, and code can differ:
 
 ```text
-patchbay  | patchbay 0.50.0, stack revision 2
+patchbay  | patchbay X.Y.Z, stack revision N
 patchbay  | This install has no password yet.
 patchbay  | Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
 patchbay  | (That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
@@ -429,10 +429,10 @@ The file carries a stack revision, which changes only when its layout
 changes. A release supports every revision of its major, so an older file
 keeps working after an upgrade. **Ops** shows the revision, and when the file
 is older than the one that the running release ships, it shows two commands
-that download the running release's file and apply it. For release 0.48.0:
+that download the running release's file and apply it. For release `X.Y.Z`:
 
 ```sh
-curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v0.48.0/compose.yaml
+curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/vX.Y.Z/compose.yaml
 docker compose up -d
 ```
 
@@ -452,7 +452,7 @@ docker compose logs patchbay
 ```
 
 ```text
-patchbay 0.50.0, stack revision 2
+patchbay X.Y.Z, stack revision N
 This install has no password yet.
 Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
 (That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
@@ -1867,7 +1867,7 @@ The backup lands in `data/backups/` (`/data/backups` in the container), named
 for the releases it spans and the UTC time:
 
 ```
-pre-upgrade-0.34.0-to-0.35.0-20261212T214146Z.db
+pre-upgrade-<from>-to-<to>-20261212T214146Z.db
 ```
 
 A name with `unrecorded` for `<from>` is from a database whose release record was
@@ -1970,7 +1970,7 @@ A refused move changes nothing in the database. Both services log one line
 and exit with status 1, for example:
 
 ```
-[fail] web: the database was last migrated by patchbay 0.36.0, and this release (0.35.0) can't go back to it. Install patchbay 0.36.0 or a later release, or restore a backup of the database made before that upgrade.
+[fail] web: the database was last migrated by patchbay NEWER, and this release (OLDER) can't go back to it. Install patchbay NEWER or a later release, or restore a backup of the database made before that upgrade.
 ```
 
 Install the release the message names (set the image tag back to it), or
@@ -2044,7 +2044,9 @@ changes, and the upstream license files stay in it. Both are published for
 
 The stack file also pins the engines' storage, MariaDB 10.11 and Redis 7, by
 digest. A later release moves the pins, and you get them when you refresh the
-stack file or the Podman units.
+stack file or the Podman units. The file and the units also name the
+monitoring engine's own health check for its two containers, because Podman
+ignores the image's.
 
 The config backup image waits for a usable device list before it starts
 Oxidized: `router.db` in Oxidized's config directory must exist, be readable,

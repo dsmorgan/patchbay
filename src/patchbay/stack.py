@@ -74,17 +74,19 @@ def update_again(env: Mapping[str, str], adds: str = "") -> str:
 
 def refresh_podman() -> str:
     """The steps that refresh the Podman units to the running release's bundle,
-    for a rootless install: the old units go first, because a later release can
-    drop a unit (#344). A rootful install uses sudo, /etc/containers/systemd,
+    for a rootless install: the stack stops and the old units go first, because
+    a later release can drop a unit (#344), which would otherwise keep running
+    (#515). A rootful install uses sudo, /etc/containers/systemd,
     and no --user (the guide)."""
     url = (f"https://github.com/dsmorgan/patchbay/releases/download/v{__version__}"
            "/patchbay-quadlet.tar.gz")
     return "\n".join((
         f"curl -fsSLO {url}",
+        "systemctl --user stop patchbay",
         f"rm -f {UNITS_DIR}/patchbay*.container {UNITS_DIR}/patchbay*.volume {UNITS_DIR}/patchbay*.network",
         f"tar -xz -C {UNITS_DIR} -f patchbay-quadlet.tar.gz",
         "systemctl --user daemon-reload",
-        "systemctl --user restart patchbay"))
+        "systemctl --user start patchbay"))
 
 
 def upgrade_podman(version: str) -> str:
@@ -93,10 +95,11 @@ def upgrade_podman(version: str) -> str:
     return "\n".join((
         f"VERSION={version}",
         "curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v$VERSION/patchbay-quadlet.tar.gz",
+        "systemctl --user stop patchbay",
         f"rm -f {UNITS_DIR}/patchbay*.container {UNITS_DIR}/patchbay*.volume {UNITS_DIR}/patchbay*.network",
         f"tar -xz -C {UNITS_DIR} -f patchbay-quadlet.tar.gz",
         "systemctl --user daemon-reload",
-        "systemctl --user restart patchbay"))
+        "systemctl --user start patchbay"))
 
 
 # Where the init service mounts the engine-secrets volume, and the file in it.

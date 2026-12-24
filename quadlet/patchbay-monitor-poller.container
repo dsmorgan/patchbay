@@ -40,6 +40,11 @@ Volume=patchbay-link.volume:/run/patchbay/link:ro
 Network=patchbay-engines.network:alias=monitor-poller
 Network=patchbay-default.network:alias=monitor-poller
 AddCapability=NET_RAW
+HealthCmd=/usr/local/bin/healthcheck
+HealthInterval=30s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=60s
 
 [Service]
 Restart=always
