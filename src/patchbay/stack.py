@@ -80,21 +80,25 @@ def refresh_podman() -> str:
     and no --user (the guide)."""
     url = (f"https://github.com/dsmorgan/patchbay/releases/download/v{__version__}"
            "/patchbay-quadlet.tar.gz")
-    return "\n".join((
-        f"curl -fsSLO {url}",
-        "systemctl --user stop patchbay",
-        f"rm -f {UNITS_DIR}/patchbay*.container {UNITS_DIR}/patchbay*.volume {UNITS_DIR}/patchbay*.network",
-        f"tar -xz -C {UNITS_DIR} -f patchbay-quadlet.tar.gz",
-        "systemctl --user daemon-reload",
-        "systemctl --user start patchbay"))
+    return _replace_units(url)
 
 
 def upgrade_podman(version: str) -> str:
     """The upgrade steps of docs/podman.md for a rootless install, with
     VERSION set to the release to install."""
-    return "\n".join((
-        f"VERSION={version}",
-        "curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v$VERSION/patchbay-quadlet.tar.gz",
+    url = "https://github.com/dsmorgan/patchbay/releases/download/v$VERSION/patchbay-quadlet.tar.gz"
+    return f"VERSION={version}\n{_replace_units(url)}"
+
+
+def _replace_units(url: str) -> str:
+    """Download the bundle at URL and put it in place of the units, as one
+    chain, so that a failed step stops the ones after it: nothing stops or
+    goes unless the new archive is there and readable. The old download goes
+    first, so it's never unpacked as the new one."""
+    return " && \\\n".join((
+        "rm -f patchbay-quadlet.tar.gz",
+        f"curl -fsSLO {url}",
+        "tar -tzf patchbay-quadlet.tar.gz > /dev/null",
         "systemctl --user stop patchbay",
         f"rm -f {UNITS_DIR}/patchbay*.container {UNITS_DIR}/patchbay*.volume {UNITS_DIR}/patchbay*.network",
         f"tar -xz -C {UNITS_DIR} -f patchbay-quadlet.tar.gz",

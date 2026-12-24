@@ -366,9 +366,10 @@ def test_podman_view_has_the_bundle_steps(tmp_path, monkeypatch):
     assert v["podman"] and v["guidance"] is None and "docker compose" not in by["podman"]["command"]
     assert [k for k, i in by.items() if i["open"]] == ["podman"]
     lines = by["podman"]["command"].splitlines()
-    assert lines[0] == "VERSION=0.41.0" and "v$VERSION/patchbay-quadlet.tar.gz" in lines[1]
-    assert lines[2] == "systemctl --user stop patchbay" and lines[3].startswith("rm -f ")
-    assert lines[-2:] == ["systemctl --user daemon-reload", "systemctl --user start patchbay"]
+    assert lines[0] == "VERSION=0.41.0" and "v$VERSION/patchbay-quadlet.tar.gz" in lines[2]
+    assert lines[4] == "systemctl --user stop patchbay && \\" and lines[5].startswith("rm -f ")
+    assert all(line.endswith(" && \\") for line in lines[1:-1])
+    assert lines[-2:] == ["systemctl --user daemon-reload && \\", "systemctl --user start patchbay"]
     assert "docs/podman.md#upgrade" in v["guide"]
 
 

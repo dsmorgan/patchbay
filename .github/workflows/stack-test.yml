@@ -21,8 +21,9 @@ name: Stack test
 #     patchbay image, or this job (the path list is in `changes`). A release
 #     commit changes the version in src, so a release pull request runs it too.
 #   - a release tag, on the tag's commit.
-#   - every Monday, which catches a break that no change here caused (every
-#     image is pinned, so this is the runner and its tools).
+#   - every Monday, which catches a break that no change here caused. MariaDB,
+#     Redis, and each engine's base are pinned by digest; the Python and uv
+#     tags in Dockerfile aren't, so they can move, as the runner can.
 #   - a manual run: `gh workflow run stack-test.yml --ref <branch>`.
 on:
   pull_request:
