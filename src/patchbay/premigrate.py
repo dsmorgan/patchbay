@@ -769,10 +769,12 @@ def prepare(path: str, what: str, *, create: bool = True,
                     except sqlite3.Error as e:
                         return _fail(what, f"can't mark the new database for setup ({e}); "
                                            "remove it and start again.")
-                with contextlib.suppress(Exception):    # the caller's own init reports it
+                try:
                     with db.connect(path) as conn:
                         conn.execute("PRAGMA busy_timeout = 30000")
                         db.init(conn)
+                except Exception as e:      # after this, no one else makes it (#716)
+                    return _fail(what, f"can't create the database at {path}: {e}")
                 return None
             if not (start.is_upgrade or start.damaged):
                 return None

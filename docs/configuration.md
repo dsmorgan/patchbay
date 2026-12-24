@@ -483,13 +483,34 @@ container's port 8080 on host port 8113, so list `:8113`. When you run
 `:8080`. To match any port, leave the port off.
 
 patchbay checks the `Host` header and every `X-Forwarded-Host` value. Behind
-a reverse proxy that passes the original `Host` through (Caddy and Traefik
-do by default), list the public name. If the proxy rewrites `Host` to the
-upstream's name (nginx's default `proxy_set_header Host $proxy_host`), list
-that name too, unless it is `localhost` or a loopback address.
+a reverse proxy, list the public name. If the proxy rewrites `Host` to the
+upstream's name and sends the public one in `X-Forwarded-Host`, list both,
+unless the upstream's name is `localhost` or a loopback address.
 
 This setting lives in the env file only; `/ops` shows its value under
 *serving*.
+
+### Behind a reverse proxy
+
+The proxy must pass on the host name that the browser asked for, with its port
+if the address has one: in the `Host` header, or in `X-Forwarded-Host`.
+patchbay compares it with the address of the page that sent a form, and
+refuses a form from any other site. If the proxy passes on neither, pages
+open, but sign-in and every other form get `403` with
+`cross-origin request rejected`.
+
+- **Caddy and Traefik** pass `Host` on by default.
+- **nginx** doesn't: its default is `proxy_set_header Host $proxy_host`, the
+  upstream's name. Set both of these where you have `proxy_pass`. `$http_host`
+  keeps the port, and `$host` drops it:
+
+  ```nginx
+  proxy_set_header Host $http_host;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  ```
+
+When `X-Forwarded-Host` holds several names, patchbay takes the first one,
+which is the browser's.
 
 ### Authentication
 
@@ -566,6 +587,11 @@ install whose env file sets a password (`PATCHBAY_PASSWORD_HASH` or
 `PATCHBAY_PASSWORD`): sign-in is on with that password from the first start.
 Its database still waits for a password of its own, so if that variable
 later leaves the env file, the install starts in setup mode, not open.
+
+Only starting up creates the database. If the file goes missing while patchbay
+runs, every page answers `503` and says so, and polls fail, until you put it
+back or restart the web service and the poller. A restart with no database
+makes a new one, which in the stack begins setup.
 
 Each start in setup mode makes a setup code, such as `4F7K-92QM`, and prints
 it in the log with the address:
@@ -648,7 +674,7 @@ vendor-specific code:
 | `PATCHBAY_OIDC_USERINFO_URL` | — | Preferred identity source when set; otherwise the id_token's claims are used |
 | `PATCHBAY_OIDC_SCOPES` | `openid email profile` | Requested scopes |
 | `PATCHBAY_OIDC_IDENTITY_PATH` | `email` | Dot-path to the identity claim, such as `email`, `preferred_username`, or `sub` |
-| `PATCHBAY_OIDC_ALLOWED` | any | Comma-separated identities allowed in; unset = any authenticated identity. Checked on every request, so removing an identity ends its session |
+| `PATCHBAY_OIDC_ALLOWED` | any | Comma-separated identities allowed in; unset = any authenticated identity, so every account at the provider can sign in; `patchbay web` then logs a warning at startup, and **Ops** shows one. Checked on every request, so removing an identity ends its session |
 | `PATCHBAY_OIDC_REDIRECT_URL` | derived | Exact redirect URL registered at the provider; derived from the request (honoring `X-Forwarded-Proto`) when unset |
 
 With the default identity path, `email`, patchbay accepts the email only

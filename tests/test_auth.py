@@ -678,3 +678,67 @@ def test_header_is_built_when_sign_in_is_off(clean_env, monkeypatch):
     c = _client(clean_env)
     calls = _spy_header(monkeypatch)
     assert c.get("/alerts").status_code == 200 and calls
+
+
+# --- behind a reverse proxy, and single sign-on for anyone (#716) -------------
+
+def _post(c, form=True, **headers):
+    """A form post as nginx's default sends it on: Host is the upstream's name."""
+    body = {"data": {"password": "pw"}} if form else {"json": {}}
+    return c.post("/login" if form else "/api/positions/reset", follow_redirects=False,
+                  headers={"host": "patchbay:8080", **headers}, **body)
+
+
+def test_a_proxy_that_hides_the_host_name_is_told_what_to_send(clean_env):
+    c = _client(clean_env, PATCHBAY_AUTH="password", PATCHBAY_PASSWORD="pw")
+    origin = "https://<b>x</b>.example.net"
+    r = _post(c, origin=origin)
+    assert r.status_code == 403 and r.headers["content-type"].startswith("text/plain")
+    assert r.text == auth.CROSS_ORIGIN and "X-Forwarded-Host" in r.text and "$http_host" in r.text
+    r = _post(c, form=False, origin=origin)         # a page's script reads JSON
+    assert r.status_code == 403 and r.json() == {"detail": auth.CROSS_ORIGIN}
+
+
+@pytest.mark.parametrize("host, forwarded", [
+    ("net.example.net:8443", None),
+    ("patchbay:8080", "net.example.net:8443"),
+    ("patchbay:8080", "net.example.net:8443, inner.example.net"),
+    ("patchbay:8080", " net.example.net:8443 ,patchbay:8080"),
+])
+def test_only_the_site_that_the_browser_shows_may_post(clean_env, host, forwarded):
+    c = _client(clean_env, PATCHBAY_AUTH="password", PATCHBAY_PASSWORD="pw")
+    sent = {"host": host} | ({"x-forwarded-host": forwarded} if forwarded else {})
+    ok = _post(c, origin="https://net.example.net:8443", **sent)
+    assert ok.status_code == 303 and "error" not in ok.headers["location"]
+    for origin in ("https://evil.example", "null", "https://net.example.net", "https://inner.example.net",
+                   "https://evil.example, https://net.example.net:8443"):
+        assert _post(c, origin=origin, **sent).status_code == 403, origin
+    if forwarded:       # the upstream's own name isn't the browser's
+        assert _post(c, origin="http://patchbay:8080", **sent).status_code == 403
+
+
+def test_a_post_that_names_no_host_is_refused(clean_env):
+    c = _client(clean_env, PATCHBAY_AUTH="none")
+    for origin in ("https://evil.example", "null"):
+        assert _post(c, form=False, host="", origin=origin).status_code == 403
+
+
+def test_oidc_for_anyone_warns_on_ops_and_at_web_startup(clean_env, monkeypatch, capsys):
+    import argparse
+    import sys as _sys
+    import types
+
+    from patchbay import cli
+    claims = {"email": "alice@example.com", "email_verified": True}
+    clean_env.delenv("PATCHBAY_OIDC_ALLOWED", raising=False)
+    monkeypatch.setitem(_sys.modules, "uvicorn", types.SimpleNamespace(run=lambda *a, **k: None))
+    for allowed, warns in (("", True), (" , ", True), ("alice@example.com", False)):
+        c, r = _oidc_callback(clean_env, monkeypatch, claims, PATCHBAY_OIDC_ALLOWED=allowed)
+        assert r.headers["location"] == "/"
+        assert ('id="oidcanyonewarn"' in c.get("/ops").text) is warns, allowed
+        capsys.readouterr()
+        assert cli.cmd_web(argparse.Namespace(host="127.0.0.1", port=8080)) == 0
+        assert (f"[warn] {auth.OIDC_ANYONE_WARNING}" in capsys.readouterr().err) is warns, allowed
+    clean_env.setenv("PATCHBAY_OIDC_ALLOWED", "")
+    clean_env.setenv("PATCHBAY_AUTH", "none")
+    assert 'id="oidcanyonewarn"' not in c.get("/ops").text

@@ -719,7 +719,7 @@ class WebhookDispatcher:
         self.lines: list[str] = []
 
     def send(self, notes: list[alerting.Notification]) -> None:
-        conn = sqlite3.connect(self.db_path, timeout=DB_TIMEOUT_S)
+        conn = db.open_existing(self.db_path, DB_TIMEOUT_S)
         conn.row_factory = sqlite3.Row
         owner = uuid.uuid4().hex
         try:
@@ -966,7 +966,7 @@ class WebhookDispatcher:
         """Record one outcome in a short write, or keep it in a file for the
         next cycle when the database stays locked. Files it folded in are
         removed only once their content is stored, here or in the new file."""
-        conn = sqlite3.connect(self.db_path, timeout=DB_TIMEOUT_S)
+        conn = db.open_existing(self.db_path, DB_TIMEOUT_S)
         conn.row_factory = sqlite3.Row
         try:
             for attempt in range(OUTCOME_TRIES):

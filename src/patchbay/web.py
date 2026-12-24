@@ -80,23 +80,17 @@ _is_busy = db.is_busy
 
 
 def _busy_response(request: Request) -> Response:
-    """503 with Retry-After, in the shape the caller reads: text for a
-    page load or a form post (the browser shows it), JSON `{"detail": …}`
-    for the script-driven POSTs, which read the body with r.json()."""
-    from fastapi.responses import JSONResponse
-
-    headers = {"Retry-After": "5"}
-    form = request.headers.get("content-type", "").startswith(
-        ("application/x-www-form-urlencoded", "multipart/form-data"))
-    if request.method in ("GET", "HEAD") or form:
-        return Response(BUSY_TEXT, status_code=503, headers=headers)
-    return JSONResponse({"detail": BUSY_TEXT}, status_code=503, headers=headers)
+    """503 with Retry-After, in the shape the caller reads (auth.refuse)."""
+    return auth.refuse(request, BUSY_TEXT, 503, {"Retry-After": "5"})
 
 
 @app.exception_handler(sqlite3.OperationalError)
 async def _database_busy(request: Request, exc: sqlite3.OperationalError):
     """A write that waited out the busy timeout is a retry, not a crash:
-    503 says so (#109). Any other database error stays a 500."""
+    503 says so (#109). A database that is gone (#716) is one too, with
+    its own text. Any other database error stays a 500."""
+    if isinstance(exc, db.Missing):
+        return auth.refuse(request, db.MISSING_TEXT, 503)
     if _is_busy(exc):
         return _busy_response(request)
     raise exc
@@ -126,7 +120,7 @@ def _wants_page(request: Request) -> bool:
 def _database_locked(path: str) -> bool:
     """Whether one short read finds the database locked."""
     try:
-        conn = sqlite3.connect(path, timeout=1)
+        conn = db.open_plain(path, 1)
         try:
             conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
         finally:
@@ -515,9 +509,9 @@ async def auth_gate(request: Request, call_next):
     except sqlite3.OperationalError as e:
         # a cold session-secret cache reads the database; a poll's commit
         # can hold it past the timeout, and that is a retry, not a 500
-        if not _is_busy(e):
+        if not _is_busy(e) and not isinstance(e, db.Missing):
             raise
-        intercept = _busy_response(request)
+        intercept = await _database_busy(request, e)
     response = intercept if intercept else await call_next(request)
     auth.forbid_framing(response)  # every response, refusals included
     return response
@@ -547,7 +541,7 @@ def waits_for_source(page):
 
 def _conn() -> sqlite3.Connection:
     settings = load_settings()
-    conn = sqlite3.connect(settings.db_path)
+    conn = db.open_plain(settings.db_path)
     conn.row_factory = sqlite3.Row
     # Not optional, and not only for reads: /ops runs a full poll and normalize
     # on this connection, and the pragma is per-connection. Without it, a
@@ -3032,6 +3026,7 @@ def ops(request: Request):
         # rebind its own name to this address and drive the UI
         "host_exposed": settings.auth_mode == "none" and settings.allowed_hosts is None,
         "oidc_tls_unverified": auth.oidc_tls_unverified(settings),
+        "oidc_anyone": auth.oidc_anyone(settings),
     })
 
 

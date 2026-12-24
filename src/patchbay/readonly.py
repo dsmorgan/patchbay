@@ -33,7 +33,8 @@ class CantRollBack(sqlite3.OperationalError):
     to do. It names no path: `db.is_busy` looks for words in it."""
 
 
-def _uri(path: str, mode: str) -> str:
+def uri(path: str, mode: str) -> str:
+    """Neither mode, `ro` or `rw`, creates a missing file."""
     return f"file:{quote(os.path.abspath(path))}?mode={mode}"
 
 
@@ -50,7 +51,7 @@ def _needs_rollback(e: sqlite3.Error) -> bool:
 def _roll_back(path: str, timeout: float) -> sqlite3.Error | None:
     """Let SQLite undo the write that was cut off. Returns what stopped it."""
     try:
-        conn = sqlite3.connect(_uri(path, "rw"), uri=True, timeout=timeout)
+        conn = sqlite3.connect(uri(path, "rw"), uri=True, timeout=timeout)
         try:
             _probe(conn)
         finally:
@@ -78,7 +79,7 @@ def readable(conn: sqlite3.Connection, path: str, timeout: float, *,
                 "an upgrade of the database was cut off. Start the web service or the "
                 "poller: it puts back the backup from before the upgrade") from e
     why = _roll_back(path, timeout)
-    conn = sqlite3.connect(_uri(path, "ro"), uri=True, timeout=timeout)
+    conn = sqlite3.connect(uri(path, "ro"), uri=True, timeout=timeout)
     try:
         _probe(conn)
     except sqlite3.Error as e:
@@ -101,5 +102,5 @@ def connect(path: str, timeout: float, *, recovering: bool = False) -> sqlite3.C
     """A `mode=ro` connection that can read `path`. Never creates the file.
     Raises sqlite3.Error, also for a database that is still locked after
     `timeout` seconds."""
-    return readable(sqlite3.connect(_uri(path, "ro"), uri=True, timeout=timeout),
+    return readable(sqlite3.connect(uri(path, "ro"), uri=True, timeout=timeout),
                     path, timeout, recovering=recovering)

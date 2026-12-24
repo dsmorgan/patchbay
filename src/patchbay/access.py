@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import math
 import os
 import secrets
@@ -48,7 +49,9 @@ from dataclasses import dataclass
 from collections import ChainMap
 from typing import Mapping
 
-from . import readonly, settings_store
+from . import db, readonly, settings_store
+
+log = logging.getLogger(__name__)
 
 HASH_KEY = "password_hash"
 SET_KEY = "password_set"
@@ -93,6 +96,11 @@ class State:
     @property
     def has_password(self) -> bool:
         return bool(self.password_hash)
+
+    @property
+    def signs_in(self) -> bool:
+        """Whether the database asks for a password, or for its first one."""
+        return self.has_password or self.setup
 
 
 def new_code() -> str:
@@ -189,6 +197,8 @@ def read(conn: sqlite3.Connection) -> State:
 
 # What the last good read said, per database, and when (time.monotonic()).
 _last: dict[str, tuple[State, float]] = {}
+# The databases that this process started with and that are gone now (#716).
+_gone: set[str] = set()
 # Until when a database that was busy isn't asked again, per database.
 _quiet: dict[str, float] = {}
 
@@ -219,11 +229,28 @@ def forget() -> None:
     """Drop what this process remembers, so the next read asks the database."""
     _last.clear()
     _quiet.clear()
+    _gone.clear()
+
+
+def _lost(db_path: str) -> _Unknown:
+    """The answer for a database that is gone, said once in the log."""
+    if db_path not in _gone:
+        _gone.add(db_path)
+        log.warning("%s (%s)", db.MISSING_TEXT, db_path)
+    return UNKNOWN
+
+
+def unreadable_text(db_path: str) -> str:
+    """What to say while `stored` answers UNKNOWN."""
+    return db.MISSING_TEXT if db_path in _gone else db.BUSY_TEXT
 
 
 def stored(db_path: str, *, timeout: float | None = None) -> State | _Unknown | None:
     """`read` for a request, on its own short, read-only connection. None
-    when there is no database (or no table: not a patchbay database).
+    when there is no database (or no table: not a patchbay database) and this
+    process hasn't started yet. Afterward, only a start makes a database
+    (#716), so one that is missing, empty, or another one answers UNKNOWN
+    until it is back or patchbay restarts.
 
     A database that can't be read in time answers with the last state this
     process read from it. One that this process has never read answers
@@ -232,6 +259,8 @@ def stored(db_path: str, *, timeout: float | None = None) -> State | _Unknown | 
     open an install that has a password, and guessing "on" would lock out an
     install that runs with sign-in off, and make the poller act as if sign-in
     were on (rule 4)."""
+    if db.started() and db.missing(db_path):
+        return _lost(db_path)
     if not db_path or not os.path.exists(db_path):
         return None
     now = time.monotonic()
@@ -251,9 +280,12 @@ def stored(db_path: str, *, timeout: float | None = None) -> State | _Unknown | 
             conn.close()
     except sqlite3.Error as e:
         if "no such table" in str(e):
-            return None
+            return _lost(db_path) if db.started() else None
         _quiet[db_path] = time.monotonic() + PEEK_BACKOFF
         return fallback
+    if db.started() and held and held[0].signs_in and not state.signs_in:
+        return _lost(db_path)       # not the database that this process started with
+    _gone.discard(db_path)
     _last[db_path] = (state, time.monotonic())
     return state
 

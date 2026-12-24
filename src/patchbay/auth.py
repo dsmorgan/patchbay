@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import httpx
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
@@ -413,6 +413,18 @@ def bearer_ok(settings: Settings, header: str | None) -> bool:
     return held is not None and mcp_token.matches(candidate, held[0])
 
 
+def refuse(request: Request, text: str, status: int,
+           headers: dict[str, str] | None = None) -> Response:
+    """A refusal in the shape the caller reads: text for a page load or a form
+    post (the browser shows it), JSON `{"detail": ...}` for the script-driven
+    POSTs, which read the body with r.json()."""
+    form = request.headers.get("content-type", "").startswith(
+        ("application/x-www-form-urlencoded", "multipart/form-data"))
+    if request.method in ("GET", "HEAD") or form:
+        return PlainTextResponse(text, status_code=status, headers=headers)
+    return JSONResponse({"detail": text}, status_code=status, headers=headers)
+
+
 def mcp_gate(request: Request, settings: Settings) -> Response | None:
     """404 while no token is set, so an install that never turned the
     endpoint on shows no sign of it; 401 for a missing or wrong token. Never
@@ -454,6 +466,14 @@ def setup_gate(request: Request, path: str) -> Response | None:
                     status_code=403)
 
 
+# Fixed text: it never repeats what the request sent
+CROSS_ORIGIN = (
+    "cross-origin request rejected: the address in the browser isn't the one that reached "
+    "patchbay. Behind a reverse proxy, make the proxy pass on the browser's host name, with "
+    "its port if the address has one, in the Host header (in nginx: proxy_set_header Host "
+    "$http_host;) or in X-Forwarded-Host.")
+
+
 def gate(request: Request, settings: Settings) -> Response | None:
     """Middleware body: None = let the request through (request.state.auth is
     set for templates), a Response = intercept with it."""
@@ -473,15 +493,19 @@ def gate(request: Request, settings: Settings) -> Response | None:
         origin = request.headers.get("origin")
         # behind a proxy the browser's Origin carries the PUBLIC host, which
         # arrives in X-Forwarded-Host, not Host — compare against whichever
-        # the deployment presents
-        host = request.headers.get("x-forwarded-host") or request.headers.get("host")
-        if origin and host and urlsplit(origin).netloc != host:
-            return Response("cross-origin request rejected", status_code=403)
+        # the deployment presents. Each proxy adds a value after the ones it
+        # got, so the first is the name in the browser. No page can send that
+        # header to another site: a browser asks first, and patchbay never agrees
+        forwarded = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+        host = forwarded or request.headers.get("host")
+        if origin and (not host or urlsplit(origin).netloc != host):
+            return refuse(request, CROSS_ORIGIN, 403)
     path = route_path(request)
     if settings.signin_unreadable and path != "/healthz" and not path.startswith("/static/"):
         # the database holds the answer to "is sign-in on?", and this
         # process has never read it: neither open nor a sign-in page
-        return Response(db.BUSY_TEXT, status_code=503, headers={"Retry-After": "5"})
+        return refuse(request, access.unreadable_text(settings.db_path), 503,
+                      {"Retry-After": "5"})
     if settings.setup:
         return setup_gate(request, path)
     # /mcp answers to its token in every auth mode, never to the cookie
@@ -497,7 +521,8 @@ def gate(request: Request, settings: Settings) -> Response | None:
     if settings.session_unknown and request.cookies.get(SESSION_COOKIE):
         # a sign-in that can't be judged yet: wait, rather than ask for
         # another one, which would be judged by a guess
-        return Response(db.BUSY_TEXT, status_code=503, headers={"Retry-After": "5"})
+        return refuse(request, access.unreadable_text(settings.db_path), 503,
+                      {"Retry-After": "5"})
     if request.method == "GET":
         nxt = quote(str(request.url.path) +
                     (f"?{request.url.query}" if request.url.query else ""))
@@ -551,6 +576,16 @@ OIDC_TLS_WARNING = (
 
 def oidc_tls_unverified(settings: Settings) -> bool:
     return settings.auth_mode == "oidc" and settings.tls_verify is False
+
+
+OIDC_ANYONE_WARNING = (
+    "PATCHBAY_AUTH=oidc with no PATCHBAY_OIDC_ALLOWED: every account at the "
+    "identity provider can sign in. Set PATCHBAY_OIDC_ALLOWED to the "
+    "identities to let in.")
+
+
+def oidc_anyone(settings: Settings) -> bool:
+    return settings.auth_mode == "oidc" and not settings.oidc_allowed
 
 
 class OIDCRejected(Exception):
