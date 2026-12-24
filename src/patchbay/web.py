@@ -823,7 +823,8 @@ def dashboard(request: Request):
                 links := shortcuts.for_page(conn, environment())) else {},
             # every address of each guest, behind its "+N" (#579)
             "guest_addrs": addresses.for_guests(
-                conn, [*orphan_vms, *(v for vs in vms_by_host.values() for v in vs)]),
+                conn, [*orphan_vms, *(v for vs in vms_by_host.values() for v in vs)],
+                scopes=settings.address_scopes),
             "exceptions": exceptions, "checked": checked, "alerts_held": len(held),
             "attn_summary": attn_summary,
             "counts": counts, "detail": detail, "sub": sub,
@@ -6619,6 +6620,7 @@ def all_clients(request: Request, state: str | None = None):
     conn = _conn()
     try:
         db.init(conn)
+        settings = load_settings()
         ap_names = [r["name"] for r in conn.execute(
             "SELECT name FROM devices WHERE role = 'ap' ORDER BY name")]
         rows, n_total, n_active = [], 0, 0
@@ -6644,7 +6646,8 @@ def all_clients(request: Request, state: str | None = None):
             "rows": rows, "show_all": show_all,
             "n_total": n_total, "n_active": n_active,
             # every address of each client, behind its "+N" (#579)
-            "addrs": addresses.for_endpoints(conn, [r["e"] for r in rows]),
+            "addrs": addresses.for_endpoints(conn, [r["e"] for r in rows],
+                                            scopes=settings.address_scopes),
         })
     finally:
         conn.close()
@@ -6656,6 +6659,7 @@ def all_guests(request: Request, state: str | None = None):
     conn = _conn()
     try:
         db.init(conn)
+        settings = load_settings()
         # everything with a parent — including guests whose role got promoted
         # (a virtualized firewall is still a VM here), same rule the Overview
         # fold-in applies — and a VM whose host nobody reported. The rail
@@ -6670,7 +6674,7 @@ def all_guests(request: Request, state: str | None = None):
         return templates.TemplateResponse(request, "allguests.html", {
             "guests": shown, "show_all": show_all,
             # every address of each guest, behind its "+N" (#579)
-            "addrs": addresses.for_guests(conn, shown),
+            "addrs": addresses.for_guests(conn, shown, scopes=settings.address_scopes),
             "n_total": n_total, "n_running": n_running,
             "as_devices": [g["name"] for g in shown if g["role"] in DEVICE_ROLES],
         })
@@ -6699,7 +6703,8 @@ def device(request: Request, name: str):
         hide_down, hide_unseen = qp.get("hide_down") == "1", qp.get("hide_unseen") == "1"
         show_all = qp.get("all") == "1"
         page = device_view.device_page(conn, name, settings.capacities,
-                                       show_all=show_all)
+                                       show_all=show_all,
+                                       address_scopes=settings.address_scopes)
         if page is None:
             canonical = device_view.alias_target(conn, name)
             if canonical:

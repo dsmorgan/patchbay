@@ -1250,7 +1250,7 @@ def _scopes(popup: str) -> list[str]:
 
 
 def _popup(body: str) -> str:
-    return body.split('class="addrs-pop"', 1)[1].split("</table>", 1)[0]
+    return body.split('class="addrs-pop"', 1)[1].split('<p class="addrs-note"', 1)[0]
 
 
 def test_clients_list_every_address_behind_a_pill(clean_env, tmp_path, client):
@@ -1272,7 +1272,7 @@ def test_clients_list_every_address_behind_a_pill(clean_env, tmp_path, client):
     assert _scopes(_popup(body)) == ["IPv4 public (1)", "IPv6 global (1)"]
     # each address says how old it is
     assert all(r[3].endswith(" ago") for r in rows), rows
-    assert "Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed." in body
+    assert "Loopback, unspecified, multicast, and link-local addresses aren't listed." in body
     # the script and its styles come with every page, once
     assert body.count('class="addrs-pop"') == 1 and body.count(".addrs-pop {") == 1
     # the AP's own page lists its clients the same way
@@ -1286,7 +1286,8 @@ def test_the_address_list_groups_by_scope_ipv4_first(clean_env, tmp_path, client
     with closing(sqlite3.connect(str(tmp_path / "test.db"))) as c:
         pdb.save_addresses(c, source="unifi", how="client", rows=[
             ("02:00:00:00:00:01", ip) for ip in (
-                "fd00::5", "2001:db8::51", "2001:db8::50", "100.64.0.5", "10.0.0.5", "fe80::5")])
+                "fd00::5", "2001:db8::51", "2001:db8::50", "100.64.0.5", "10.0.0.5",
+                "fe80::5")])
         c.commit()
     popup = _popup(client.get("/clients").text)
     assert _scopes(popup) == ["IPv4 private (1)", "IPv4 shared (1)", "IPv4 public (1)",
@@ -1294,7 +1295,8 @@ def test_the_address_list_groups_by_scope_ipv4_first(clean_env, tmp_path, client
     # a row group of its own for each, so a heading covers only its rows
     assert popup.count("<tbody>") == popup.count("</tbody>") == 5
     assert _re.findall(r'<td class="mono">([^<]+)</td>', popup) == [
-        "10.0.0.5", "100.64.0.5", "192.0.2.50", "fd00::5", "2001:db8::50", "2001:db8::51"]
+        "10.0.0.5", "100.64.0.5", "192.0.2.50", "fd00::5",
+        "2001:db8::50", "2001:db8::51"]
 
 
 def test_guest_lists_show_every_address_of_each_nic(clean_env, tmp_path, client):

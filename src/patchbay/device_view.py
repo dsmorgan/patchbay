@@ -561,7 +561,8 @@ WHERE_PORT_GROUP = ("from the hypervisor port group carrying this NIC — "
 
 
 def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
-                *, show_all: bool = False) -> dict | None:
+                *, show_all: bool = False,
+                address_scopes: tuple[str, ...] | None = None) -> dict | None:
     """Everything the device page shows for the device named exactly
     `name`, or None when no device has that name (see `alias_target`).
 
@@ -664,7 +665,7 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     # every address of each guest and endpoint, behind its "+N" (#579)
     from . import addresses
     guest = dev["role"] == "vm" or (dev["parent"] and dev["role"] != "unmanaged-switch")
-    book = addresses.Book(conn) if children or endpoints or guest else None
+    book = addresses.Book(conn, address_scopes) if children or endpoints or guest else None
     return {
         "guest_addrs": addresses.for_guests(conn, children, book) if book else {},
         # the page's own, for a VM (#825)

@@ -160,6 +160,38 @@ def test_book_lists_every_source_of_each_address(conn):
     assert book.for_mac(None) == []
 
 
+def test_book_filters_by_scope_and_leaves_link_local_out(conn):
+    pdb.save_addresses(conn, source="opnsense", how="ndp", rows=[
+        (VM, "fe80::21"), (VM, "192.0.2.21"), (VM, "2001:db8::21")])
+    assert [a["ip"] for a in addresses.Book(conn).for_mac(VM)] == [
+        "192.0.2.21", "2001:db8::21"]
+    assert [a["ip"] for a in addresses.Book(conn, ["ipv6-global"]).for_mac(VM)] == [
+        "2001:db8::21"]
+    assert [a["scope"] for a in addresses.Book(conn).for_mac(VM)] == [
+        "ipv4-public", "ipv6-global"]
+
+
+def test_drift_scopes_filter_both_observed_and_ipam(conn):
+    from patchbay import attention
+    pdb.save_sightings(conn, source="opnsense", kind="lease", rows=[
+        (VM, "192.0.2.21"), (VM, "2001:db8::21")])
+    conn.executemany(
+        "INSERT INTO ipam_addresses (ip, hostname, mac, state) VALUES (?, ?, ?, 'used')",
+        [("192.0.2.21", "vm1", VM), ("2001:db8::21", "vm1", VM)])
+    assert set(attention.address_holders(conn)) == {"192.0.2.21", "2001:db8::21"}
+    assert set(attention.address_holders(conn, ("ipv6-global",))) == {"2001:db8::21"}
+    only_v6 = type("S", (), {"ipam_url": None,
+                             "address_drift_scopes": ("ipv6-global",)})()
+    report = attention.drift_report(conn, only_v6)
+    # the private IPv4 address is left out of both observed and IPAM
+    assert report["unseen"] == [] and report["conflicts"] == []
+    assert report["in_sync"] == 1 and report["have_ipam"] is True
+    all_scopes = type("S", (), {"ipam_url": None,
+                                "address_drift_scopes": pdb.DEFAULT_DRIFT_SCOPES})()
+    report = attention.drift_report(conn, all_scopes)
+    assert report["unseen"] == [] and report["in_sync"] == 2
+
+
 def test_a_sighted_address_is_listed_only_under_its_holder(conn):
     """A Wi-Fi bridge's MAC that ARP shows at the addresses behind it lists
     only its own, and a previous holder's lease doesn't put an address

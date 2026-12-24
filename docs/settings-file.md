@@ -258,6 +258,8 @@ or `"SHA-512"`. `privacy_protocol` is `"DES"`, `"AES"`, `"AES-192"`, `"AES-256"`
 | `update_check` | `true` | Check for new releases |
 | `opnsense_isc_leases` | `true` | Query ISC DHCPv4 leases |
 | `opnsense_dnsmasq_leases` | `true` | Query Dnsmasq leases |
+| `address_scopes` | all scopes shown | Show address scopes |
+| `address_drift_scopes` | all scopes judged | Judge these address scopes in drift |
 | `backup_schedule` | `true` | Back up the database every day |
 | `backup_at` | `"03:00"` | Daily backup at |
 | `backup_keep` | `7` (0 keeps all) | Scheduled backups to keep |

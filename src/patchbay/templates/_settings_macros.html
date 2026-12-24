@@ -73,6 +73,12 @@
   <select data-f="value" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-">
   {% for value, words in v.single.input.options %}<option value="{{ value }}" {{ "selected" if v.inputs[""] == value }}>{{ words }}</option>{% endfor %}
   </select>
+{% elif v.kind == "scopes" %}
+  <div class="scopes">
+  {% for scope, label in v.single.input.options %}
+    <label class="check"><input type="checkbox" data-f="value.{{ scope }}" {{ "checked" if v.inputs[scope] }}> {{ label }}</label>
+  {% endfor %}
+  </div>
 {% elif v.kind == "clock" %}
   {# the time in use: the default's own time while nothing is set (#542) #}
   {% set shown = v.inputs[""] or (v.single.default if not v.set and v.single.default[2:3] == ":" else "") %}

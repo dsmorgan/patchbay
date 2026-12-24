@@ -409,7 +409,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     # endpoint entry only, and each list stops at FIND_LIMIT
     if out["devices"] or out["endpoints"]:
         from .addresses import Book
-        book = Book(conn)
+        book = Book(conn, getattr(settings, "address_scopes", None))
         listed: set[str] = set()
         for e in out["endpoints"]:
             m = canon_mac(e["mac"])
