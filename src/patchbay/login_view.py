@@ -63,14 +63,14 @@ class Mismatch(Refused):
 
 class Internet(Refused):
     """A change that needs a yes first: it sends a login's password to
-    addresses on the internet. `why` is the sentence without what to do next."""
+    addresses on the internet. `fact` says which, and `why` adds what to do."""
 
     def __init__(self, ask: list[list[str]]) -> None:
         *others, last = [f"{device} at {address}" for device, address in ask]
-        self.why = (f"{', '.join(others)} and {last} are on the internet, and the login's password "
-                    "goes there. If they are your devices, select the box of each" if others else
-                    f"{last} is on the internet, and the login's password goes there. If it is "
-                    "your device, select its box")
+        self.fact = (f"{', '.join(others)} and {last} are" if others else f"{last} is") + (
+            " on the internet, and the login's password goes there.")
+        self.why = self.fact + (" If they are your devices, select the box of each" if others else
+                                " If it is your device, select its box")
         super().__init__(f"Nothing was saved: {self.why}, and save again.")
 
 
