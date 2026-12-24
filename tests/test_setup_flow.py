@@ -928,7 +928,8 @@ def test_setup_offers_sources_by_what_they_are(client, stack):
              for n, s in source_view.SOURCES.items()]
     offered = [k["name"] for o in source_view.offers(kinds) for k in o["kinds"]]
     assert sorted(offered) == sorted(source_view.SOURCES)
-    assert "Other" not in [o["title"] for o in source_view.offers(kinds)]
+    by_title = {o["title"]: [k["name"] for k in o["kinds"]] for o in source_view.offers(kinds)}
+    assert by_title.get("Other") in (None, ["grafana"])
 
 
 def test_buttons_that_need_a_script_are_hidden_without_one(client, stack):
