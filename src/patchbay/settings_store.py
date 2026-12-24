@@ -230,7 +230,7 @@ def _flag(v: Any) -> bool:
 
 SNMP_VERSIONS = ("v2c", "v3")
 POLLING = ("paused",)       # a device's `polling` (#552); absent: the engine polls it
-SNMP_LEVELS = ("noAuthNoPriv", "authNoPriv", "authPriv")
+SNMP_LEVELS = ("authPriv", "authNoPriv", "noAuthNoPriv")     # the form starts at the first (#695)
 SNMP_AUTH = ("MD5", "SHA", "SHA-224", "SHA-256", "SHA-384", "SHA-512")
 SNMP_PRIVACY = ("DES", "AES", "AES-192", "AES-256", "AES-192-C", "AES-256-C")
 # each secret part of an SNMP credential, and the field that names the
@@ -1855,6 +1855,23 @@ def snmp_secret(vault: Vault, stored: Stored, name: str) -> dict[str, str] | Non
     if name not in stored.snmp_secrets:
         return None
     return vault.open(snmp_purpose(name), stored.snmp_secrets[name][0])
+
+
+# a new secret with a part left empty, and a saved one that can't be read
+ENTER_EACH = "patchbay can't read the saved secret, so enter each password."
+
+
+def fill_snmp_secret(vault: Vault, stored: Stored, entry: Mapping[str, Any],
+                     given: Mapping[str, str]) -> dict[str, str]:
+    """A new secret for a saved SNMP credential, with each part that was left
+    empty as it is saved (#695). With every part empty, or none, nothing is
+    read. A part that isn't saved either stays empty, for check_snmp_secret to
+    refuse. Raises KeyProblem when it needs the saved secret and can't read it."""
+    out = {p: given.get(p) or "" for p in snmp_parts(entry)}
+    if any(out.values()) and not all(out.values()):
+        saved = snmp_secret(vault, stored, entry["name"]) or {}
+        out = {p: v or saved.get(p, "") for p, v in out.items()}
+    return out
 
 
 def new_snmp_secrets(vault: Vault, stored: Stored, found: Mapping[str, Mapping[str, str]]

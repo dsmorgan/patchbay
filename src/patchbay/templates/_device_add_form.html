@@ -74,7 +74,7 @@
       {{ fwhy(t, "new_community", "new_auth_password", "new_privacy_password") }}
       <p class="hint{{ " said no" if fix_again }}">{% if fix_again %}Enter the new secret again: patchbay never sends one back to the page.
         {% else %}If the saved one is wrong, enter the right one here.{% endif %}
-        <b>Add this device</b> saves it, also if the device doesn't answer. Leave this empty to keep the saved one.</p></fieldset>
+        <b>Add this device</b> saves it, also if the device doesn't answer. {% if fix.labels | length > 1 %}A password that you leave empty stays as saved.{% else %}Leave this empty to keep the saved one.{% endif %}</p></fieldset>
     {% elif snmp_in_use %}
     <p class="hint">Other devices use this SNMP credential. If this device has another secret, add a credential for it
       {% if next %}in <a href="{{ wizard_base }}/device#step-snmp">SNMP credential</a>{% else %}on <a href="{{ settings_url('snmp_credentials') }}">SNMP credentials</a>{% endif %}.</p>

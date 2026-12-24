@@ -4,6 +4,7 @@
    a managed engine), the backup switch and the login those of Config backup logins. #}
 {% from "_settings_macros.html" import box, chipped %}
 {% from "_login_pick.html" import login_pick with context %}
+{% from "_device_nothing.html" import gave_nothing %}
 {% set dv = device_list %}
 {% include "_neighbor_suggestions.html" %}
 <section class="set" id="devices" aria-labelledby="h-devices">
@@ -72,6 +73,7 @@
         </form>
         {% else %}<span class="{{ 'warn' if d.paused }}">{{ "paused" if d.paused else "polling" }}</span>{% endif %}
         <span class="sub">{% if d.paused %}paused{% if d.since %} since {{ d.since | stamp }}{% endif %} · the engine keeps its graphs and history{% if d.missing %} · {% endif %}{% endif %}{% if d.missing or d.late %}{{ chipped(d.engine) }}{% elif not d.paused %}{{ d.engine }}{% endif %} · <span class="mono">{{ d.snmp }}</span></span>
+        {% if d.nothing %}<span class="sub"><span class="warn">no system name and no type</span></span>{% endif %}
         {% if d.mismatch %}<span class="sub">{{ chipped(d.mismatch) }}</span>{% endif %}
         {% endif %}</td>
       <td class="wrap" data-l="Config backup">
@@ -119,6 +121,7 @@
     {% endfor %}
     </tbody>
   </table></div>
+  {% if dv.editable %}{% for d in dv.devices if d.nothing %}{{ gave_nothing(d, settings_url("snmp_credentials")) }}{% endfor %}{% endif %}
   {% if backups_editable %}<datalist id="oxidized-models-dev">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>{% endif %}
   {% else %}<p class="none">None yet.{% if dv.managed and sources.rows %} What your data sources report, such as a controller's switches, doesn't go here.{% endif %}</p>{% endif %}
   {% if dv.editable %}

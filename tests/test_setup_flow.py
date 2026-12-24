@@ -5,9 +5,11 @@ address, and secret is invented."""
 
 import html
 import json
+import os
 import re
 import sqlite3
 
+import httpx
 import pytest
 
 from patchbay import (attention, collectors, db, devices, login_view, managed, neighbors, source_check,
@@ -15,7 +17,7 @@ from patchbay import (attention, collectors, db, devices, login_view, managed, n
 from patchbay.config import environment, load_settings
 from patchbay.vault import Vault, key_file
 from tests.page_forms import forms
-from tests.test_devices import COMMUNITY, DEVICE, V3, engine, form_credential, signed_in  # noqa: F401
+from tests.test_devices import AUTH_PW, COMMUNITY, DEVICE, PRIV_PW, V3, engine, form_credential, signed_in  # noqa: F401
 from tests.test_name_lookup import dns  # noqa: F401
 from tests.test_neighbors import device, heard
 from tests.test_wizard import CREDENTIAL, SAME, _state, client, stack  # noqa: F401
@@ -416,11 +418,169 @@ def test_a_new_secret_waits_for_the_yes_to_an_internet_address(client, stack, dn
     assert stack.posts()[-1]["community"] == COMMUNITY
 
 
-def test_half_of_a_new_v3_secret_is_refused(client, stack):
-    form = {k: v for k, v in V3.items()}
-    client.post("/settings/devices/credential", headers=SAME, data={**form, "next": SWITCH})
+def v3_credential(client, **changes):
+    r = client.post("/settings/devices/credential", headers=SAME,
+                    data={**V3, "next": SWITCH, **changes})
+    assert r.status_code == 303
+
+
+def test_one_new_v3_password_keeps_the_other_as_saved(client, stack):
+    """#695: also toward an internet address only after its yes."""
+    v3_credential(client)
+    stack.refuse = NO_SNMP
+    r = add(client, **{**DEVICE, "snmp": "core"})
+    assert r.status_code == 502 and "A password that you leave empty stays as saved." in text(r.text)
+    stack.refuse, before = None, len(stack.seen)
+    r2 = send(client, r.text, "/settings/devices/add", address="8.8.8.8",
+              new_privacy_password="n3wprivCANARY")
+    assert r2.status_code == 409 and 'name="confirm_public"' in r2.text and len(stack.seen) == before
+    r = send(client, r.text, "/settings/devices/add", new_privacy_password="n3wprivCANARY")
+    assert r.status_code == 303
+    sent = stack.posts()[-1]
+    assert (sent["authpass"], sent["cryptopass"]) == (AUTH_PW, "n3wprivCANARY")
+    page = client.get(r.headers["location"]).text
+    for secret in (AUTH_PW, PRIV_PW, "n3wprivCANARY"):
+        assert secret not in r2.text + page
+
+
+@pytest.mark.parametrize("gone", ["key", "secret"])
+def test_one_new_v3_password_without_a_saved_other_is_refused(client, stack, gone):
+    v3_credential(client)
+    if gone == "key":
+        os.unlink(key_file(environment()))
+    else:
+        with sqlite3.connect(stack.path) as c:
+            c.execute("DELETE FROM snmp_secrets")
     r = add(client, **{**DEVICE, "snmp": "core"}, new_secret="core", new_auth_password="n3wauthCANARY")
     assert r.status_code == 409 and stack.seen == [] and "n3wauthCANARY" not in r.text
+    assert "so enter each password." in text(r.text)
+    assert gone == "secret" or wrong(r.text)[0] == "new_privacy_password"
+
+
+# --- a device that says nothing about itself, and two with one name (#695) --------------------
+
+def says_nothing(monkeypatch, stack):
+    """The engine as LibreNMS 26.12 takes a device that answers only with an
+    error: its hostname for a system name, and a generic system."""
+    real = type(stack).__call__
+
+    def answer(self, request):
+        r = real(self, request)
+        if request.method == "POST" and self.nothing:
+            row = self.devices[json.loads(request.content)["hostname"]]
+            row |= {"sysName": row["hostname"], "os": "generic", "hardware": None,
+                    "sysDescr": "", "sysObjectID": ""}
+            return httpx.Response(200, json={"status": "ok", "devices": [row]})
+        return r
+    monkeypatch.setattr(type(stack), "__call__", answer)
+    monkeypatch.setattr(stack, "nothing", True, raising=False)
+
+
+@pytest.mark.parametrize("back", [SWITCH, NEIGHBORS, ""])
+def test_a_device_that_gives_no_name_and_no_type_isnt_a_success(client, stack, monkeypatch, back):
+    v3_credential(client, level="noAuthNoPriv")
+    says_nothing(monkeypatch, stack)
+    r = add(client, back=back, **{**DEVICE, "snmp": "core"})
+    page = client.get(r.headers["location"]).text if back else r.text
+    said = text(page)
+    assert "gave no system name and no type" in said and "core, noAuthNoPriv" in said
+    assert "checked it over SNMP" not in said and "which monitors it by" not in said
+    if back == SWITCH:
+        assert steps_done(page) == [1] and "needs a look" in step(page, 2)[1]
+        assert "Your first switch done" not in said
+    assert "gave no system name and no type" in text(client.get("/settings/devices").text)
+    # it is corrected from there: the deletion asks first, and the form comes back filled in
+    r = send(client, page, "/settings/devices/remove")
+    assert r.status_code == 200 and "Delete sw1.example.net?" in r.text and stack.devices
+    stack.nothing = False
+    v3_credential(client, name="better")
+    r = send(client, r.text, "/settings/devices/remove")
+    assert r.status_code == 200 and not stack.devices and "Deleted sw1.example.net" in text(r.text)
+    sent = len(stack.posts())
+    r = send(client, r.text, "/settings/devices/add", snmp="better")
+    assert len(stack.posts()) == sent + 1 and stack.posts()[-1]["authlevel"] == "authPriv"
+    assert (stack.posts()[-1]["hostname"], stack.posts()[-1]["overwrite_ip"]) == (
+        DEVICE["name"], DEVICE["address"])
+    page = client.get(r.headers["location"]).text if back else r.text
+    assert "gave no system name" not in text(page) + text(client.get("/settings/devices").text)
+
+
+def test_a_community_that_reads_too_little_is_corrected_on_the_same_form(client, stack, monkeypatch):
+    credential(client)
+    says_nothing(monkeypatch, stack)
+    page = client.get(add(client, **DEVICE).headers["location"]).text
+    assert "the community of the SNMP credential switches" in text(page)
+    r = client.post("/settings/devices/remove", headers=SAME, data={
+        "name": DEVICE["name"], "again": "yes", "confirmed": "yes", "next": SWITCH})
+    r = send(client, r.text, "/settings/devices/add", new_community="r1ghtCANARY")
+    assert r.status_code == 303 and stack.posts()[-1]["community"] == "r1ghtCANARY"
+
+
+def test_a_corrected_device_isnt_judged_by_the_list_from_before(client, stack, monkeypatch):
+    credential(client)
+    says_nothing(monkeypatch, stack)
+    add(client, **DEVICE)
+    with db.connect(stack.path) as c:       # a poll lists it, still without a name
+        now = db.now()
+        monkeypatch.setattr(db, "now", lambda: now + 600)
+        db.save_raw(c, source="librenms", endpoint="devices", payload=list(stack.devices.values()))
+        c.commit()
+    assert "gave no system name" in text(client.get(SWITCH).text)
+    client.post("/settings/devices/remove", headers=SAME, data={"name": DEVICE["name"], "confirmed": "yes"})
+    stack.nothing = False
+    monkeypatch.setattr(db, "now", lambda: now + 660)
+    add(client, **DEVICE)
+    page = text(client.get(SWITCH).text)
+    assert "gave no system name" not in page and "added · ios · WS-C2960" in page
+
+
+@pytest.mark.parametrize("row,nothing", [
+    ({}, True), ({"sysName": None}, True), ({"sysName": "SW1.example.net."}, True),
+    ({"sysName": "switch"}, False), ({"os": "ios"}, False), ({"hardware": "X1"}, False),
+    ({"sysDescr": "Some Switch 1.0"}, False), ({"sysObjectID": ".1.3.6.1.4.1.8072"}, False),
+    ({"os": None}, False),      # an answer without a system says nothing either way
+])
+def test_a_device_that_gives_little_isnt_one_that_gives_nothing(row, nothing):
+    assert devices.gave_nothing({"hostname": "sw1.example.net", "sysName": "sw1.example.net",
+                                 "os": "generic", **row}) is nothing
+
+
+def test_a_second_device_with_one_system_name_says_which_has_it(client, stack, monkeypatch):
+    added(client)
+    real = type(stack).__call__
+
+    def answer(self, request):
+        if request.method == "POST":
+            self.seen.append(request)
+            return httpx.Response(400, json={"status": "error", "message": (
+                "Already have device sw2.example.net due to duplicate sysName: SW1")})
+        return real(self, request)
+    monkeypatch.setattr(type(stack), "__call__", answer)
+    r = add(client, name="sw2.example.net", address="192.0.2.11")
+    said = text(r.text)
+    assert r.status_code == 502 and "duplicate sysName" not in said
+    assert "The device at 192.0.2.11 calls itself SW1, and so does sw1.example.net," in said
+    assert "Change the system name (the hostname setting) on 192.0.2.11" in said
+    assert 'value="192.0.2.11"' in r.text       # it is added again from the same form
+    # a list that doesn't come changes only the name, and a secret in the engine's text is hidden
+    def no_list(self, request):
+        if request.method == "GET":
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(400, json={"status": "error", "message": (
+            f"Already have device sw2.example.net due to duplicate sysName: {COMMUNITY}")})
+    monkeypatch.setattr(type(stack), "__call__", no_list)
+    r = add(client, name="sw2.example.net", address="192.0.2.11")
+    assert "calls itself •••, and so does another device," in text(r.text) and COMMUNITY not in r.text
+
+
+def test_the_v3_form_starts_at_the_most_secure_level(client, stack):
+    form = next(f for f in re.findall(r"<form.*?</form>", client.get(SWITCH).text, re.S)
+                if 'name="level"' in f)
+    level = re.search(r'<select name="level">(.*?)</select>', form, re.S)[1]
+    assert re.findall(r'value="(\w+)"', level) == ["authPriv", "authNoPriv", "noAuthNoPriv"]
+    assert "selected" not in level          # so a browser takes the first
+    v3_credential(client, level="noAuthNoPriv")
+    assert "noAuthNoPriv" in text(client.get(SWITCH).text.split('id="add-snmp"')[0])     # and stays
 
 
 def test_change_secret_in_setup_answers_on_the_screen(client, stack):

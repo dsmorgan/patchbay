@@ -152,6 +152,8 @@ connection could read again. Never delete a `-journal` file.
   to the engine, by the table in its docstring. A page that asks a question carries no
   marker, so nothing is sent until someone answers. Add no other path past it, and change the
   table and the random walk in `tests/test_device_form.py` with it.
+  A device that answered and told the engine nothing (`devices.gave_nothing`, #695) is no
+  success on any page: LibreNMS takes an SNMP error as an answer, and fills in its hostname.
 - `name_lookup.py` — DNS lookups that a page asks for (#673): **Add a device**'s
   **Look up** and the neighbors list. Bounded threads and time, a short cache, and
   the addresses that are never offered. The socket calls are in `dns_fallback.py`.

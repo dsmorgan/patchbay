@@ -2531,7 +2531,7 @@ def _screens_done(state: wizard.State, view: Mapping[str, Any]) -> dict[str, str
     """The screens that you went on from or skipped, and the ones that have what
     they are for, also when you left setup right after: a switch, or a
     controller that patchbay has read. `view`: _read_settings_page's."""
-    has = {"device": bool(view.get("device_list", {}).get("devices")),
+    has = {"device": any(not d["nothing"] for d in view.get("device_list", {}).get("devices", ())),
            "controller": source_view.controller_read(view.get("sources", {}).get("rows", ()))}
     return {**{s: wizard.DONE for s, there in has.items() if there}, **state.steps}
 
@@ -4122,9 +4122,15 @@ def devices_credential_rotate(request: Request, _: None = Depends(_device_editor
     if f.get("step") != "save":
         return _snmp_page(request, back=back, heading=f"New secret for {name}", users=users,
                           waiting=waiting, form={"name": name, "parts": parts,
-                                                 "labels": SNMP_LABELS})
+                                                 "labels": SNMP_LABELS,
+                                                 "keeps": was is not None and len(parts) > 1})
     given = {p: f.get(p, "") for p in parts}
     if not users:
+        try:
+            given = settings_store.fill_snmp_secret(Vault(environment()), stored, entry, given)
+        except KeyProblem:
+            return _snmp_page(request, 409, back=back, heading="Secret not changed",
+                              error=f"Nothing was saved. {settings_store.ENTER_EACH}")
         if why := _unused_secret(request, name, given, was):
             return _snmp_page(request, 409, back=back, heading="Secret not changed",
                               error=f"Nothing was saved. {why}")
@@ -4446,9 +4452,14 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
                    f"{entry['snmp']}. Pick one of them, and enter the secret again.")
         elif snmp_rotation.users(doc, entry["snmp"]):
             why = "A device uses that SNMP credential now. Change its secret on Settings."
-        elif not all(fresh.values()):
-            why = "Enter each new secret of the SNMP credential, or none of them."
-            at = next(NEW_SECRET[p] for p, v in fresh.items() if not v)
+        else:       # one part alone: the other one stays as saved (#695)
+            try:
+                fresh = settings_store.fill_snmp_secret(Vault(env), stored, credential, fresh)
+            except KeyProblem:
+                why = settings_store.ENTER_EACH
+                at = next(NEW_SECRET[p] for p, v in fresh.items() if not v)
+            if why is None and not all(fresh.values()):
+                why = "That SNMP credential has no saved secret, so enter each password."
         secret = fresh
     else:
         secret = None
@@ -4569,12 +4580,16 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         # the screen says what was added, and the next step is on it
         return _see(f"{back}?{urlencode({'added': entry['name']})}"
                     f"#{'devices' if back == wizard.path('device') else 'neighbors'}")
-    said = (f"Added {entry['name']} at {entry['address']} to the monitoring engine, which "
-            "monitors it by that address.")
+    nothing = managed_devices.likely_cause(credential) if managed_devices.gave_nothing(found) \
+        else ""
+    said = "" if nothing else (f"Added {entry['name']} at {entry['address']} to the monitoring "
+                               "engine, which monitors it by that address.")
     if wants and not unsaved:
         said += (f" The config backup engine signs in to it with the login {login} next. "
                  "Settings > Devices says how its first backup went.")
-    return _device_page(request, part="switch", heading="Device added", found=found, back=back, said=said,
+    return _device_page(request, part="switch", back=back, said=said.strip(),
+                        heading="Added, without details" if nothing else "Device added",
+                        found=None if nothing else found, nothing={**entry, "nothing": nothing} if nothing else None,
                         error=f"Its config backup login wasn't saved: {unsaved} Give it one "
                               "on Settings, under Devices." if unsaved else None)
 
@@ -4584,9 +4599,11 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
                    f: dict[str, str] = Depends(_form)):
     """Remove a device from the monitoring engine, and then from patchbay's
     list. Without `confirmed`, the answer is the confirmation, which says
-    what the engine deletes with it."""
+    what the engine deletes with it. With `again` (#695), the add form follows,
+    with the device's name and address: a device's SNMP credential never
+    changes, so that is how one with the wrong credential is corrected."""
     settings = _device_settings()
-    name = f.get("name", "")
+    name, again, back = f.get("name", ""), f.get("again") == "yes", _back(f.get("next"))
     conn = _conn()
     try:
         db.init(conn)
@@ -4597,10 +4614,10 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
         conn.close()
     device = next((d for d in doc.get("devices", ()) if d["name"] == name), None)
     if device is None:
-        return _device_page(request, 409, heading="Device not deleted",
+        return _device_page(request, 409, heading="Device not deleted", back=back,
                             error="That device isn't on the list anymore.")
     if f.get("confirmed") != "yes":
-        return _device_page(request, heading=f"Delete {name}?", confirm=device,
+        return _device_page(request, heading=f"Delete {name}?", confirm=device, back=back, again=again,
                             deletes=managed_devices.DELETES)
 
     def edit(doc: dict) -> dict:
@@ -4613,18 +4630,32 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
         try:
             had = managed_devices.remove(settings, name)
         except managed_devices.EngineError as e:
-            return _device_page(request, 502, heading="Device not deleted",
+            return _device_page(request, 502, heading="Device not deleted", back=back,
                                 error=f"Nothing was deleted. {e}")
         why = _device_change(request, edit)
     if why:
-        return _device_page(request, 409, heading="Device deleted from the engine only",
+        return _device_page(request, 409, heading="Device deleted from the engine only", back=back,
                             error=f"The monitoring engine deleted {name}, but patchbay couldn't "
                                   f"delete it from its own list, so the next poll adds it again. "
                                   f"{why} Try again.")
-    return _device_page(request, heading="Device deleted",
-                        said=f"Deleted {name} from patchbay and from the monitoring engine."
-                        if had else f"Deleted {name} from patchbay. The monitoring engine "
-                                    "didn't have it.")
+    said = (f"Deleted {name} from patchbay and from the monitoring engine." if had else
+            f"Deleted {name} from patchbay. The monitoring engine didn't have it.")
+    if not again:
+        return _device_page(request, heading="Device deleted", back=back, said=said)
+    # only the form: adding it is another request, through every check of an add
+    login = next((e for e in doc.get("device_logins", ()) if e["device"] == name), {})
+    form = device_form.settle({"host": device["address"], "name": name,
+                               "address": device["address"], "note": device.get("note", ""),
+                               "login": login.get("login", ""), "model": login.get("model", "")}).form
+    credential = next((e for e in doc.get("snmp_credentials", ())
+                       if e["name"] == device.get("snmp")), {})
+    if credential.get("version") == "v2c":      # another community may be all that it needs
+        form |= {"snmp": credential["name"], "new_secret": credential["name"]}
+    return _device_page(request, part="switch", heading="Add it again", back=back,
+                        said=f"{said} Check the SNMP credential, and add the device again.",
+                        **_refill_device(form, back, snmp_in_use=any(
+                            d.get("snmp") == form.get("snmp") for d in doc["devices"]
+                            if d["name"] != name)))
 
 
 def _devices_back(name: str, said: str) -> Response:
