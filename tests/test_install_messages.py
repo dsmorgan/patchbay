@@ -82,7 +82,7 @@ def _waiting(conn):
 # --- the engine that waits ---------------------------------------------------------
 
 def test_what_the_engine_waits_for(conn):
-    assert _waiting(conn) == cb.Waiting("Waiting for your first device", login=False)
+    assert _waiting(conn) == cb.Waiting("No devices to back up", login=False)
     _devices(conn, "sw1")
     assert _waiting(conn).text == "Waiting for a login: no device has a config backup login yet"
     _logins(conn)
@@ -165,7 +165,7 @@ def test_ops_says_what_the_engine_waits_for(conn, engines):
     row = _card(engines, conn, _refused)
     assert row["state"] == "ok" and row["errors"] == [] and row["next"] is None
     assert row["parts"] == [{"name": "Nodes", "state": "ok",
-                             "text": "no devices yet, so nothing to back up"}]
+                             "text": "no devices, so nothing to back up"}]
     _devices(conn, "sw1")
     row = _card(engines, conn, _refused)
     assert row["state"] == "waiting" and row["errors"] == [] and row["next"] is None

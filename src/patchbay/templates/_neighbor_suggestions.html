@@ -67,6 +67,7 @@
   <p class="help">Add an SNMP credential first{{ " (below)" if not next }}, and then these devices.</p>
   {% endif %}
   {% elif nb.empty == "unread" %}<p class="none">None yet: patchbay hasn't read a switch.</p>
+  {% elif nb.empty == "silent" and dv.managed and not dv.devices %}<p class="none">None. The list comes from switches that patchbay reads over SNMP, and there are none.</p>
   {% elif nb.empty == "silent" %}<p class="none">None yet: no switch has reported a neighbor. If this stays, turn on LLDP or CDP on your switches.</p>
   {% else %}<p class="none">None: every neighbor that a switch hears is a device that patchbay knows.</p>{% endif %}
   {% if nb.dismissed or nb.forgotten %}

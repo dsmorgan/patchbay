@@ -2,7 +2,10 @@
 
 A new install from the stack file goes on from the password screen to three
 screens: its first switch, that switch's neighbors, and a last screen with
-the platform sources, the key file, and scheduled backups. Each screen shows
+the platform sources, the key file, and scheduled backups. The first screen
+also asks what runs the network (#687): with a UniFi controller, its form takes
+the place of the switch screens, and with both, it comes after them. No answer
+means switches, so someone who has only those answers nothing. Each screen shows
 the forms of **Settings** and posts to its routes, so the wizard adds no way
 to change anything that Settings lacks. It only remembers how far you got.
 
@@ -17,6 +20,9 @@ The state is one row of `app_state`, outside every table that an export, a
 snapshot, or the history reads, and it holds no credential:
 
     {"steps": {"device": "done", "neighbors": "skipped"}, "finished": false}
+
+The answer, once there is one, adds `"runs": "controller"` (a key of ORDERS). An
+older release drops it, and shows the screens for switches.
 
 A row of its own, INSTALLED, holds when the first start made the database. For
 GRACE_S after that, an engine that hasn't written its link file yet, or a
@@ -38,17 +44,20 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Mapping
 
 KEY = "setup_wizard"
 INSTALLED = "installed_at"
 GRACE_S = 1800      # the engines of a new stack are up within a few minutes
 BASE = "/setup/wizard"
-STEPS = ("device", "neighbors", "finish")
+STEPS = ("device", "neighbors", "controller", "finish")
 TITLES = {"device": "Your first switch", "neighbors": "Its neighbors",
-          "finish": "Platforms, key file, and backups"}
+          "controller": "Your UniFi controller", "finish": "Platforms, key file, and backups"}
 DEVICE_STEPS = ("device", "neighbors")      # left out when you run the engines yourself
+# what runs the network -> the screens for it, in order
+ORDERS = {"switches": ("device", "neighbors", "finish"), "controller": ("controller", "finish"),
+          "both": STEPS}
 DONE, SKIPPED = "done", "skipped"
 
 
@@ -66,6 +75,7 @@ class State:
     steps: dict[str, str] = field(default_factory=dict)
     finished: bool = False
     dismissed: bool = False
+    runs: str = ""      # a key of ORDERS, or "" while nobody has answered
 
 
 def mark_new(conn: sqlite3.Connection) -> None:
@@ -106,7 +116,8 @@ def _parse(raw: str | None) -> State | None:
         return None
     steps = doc.get("steps") if isinstance(doc.get("steps"), dict) else {}
     return State({k: v for k, v in steps.items() if k in STEPS and v in (DONE, SKIPPED)},
-                 doc.get("finished") is True, doc.get("dismissed") is True)
+                 doc.get("finished") is True, doc.get("dismissed") is True,
+                 doc["runs"] if doc.get("runs") in tuple(ORDERS) else "")
 
 
 def read(conn: sqlite3.Connection) -> State | None:
@@ -131,7 +142,28 @@ def _write(conn: sqlite3.Connection, state: State) -> None:
     doc: dict[str, Any] = {"steps": state.steps, "finished": state.finished}
     if state.dismissed:
         doc["dismissed"] = True
+    if state.runs:
+        doc["runs"] = state.runs
     conn.execute("UPDATE app_state SET value = ? WHERE key = ?", (json.dumps(doc), KEY))
+
+
+def _change(conn: sqlite3.Connection, edit: Callable[[State], State]) -> bool:
+    """Change the state of a wizard that is open. False when it isn't there, or
+    is finished. Commits."""
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        state = read(conn)
+        if state is None or state.finished:
+            conn.rollback()
+            return False
+        _write(conn, edit(state))
+        conn.commit()
+        return True
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def record(conn: sqlite3.Connection, step: str, how: str) -> bool:
@@ -139,57 +171,26 @@ def record(conn: sqlite3.Connection, step: str, how: str) -> bool:
     the wizard isn't open. Commits."""
     if step not in STEPS or how not in (DONE, SKIPPED):
         raise ValueError(step)
-    if conn.in_transaction:
-        conn.commit()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        state = read(conn)
-        if state is None or state.finished:
-            conn.rollback()
-            return False
-        _write(conn, State({**state.steps, step: how}, False, state.dismissed))
-        conn.commit()
-        return True
-    except BaseException:
-        conn.rollback()
-        raise
+    return _change(conn, lambda s: replace(s, steps={**s.steps, step: how}))
+
+
+def answer(conn: sqlite3.Connection, runs: str) -> bool:
+    """Remember what runs the network (#687). False when the wizard isn't
+    open. Commits."""
+    if runs not in ORDERS:
+        raise ValueError(runs)
+    return _change(conn, lambda s: replace(s, runs=runs))
 
 
 def dismiss(conn: sqlite3.Connection) -> bool:
     """Stop offering the wizard without finishing it. False when it wasn't
     open (not there, or finished). Doing it twice is fine. Commits."""
-    if conn.in_transaction:
-        conn.commit()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        state = read(conn)
-        if state is None or state.finished:
-            conn.rollback()
-            return False
-        _write(conn, State(state.steps, False, True))
-        conn.commit()
-        return True
-    except BaseException:
-        conn.rollback()
-        raise
+    return _change(conn, lambda s: replace(s, dismissed=True))
 
 
 def finish(conn: sqlite3.Connection) -> bool:
     """End the wizard for good. False when it wasn't open. Commits."""
-    if conn.in_transaction:
-        conn.commit()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        state = read(conn)
-        if state is None or state.finished:
-            conn.rollback()
-            return False
-        _write(conn, State({**state.steps, "finish": DONE}, True, state.dismissed))
-        conn.commit()
-        return True
-    except BaseException:
-        conn.rollback()
-        raise
+    return _change(conn, lambda s: replace(s, steps={**s.steps, "finish": DONE}, finished=True))
 
 
 def clear(conn: sqlite3.Connection) -> None:
@@ -210,9 +211,10 @@ def runs_monitor(settings: Any) -> bool:
                for m in getattr(settings, "managed", ()))
 
 
-def steps(settings: Any) -> tuple[str, ...]:
-    """The screens this install gets, in order."""
-    return STEPS if runs_monitor(settings) else tuple(s for s in STEPS if s not in DEVICE_STEPS)
+def steps(settings: Any, runs: str = "") -> tuple[str, ...]:
+    """The screens this install gets, in order. `runs`: State.runs."""
+    order = ORDERS[runs or "switches"]
+    return order if runs_monitor(settings) else tuple(s for s in order if s not in DEVICE_STEPS)
 
 
 def after(step: str, order: tuple[str, ...]) -> str | None:
@@ -226,6 +228,12 @@ def after(step: str, order: tuple[str, ...]) -> str | None:
 def resume(state: State, order: tuple[str, ...]) -> str:
     """Where to pick up: the first screen not seen yet, else the last."""
     return next((s for s in order if s not in state.steps), order[-1])
+
+
+def answered(seen: Mapping[str, str], order: tuple[str, ...]) -> str:
+    """Where an answer leads: the first of its screens that isn't done, a
+    skipped one included, since the answer asks for it."""
+    return next((s for s in order if seen.get(s) != DONE), order[0])
 
 
 def safe_return(raw: str | None) -> str | None:

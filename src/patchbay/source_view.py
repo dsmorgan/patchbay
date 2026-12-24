@@ -57,6 +57,7 @@ HINTS = {
     "vsphere": "A vCenter or an ESXi host. A read-only account is enough.",
 }
 URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
+SETUP_SOURCE = "unifi"     # the source that setup has a screen for (#687)
 OWN, DROP = "own.", "drop."      # a plugin's input, and the one that deletes a saved secret
 AGAIN = "Enter this again. patchbay doesn't send a saved one to a new address, or without " \
         "the certificate check it was saved with."
@@ -278,6 +279,13 @@ def needs_again(name: str) -> Refused:
         {p: AGAIN for p in PARTS[name]})
 
 
+def with_the_rest(doc: Mapping[str, Any], name: str, typed: Mapping[str, str]) -> dict[str, str]:
+    """`typed` from a form that shows only some of a source's inputs, setup's
+    for one, with the others as they are saved, so that they stay."""
+    entry = _find(doc, name)
+    return {**(_inputs(entry) if entry else {}), **typed}
+
+
 # --- the edits ------------------------------------------------------------------------
 
 def _saved_parts(vault: Vault, entry: Mapping[str, Any] | None,
@@ -478,6 +486,29 @@ def _plugin_kinds(here: Iterable[str]) -> list[dict[str, Any]]:
                          "options": list(getattr(f, "options", {}).items())} for f in fields],
              "blank": {"verify": "", **_plugin_inputs(fields, {})}}
             for n in sorted(all_collectors()) if (fields := src.plugin_fields(n))]
+
+
+def controller_read(rows: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether patchbay has read setup's controller, from page()'s `rows`."""
+    return any(r["name"] == SETUP_SOURCE and (r["poll"] or {}).get("ago") for r in rows)
+
+
+def controller(view: Mapping[str, Any], lines: Iterable[str]) -> dict[str, Any]:
+    """The controller for setup's screen (#687), from page()'s `view`: `row`, None
+    before the first save, `state` (last_poll's), and `read`, what the last poll
+    got from it. `lines`: the last poll's (stack_health.poll_lines)."""
+    row = next((r for r in view["rows"] if r["name"] == SETUP_SOURCE), None)
+    poll = (row or {}).get("poll") or {}
+    said = next((l.partition(": ")[2] for l in lines
+                 if l.startswith("[ok] ") and l.split(None, 1)[1].startswith(f"{SETUP_SOURCE}: ")), "")
+    # the MAC table's size says nothing to someone who hasn't seen patchbay yet
+    read = [p for p in said.split(", ") if p and not p.endswith(" fdb")]
+    counts = [p for p in read if p[0].isdigit()]
+    return {"row": row, "title": SOURCES[SETUP_SOURCE].title, "example": EXAMPLES[SETUP_SOURCE],
+            "parts": PARTS[SETUP_SOURCE], "state": poll.get("state", ""), "ago": poll.get("ago"),
+            "error": poll.get("error", ""), "read": ", ".join(read),
+            "nothing": bool(counts) and all(p.startswith("0 ") for p in counts),
+            "editable": view["editable"], "held": view["held"]}
 
 
 # what each kind of source adds, for someone who hasn't seen patchbay's pages yet (#679)
