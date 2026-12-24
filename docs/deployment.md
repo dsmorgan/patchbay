@@ -420,8 +420,9 @@ docker compose pull && docker compose build --pull && docker compose up -d
 ```
 
 To remove the plugin, delete those lines from `compose.override.yaml` and run
-`docker compose up -d`. What it reported ages out, as with any source that you
-remove. Its settings stay on **Settings > Sources** until you delete them there.
+`docker compose up -d`. Then delete its source on **Settings > Sources**, if you set
+it up there. Until you do, each poll says that the plugin isn't installed, and the source
+goes stale. What the plugin reported ages out, as with any source that you remove.
 
 ### Refresh the stack file
 

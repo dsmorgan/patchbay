@@ -1678,6 +1678,14 @@ log name the source and the limit, such as
 | The size of one answer, uncompressed | 50 MB, or 20 MB from vCenter |
 | The size of all answers from one source, uncompressed | 100 MB |
 
+If a source still doesn't finish within 20 minutes, which only a [plugin](collectors.md)
+should ever do, that poll ends, and the poller starts the next one at once. It leaves that source
+out for an hour, and **Ops** shows it as failed. To try it sooner, run
+`patchbay poll --source NAME`. **Ops** leaves the source out too, even when you poll it alone.
+
+A poll that you start on **Ops** has no such limit: it runs in the web service, which must not
+end. If a source hangs there, the poller can't poll until you restart the web service.
+
 If only the ports of one LibreNMS device are over a limit for one answer, LibreNMS doesn't
 fail: patchbay keeps that device's ports from the last good poll, and the poll log says so.
 

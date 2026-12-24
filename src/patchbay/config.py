@@ -346,7 +346,8 @@ class Settings:
     unusable: Mapping[str, str] = field(default_factory=dict)
     # What someone set for each plugin that declares settings (#644), and why
     # not for one whose settings aren't complete: like one in `unusable`, it
-    # counts as configured, and its poll fails. Read one with values_for.
+    # counts as configured, and its poll fails. So does one that isn't
+    # installed anymore. Read one with values_for.
     plugins: Mapping[str, plugin_settings.Values] = field(default_factory=dict)
     incomplete: Mapping[str, str] = field(default_factory=dict)
     # The saved secrets of the plugins that aren't in use: incomplete, or not
@@ -481,7 +482,11 @@ def _plugin_values(stored: settings_store.Stored, doc: Mapping[str, Any],
         idle += [v for part, v in credential.items()
                  if part not in sources.plugin_secrets(name)]
         if not fields:
-            continue            # not in use: not installed, or it reads its own variables
+            # not in use. One that reads its own variables is polled anyway. One
+            # that isn't installed is still set up, so its poll fails (#718)
+            if fields is None and name not in sources.SOURCES:
+                incomplete[name] = _not_installed()
+            continue
         got, wrong = plugin_settings.resolve(fields, e["settings"], credential)
         if wrong:
             idle += credential.values()
@@ -489,6 +494,16 @@ def _plugin_values(stored: settings_store.Stored, doc: Mapping[str, Any],
         else:
             values[name] = got
     return values, checks, unusable, incomplete, idle
+
+
+def _not_installed() -> str:
+    from .collectors import plugins         # it imports this
+
+    # which plugin didn't load isn't known: it can't say its name
+    what = ("isn't installed, or didn't load: Settings, under Data sources, lists the plugins"
+            if any(p["error"] for p in plugins()) else "isn't installed")
+    return (f"The plugin {what}. Install it again (in a container, rebuild your plugin image and "
+            "recreate both services), or delete the source on Settings.")
 
 
 def _built_in_fields(stored: settings_store.Stored, doc: Mapping[str, Any],

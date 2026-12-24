@@ -564,7 +564,8 @@ def test_a_removed_plugin_keeps_its_settings_until_someone_deletes_them(
     use(ExampleIpam)
     saved(client, tenant="red")
     use()
-    assert collectors.available(load_settings()) == {} and "[fail]" not in poll(opened)
+    assert list(collectors.available(load_settings())) == [NAME]    # it fails, and isn't gone (#718)
+    assert f"[fail] {NAME}: The plugin isn't installed" in poll(opened)
     body = client.get("/settings/sources").text
     row = re.search(rf'<tr class="row" id="row-{NAME}".*?</tr>', body, re.S)[0]
     assert "tenant: red" in row and URL in row
@@ -579,6 +580,7 @@ def test_a_removed_plugin_keeps_its_settings_until_someone_deletes_them(
     rid = re.search(r'data-id="([^"]*)"', row)[1]
     assert client.post("/settings/source/delete", json={"source": NAME, "id": rid}).status_code == 200
     assert entry(opened) is None and not stored(opened).credentials
+    assert collectors.available(load_settings()) == {}
     assert history(opened)[0]["setting"] == "plugins" and history(opened)[0]["new"] == ""
     assert f"{NAME}, address: {URL}" in settings_text(client)      # the history still reads
 

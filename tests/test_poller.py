@@ -156,8 +156,11 @@ def test_real_process_stops_in_a_second(tmp_path):
     env = _clean_env(tmp_path, PATCHBAY_POLL_INTERVAL="3600")
     p = subprocess.Popen([sys.executable, "-m", "patchbay", "poller"], env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    late = threading.Timer(60, p.kill)      # ends the wait below if nothing comes
+    late.start()
     try:
-        time.sleep(3)          # one poll has come and gone; now asleep
+        assert any("no data sources" in line for line in p.stderr)      # the first poll
+        time.sleep(0.5)        # it has gone; now asleep
         assert p.poll() is None
         p.send_signal(signal.SIGTERM)
         started = time.monotonic()
@@ -166,6 +169,7 @@ def test_real_process_stops_in_a_second(tmp_path):
         assert time.monotonic() - started < 2
         assert "stopped" in out
     finally:
+        late.cancel()
         if p.poll() is None:
             p.kill()
 

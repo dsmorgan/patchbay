@@ -50,9 +50,15 @@ class Collector(Protocol):
   any other method, so a new endpoint goes on that list in the same change.
 - Return a one-line human summary (`"5 devices, 209 ports"`); it shows on
   `/ops` and in poll logs.
+- **Sources are polled one at a time,** `monitoring` sources first, then the rest
+  by name. If you give a device the same name as another source does, the source
+  polled last sets its fields.
 - **Limit every network call,** in total time and in size. A hung collector
-  stops the whole poll. For HTTP, use
-  `patchbay.limits.poll_client(settings, NAME, timeout=20)`: an `httpx.Client`
+  holds up the whole poll. After 20 minutes, `patchbay poll`, which the poller runs too,
+  ends itself: what your `collect` wrote is undone, and the log shows the line where it
+  hangs. The next poll fails your source without calling it, and polls the others. After
+  an hour, or when someone runs `patchbay poll --source NAME`, patchbay tries it
+  again. For HTTP, use `patchbay.limits.poll_client(settings, NAME, timeout=20)`: an `httpx.Client`
   with the limits of the built-in collectors and the operator's certificate
   check. A plain `httpx` timeout covers each step, not the whole answer, so a
   server that keeps sending a little never reaches it. Unlike a plain
@@ -475,8 +481,8 @@ as a device with role `vm` and its host as `parent`.
   `db.upsert_vm(conn, name=…, source=…, host=…)` instead. For such a device it
   only sets where the VM runs, and returns `None`. Write no ports for it then,
   and call `db.retire_interfaces` with an empty `keep` for the ones from before
-  the firewall's collector came. Sources are polled in order of their names, so
-  your poll can come before or after the other one.
+  the firewall's collector came. Your poll can
+  come before or after the other one.
 - **Name an adapter `Network adapter N`.** patchbay then knows that no cable
   ends on it. A name such as `net0` reads as a physical port.
 - **Report each adapter's VLAN** with `db.save_adapter_vlans`. A guest can't
@@ -890,7 +896,9 @@ patchbay can read: the database, the key file, and every other source's
 address and credential. Say in your README what it connects to.
 
 A plugin that raises when it's imported or created is reported and skipped, so
-it can't stop the poll. One whose `configured()` raises, or calls `sys.exit()`,
+it can't stop the poll. If someone saved settings for a plugin that isn't installed anymore, or
+that doesn't load, its source stays in the poll and fails, until they install the plugin again
+or delete the source on **Settings**. One whose `configured()` raises, or calls `sys.exit()`,
 isn't polled until the check works again. A `collect()` that calls `sys.exit()`
 counts as a failed poll of your source, like any other exception. For an error
 while your plugin loads, one in `configured()`, and a `sys.exit()`, the log and
