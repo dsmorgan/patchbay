@@ -5,6 +5,7 @@ of Settings, and its forms post to the Settings routes. The engine is a
 recording fake, and every name, address, and secret is invented."""
 
 import json
+import re
 import sqlite3
 
 import pytest
@@ -474,3 +475,48 @@ def test_reload_advice_is_only_for_a_browser_without_javascript():
     for name in ("wizard.html", "_backup_states.html", "_neighbor_suggestions.html"):
         text = (Path(_web().__file__).parent / "templates" / name).read_text()
         assert text.count("Without JavaScript, reload") == text.count("<noscript> Without JavaScript, reload") == 1
+
+
+def test_the_neighbors_screen_stops_looking_a_while_after_the_newest_add(client, stack, monkeypatch):
+    client.post("/settings/devices/credential", headers=SAME, data=CREDENTIAL)
+    client.post("/settings/devices/add", headers=SAME, data=DEVICE)
+
+    def looks():
+        page = client.get(wizard.path("neighbors")).text
+        left = re.search(r"end = Date.now\(\) \+ (\d+) \* 1000", page)
+        wait = re.search(r"setTimeout\(look, (\d+) \* 1000\)", page)
+        assert (left is None) == (wait is None) == ('id="looking"' not in page)
+        return (int(left[1]), int(wait[1])) if left else None
+
+    left, wait = looks()
+    assert 590 <= left <= 600 and wait == 0             # no poll yet
+    with db.connect(stack.path) as c:
+        db.save_last_poll(c, [], db.now())
+        c.commit()
+    assert 29 <= looks()[1] <= 30                       # timed from the poll, not from the load
+    later = db.now() + 601
+    monkeypatch.setattr(db, "now", lambda: later)
+    assert looks() is None                              # a reload doesn't start it again
+    client.post("/settings/devices/add", headers=SAME,
+                data={**DEVICE, "name": "sw2.example.net", "address": "192.0.2.11"})
+    assert looks()[0] >= 590                            # another switch, another while
+
+
+def test_the_neighbors_screen_says_that_the_last_poll_failed(client, stack):
+    client.post("/settings/devices/credential", headers=SAME, data=CREDENTIAL)
+    client.post("/settings/devices/add", headers=SAME, data=DEVICE)
+    assert "couldn't read the monitoring engine" not in client.get(wizard.path("neighbors")).text
+    with db.connect(stack.path) as c:
+        db.save_last_poll(c, ["[fail] librenms: ConnectError"])
+        c.commit()
+    page = client.get(wizard.path("neighbors")).text
+    assert "the last poll couldn't read the monitoring engine" in page
+    assert "turn on LLDP or CDP" not in page
+
+
+def test_after_a_manual_poll_a_page_that_looks_by_itself_says_no_next_step(client, stack):
+    client.post("/settings/devices/credential", headers=SAME, data=CREDENTIAL)
+    client.post("/settings/devices/add", headers=SAME, data=DEVICE)
+    for how, step in (("done", "try <b>Poll now</b>"), ("busy", "reload this page")):
+        page = client.get(wizard.path("neighbors") + f"?poll={how}").text
+        assert step not in re.sub(r"<noscript>.*?</noscript>", "", page, flags=re.S) and step in page

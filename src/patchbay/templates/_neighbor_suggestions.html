@@ -67,6 +67,7 @@
   {% if dv.editable and not dv.usable %}
   <p class="help">Add an SNMP credential first{{ " (below)" if not next }}, and then these devices.</p>
   {% endif %}
+  {% elif engine_unread and nb.empty in ("unread", "silent") %}<p class="none">None yet: the last poll couldn't read the monitoring engine. <a href="/ops">Ops</a> shows why.</p>
   {% elif nb.empty == "unread" %}<p class="none">None yet: patchbay hasn't read a switch.</p>
   {% elif nb.empty == "silent" and dv.managed and not dv.devices %}<p class="none">None. The list comes from switches that patchbay reads over SNMP, and there are none.</p>
   {% elif nb.empty == "silent" %}<p class="none">None yet: no switch has reported a neighbor. If this stays, turn on LLDP or CDP on your switches.</p>

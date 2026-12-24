@@ -42,7 +42,7 @@ commands above, and then 4 screens, or 3 if a UniFi controller runs your network
    or console runs your network, select **UniFi** at the top instead: [its
    screen](#set-up-with-a-unifi-controller) takes the place of this one and the next.
 7. **Its neighbors.** patchbay lists the devices that the switch hears over
-   LLDP or CDP and that nothing monitors yet, usually within 15 minutes. You
+   LLDP or CDP and that nothing monitors yet, usually within a few minutes. You
    don't have to wait for the list: it's on **Settings** too.
 8. **Platforms, key file, and backups.** Add what SNMP can't see, if you run it:
    the firewall, the wireless controller, the hypervisor, and IPAM, each with
@@ -541,10 +541,11 @@ the answer there until you finish.
 2. **Its neighbors.** patchbay lists the devices that your switches hear over
    LLDP or CDP and that match no device it knows. The list comes from the
    polls, and usually fills within a few minutes of the add. While it is empty,
-   the screen polls by itself about every 30 seconds, for about 10 minutes.
-   Without JavaScript, or after that, select **Poll now**. You can also go on
-   and come back to the list on **Settings**. Add the ones that you want, with
-   the same SNMP credential or another, or dismiss them. Enable LLDP or CDP on your switches: neighbor discovery is where the
+   the screen polls by itself about every 30 seconds, for about 10 minutes
+   after you add a switch. Without JavaScript, or after that, select **Poll
+   now**. You can also go on and come back to the list on **Settings**. Add the
+   ones that you want, with the same SNMP credential or another, or dismiss
+   them. Enable LLDP or CDP on your switches: neighbor discovery is where the
    topology map's strongest evidence comes from.
 3. **Platforms, key file, and backups.** The screen offers the other systems
    that patchbay can read by what they are: a firewall (OPNsense or pfSense), a
