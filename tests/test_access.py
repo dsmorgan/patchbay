@@ -201,9 +201,13 @@ def test_the_right_code_sets_the_password_once(client, stack):
 
 def test_setup_refuses_a_bad_password_without_spending_the_code(client, stack):
     code = _code(stack)
-    assert _setup(client, code, "short").headers["location"] == "/setup?error=short"
-    assert _setup(client, code, "long enough", again="different").headers["location"] \
-        == "/setup?error=mismatch"
+    for password, again, said in (("pwCANA", "pwCANA", "needs at least"),
+                                  ("longCANARY one", "otherCANARY", "the two passwords differ")):
+        r = _setup(client, code, password, again=again)
+        assert r.status_code == 400 and said in r.text
+        # the code stays in the form, and no password comes back (#700)
+        assert f'name="code" value="{code}"' in r.text
+        assert password not in r.text and again not in r.text
     assert access.CODE_KEY in _state(stack) and access.HASH_KEY not in _state(stack)
     assert _setup(client, code).headers["location"] == "/setup/wizard"
 

@@ -128,8 +128,8 @@
   {% if dv.usable %}
   {% include "_device_add_form.html" %}
   {% else %}
-  <p class="help">Add an SNMP credential under <a href="/settings/snmp">SNMP credentials</a>, and then the
-    devices that use it.</p>
+  <p class="help">{% if not dv.devices and sources.rows %}To also monitor a device over SNMP, add{% else %}Add{% endif %} an SNMP credential under <a href="/settings/snmp">SNMP credentials</a>, and then the
+    device{{ "" if not dv.devices and sources.rows else "s that use it" }}.</p>
   {% endif %}
   {% endif %}
 </section>

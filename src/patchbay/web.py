@@ -2881,6 +2881,11 @@ def wizard_move(request: Request, step: str, _: None = Depends(_wizard_session),
     go = f.get("go", "")
     if go not in ("next", "skip", "finish") or step not in order:
         raise HTTPException(400, "That isn't a step of the setup.")
+    # the controller's form isn't saved, and no script asked (#700)
+    if step == "controller" and go != "skip" and f.get("unsaved"):
+        typed = {k: f[k] for k in ("address", "site", "verify", "ca_file", "user") if k in f}
+        typed["address"] = sources.split_login(typed.get("address", ""))[0]
+        return _wizard_page(request, step, typed=typed, unsaved_go=go, retype="retype" in f)
     if go == "finish":
         if step != order[-1]:
             raise HTTPException(400, "Setup finishes on its last screen.")

@@ -78,7 +78,7 @@
     {% if attn_summary %}
     <span class="attn-strip">
       {% for g in attn_summary %}<a class="attn-chip {{ g.sev }}"
-         href="/alerts?category={{ g.cat }}">{{ g.n }} {{ g.label }}</a>{% endfor %}
+         href="/alerts?category={{ g.cat }}">{{ g.n }} {{ g.label.removesuffix("s") if g.n == 1 else g.label }}</a>{% endfor %}
     </span>
     <a class="attn-all" href="/alerts">all {{ exceptions | length }} →</a>
     {% endif %}

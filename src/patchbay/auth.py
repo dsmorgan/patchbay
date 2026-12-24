@@ -890,7 +890,9 @@ def build_router(templates, get_settings) -> APIRouter:
                    else "long" if len(password) > access.MAX_LENGTH
                    else "mismatch" if password != form.get("again") else None)
         if problem:
-            return _setup_redirect(problem)
+            # answered here, so the code stays in the form (#700). Never a password
+            return setup_response(request, 400, error=SETUP_ERRORS[problem],
+                                  code=form.get("code", ""))
 
         def store() -> str | bool | None:
             """Where to go next once the password is set, False for a wrong

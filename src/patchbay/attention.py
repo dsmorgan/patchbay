@@ -1071,7 +1071,8 @@ def attention_items(conn: sqlite3.Connection, settings, *,
                 "href": "/drift",
             })
     if report["pinning"] and report["pin_checked_at"] is not None:
-        checked.append("LibreNMS pins match DNS")
+        if (db.pin_state(conn) or {}).get("devices"):     # no device, no claim (#700)
+            checked.append("LibreNMS pins match DNS")
         if (item := _pin_item(report)) is not None:
             items.append(item)
 

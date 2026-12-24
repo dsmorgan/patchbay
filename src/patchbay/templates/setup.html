@@ -28,10 +28,10 @@
   {% if error %}<p role="alert" style="color: var(--crit); font-size: 0.85rem">{{ error }}</p>{% endif %}
   <form method="post" action="/setup" autocomplete="off">
     <p style="margin: 0.6rem 0 0.2rem"><label for="setup-code">Setup code</label></p>
-    <input id="setup-code" class="mono" type="text" name="code" placeholder="4F7K-92QM" required {{ "" if restore_error else "autofocus" }}
+    <input id="setup-code" class="mono" type="text" name="code" value="{{ code or '' }}" placeholder="4F7K-92QM" required {{ "" if restore_error or code else "autofocus" }}
            autocapitalize="characters" spellcheck="false" style="{{ field }}">
     <p style="margin: 0.8rem 0 0.2rem"><label for="setup-password">New password</label></p>
-    <input id="setup-password" type="password" name="password" required minlength="{{ min_length }}"
+    <input id="setup-password" type="password" name="password" required minlength="{{ min_length }}" {{ "autofocus" if code }}
            autocomplete="new-password" style="{{ field }}">
     <p class="hint" style="margin: 0.2rem 0 0">At least {{ min_length }} characters.</p>
     <p style="margin: 0.8rem 0 0.2rem"><label for="setup-again">Again</label></p>
