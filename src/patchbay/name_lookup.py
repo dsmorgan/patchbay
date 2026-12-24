@@ -189,12 +189,8 @@ def own_name(name: str) -> bool:
 
 def _address(text: Any) -> str | None:
     """A looked-up address that a device can have, or None."""
-    try:
-        ip = ipaddress.ip_address(str(text).split("%")[0])
-    except ValueError:
-        return None
-    ip = getattr(ip, "ipv4_mapped", None) or ip
-    return str(ip) if usable(ip) else None
+    ip = _parsed(text)
+    return str(ip) if ip is not None and usable(ip) else None
 
 
 # IPv6 forms of an IPv4 address: 6to4, Teredo, and NAT64, the well-known prefix
@@ -208,33 +204,42 @@ def _hides_ipv4(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return ip.version == 6 and any(ip in n for n in _HIDES_IPV4)
 
 
+def _parsed(address: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        ip = ipaddress.ip_address(str(address).split("%")[0])
+    except ValueError:
+        return None
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
 def usable(address: Any) -> bool:
     """Whether patchbay offers `address` for a device without your typing it."""
-    try:
-        ip = ipaddress.ip_address(str(address))
-    except ValueError:
-        return False
-    return not (ip in _THIS_NETWORK or _hides_ipv4(ip) or ip.is_unspecified or ip.is_multicast or ip.is_loopback
-                or ip.is_link_local or ip.is_reserved)
+    ip = _parsed(address)
+    return ip is not None and possible(address) and not _hides_ipv4(ip)
+
+
+def possible(address: Any) -> bool:
+    """Whether **Add a device** takes `address` at all: no device has one that
+    is for many, for this host, for one link, or for nobody."""
+    ip = _parsed(address)
+    return ip is not None and (_hides_ipv4(ip) or not (
+        ip in _THIS_NETWORK or ip.is_unspecified or ip.is_multicast or ip.is_loopback
+        or ip.is_link_local or ip.is_reserved))
 
 
 def public(address: str) -> bool:
     """Whether `address` is one on the internet, or can lead there: one that
     hides an IPv4 address counts. 100.64.0.0/10, which carriers and VPNs use
     inside their own networks, doesn't."""
-    try:
-        ip = ipaddress.ip_address(str(address).split("%")[0])
-    except ValueError:
-        return False
-    ip = getattr(ip, "ipv4_mapped", None) or ip
-    return ip.is_global or _hides_ipv4(ip)
+    ip = _parsed(address)
+    return ip is not None and (ip.is_global or _hides_ipv4(ip))
 
 
 def public_address(text: Any) -> str:
-    """`text` in an address's usual spelling when it is one on the internet,
-    or "": what a form asks you to confirm."""
+    """`text` in an address's usual spelling when it is one on the internet
+    that a device can have, or "": what a form asks you to confirm."""
     ip = settings_store.ipaddress_text(str(text or "").strip())
-    return ip if ip and public(ip) else ""
+    return ip if ip and possible(ip) and public(ip) else ""
 
 
 @dataclass(frozen=True)

@@ -351,6 +351,9 @@ def _address(have: Known, item: dict[str, Any]) -> str:
 
 # what an ESXi host says of itself over CDP or LLDP
 ESXI = re.compile(r"\besxi\b|vmware\s+esx", re.IGNORECASE)
+# a Cisco phone names itself SEP and its MAC; others say what they are
+SEP = re.compile(r"sep([0-9a-f]{4,12})(\..*)?", re.IGNORECASE)
+PHONE = re.compile(r"phone\b|\bcp-\d{4}|\b(yealink|polycom|snom)\b", re.IGNORECASE)
 
 
 def _far_port(text: str) -> tuple[str, tuple[str, ...]] | None:
@@ -374,15 +377,31 @@ def _one_port(a: tuple[str, tuple[str, ...]], b: tuple[str, tuple[str, ...]]) ->
     return short == long or (len(short) > 1 and long[-len(short):] == short)
 
 
+def _phone(item: Mapping[str, Any]) -> bool:
+    return bool(SEP.fullmatch(item["name"]) or PHONE.search(item.get("platform", "")))
+
+
+def _behind(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """Whether one of the two is a phone and the other the device that is
+    plugged into it. A phone's own MAC, which its name has, is no other device."""
+    if _phone(a) == _phone(b):
+        return False
+    phone, other = (a, b) if _phone(a) else (b, a)
+    m = SEP.fullmatch(phone["name"])
+    return not (m and other["key"].replace(":", "") == m[1].lower())
+
+
 def _look_alike(a: Mapping[str, Any], b: Mapping[str, Any], port: tuple[str, str]) -> bool:
     """Whether the only two neighbors on `port` look like one device under two
     names. A device that speaks both protocols can give a different name in
     each, so: one address, or one heard by LLDP and the other by CDP, with
     far-end ports that don't differ. "eth0" on both says nothing when both
     have a name of their own: that is also two cameras behind a switch that
-    patchbay can't see."""
+    patchbay can't see. Neither does a phone with a PC behind it."""
     if a["address"] and a["address"] == b["address"]:
         return True
+    if _behind(a, b):
+        return False
     if {frozenset(i.get("protocols", ())) for i in (a, b)} != {
             frozenset({"lldp"}), frozenset({"cdp"})}:
         return False

@@ -1007,20 +1007,34 @@ then outlives the engine: a new host gets its devices back from a backup.
   address. With several addresses, you pick one. With none, you type it. A
   hostname in **Address** is looked up too. For a name in other than ASCII letters,
   enter its `xn--` form.
-- **When the fields disagree**, patchbay sends nothing to the engine and asks which
-  one to use (#673). They disagree when **Hostname or IP address** holds one
-  address and **Address** another, or one hostname and **Name** another (`sw1` and
-  `sw1.example.net` agree), and when **Address** holds an address that you typed
-  before you changed the hostname, and DNS doesn't give it for the new one. What
-  patchbay filled in for the last hostname or address, it replaces by itself, and
-  shows you. An address that you type after the lookup is used as you typed it.
+- **Which address gets the credential** (#673): the one that the page showed you
+  for this hostname, or that you typed or picked since. On the page that a lookup
+  or a refused add shows:
+  - Change **Name**, **Address**, or both, and **Add this device** sends what you
+    typed. An IP address in **Hostname or IP address** follows **Address**, as if you had
+    changed it there. A hostname that you type in **Address**, and an empty
+    **Address**, are looked up, and you see the result first.
+  - Change **Hostname or IP address**, and it replaces the address. patchbay looks up a
+    new hostname and shows you its address before anything is sent. It uses a new IP
+    address at once if you typed the name yourself. If patchbay filled the name in, it
+    looks up the new name and shows you that first.
+  - Change both so that they don't agree (two IP addresses, or an address that DNS
+    doesn't give for the new hostname), or pick one address and type another, and
+    patchbay sends nothing and asks which one is right. It also asks when you type an
+    address, select **Look up**, and DNS gives another one. It asks again until you
+    answer or the fields agree. After an answer, you see the form once more before
+    you add the device.
+
+  An empty **Hostname or IP address** is an error, except on a neighbor's row, which has
+  no such field.
 - **A lookup** adds and saves nothing, and sends nothing to the device. It takes a
   signed-in session, waits at most 3 seconds, and always asks DNS again. At most
   four run at a time, and one of those is kept for **Look up**. It asks the resolver
   of the patchbay container, so a short name such as `sw2` resolves only with a
-  search domain there. patchbay offers at most eight addresses, and never fills in
-  a loopback, link-local, multicast, or reserved address, one in `0.0.0.0/8`, or an
-  IPv6 address that stands for an IPv4 one (6to4, Teredo, or NAT64). It doesn't
+  search domain there. patchbay offers at most eight addresses. It never fills in,
+  and refuses when you type it, a loopback, link-local, multicast, or reserved
+  address, or one in `0.0.0.0/8`. It never fills in an IPv6 address that stands for
+  an IPv4 one (6to4, Teredo, or NAT64), but takes one that you type. It doesn't
   look up the names of the stack's own containers, such as `monitor`: enter the
   device's full name or its address.
 - **An internet address** takes a yes (#673): before patchbay sends an SNMP
@@ -1121,8 +1135,8 @@ address that isn't on the internet, because a device can give itself any name.
 Otherwise, select **Look up** on the row to see what DNS answers. A row that says
 it **may be the same device** as another was heard on the same port: the two have
 one address, or one was heard over LLDP and the other over CDP, and their far-end
-ports don't differ. If they are one device, add only one. patchbay merges nothing on
-that guess. For a VMware ESXi
+ports don't differ. A phone and a device behind it don't count. If they are one
+device, add only one. patchbay merges nothing on that guess. For a VMware ESXi
 host, the row also suggests the [vSphere data source](#data-sources).
 
 The Topology map draws each neighbor in the list as a dotted "not monitored" node,

@@ -9,6 +9,7 @@ import time
 import pytest
 
 from patchbay import name_lookup, neighbors
+from tests.page_forms import forms
 from tests.test_devices import (  # noqa: F401
     DEVICE, SAME, V2C, V3, engine, form_credential, signed_in, stored)
 from tests.test_neighbors import device, heard
@@ -108,10 +109,10 @@ def post(client, **data):
 
 
 def resubmit(client, page, **changes):
-    """The form as the page shows it, sent again with `changes`."""
-    data = {n: field(page, n) for n in
-            ("host", "looked", "filled_name", "filled_address", "name", "address", "note")}
-    return post(client, **{**data, "snmp": "switches", **changes})
+    """The form that the page shows, sent again as a browser does it, with
+    `changes`: to its fields, and `do` or `use` for the button."""
+    button = next(((k, changes.pop(k)) for k in ("do", "use") if k in changes), None)
+    return post(client, **forms(page, "/settings/devices/add")[-1].filled(button, **changes))
 
 
 def test_a_hostname_is_looked_up_and_shown_before_anything_is_added(engine, signed_in, dns):
@@ -328,8 +329,9 @@ def test_another_pick_replaces_the_one_before(engine, signed_in, dns):
     r = post(signed_in, host="two.example.net", snmp="switches")
     engine.refuse = (400, "no")
     r = resubmit(signed_in, r.text, pick="192.0.2.30")
-    assert field(r.text, "address") == field(r.text, "filled_address") == "192.0.2.30"
+    assert field(r.text, "address") == "192.0.2.30"
     r = resubmit(signed_in, r.text, do="lookup")
+    assert 'value="192.0.2.30" checked' in r.text       # still the one, until you pick another
     engine.refuse = None
     r = resubmit(signed_in, r.text, pick="192.0.2.31")
     assert "Device added" in r.text and engine.posts()[-1]["overwrite_ip"] == "192.0.2.31"
@@ -408,7 +410,9 @@ def test_a_stored_internet_address_is_shown_and_not_filled_in(conn, dns, interne
 
 def asked(page):
     """The answers that the page offers: `use` -> the button's words."""
-    return dict(re.findall(r'name="use" value="([^"]+)" formnovalidate>([^<]+)</button>', page))
+    got = forms(page, "/settings/devices/add")[-1].answers()
+    assert bool(got) == ("Which one is right?" in page)
+    return got
 
 
 def tried(engine):
@@ -441,17 +445,21 @@ def refused_row(request, engine, signed_in, dns):
     return lambda page, **changes: resubmit(signed_in, page, **{**data, **changes}), r.text
 
 
-def test_a_refused_row_seeds_the_main_field_and_its_marks(refused_row):
+def test_a_refused_row_fills_in_the_main_field(refused_row):
     _, page = refused_row
-    assert (field(page, "host") == field(page, "looked") == field(page, "filled_address")
-            == field(page, "address") == "192.0.2.66")
+    assert field(page, "host") == field(page, "address") == "192.0.2.66"
     assert field(page, "name") == "core1" and field(page, "filled_name") == ""
 
 
-def test_a_corrected_address_after_a_refused_row_is_the_one_that_is_sent(engine, refused_row):
+@pytest.mark.parametrize("where", ["host", "address"])
+def test_a_corrected_address_after_a_refused_row_takes_one_add(engine, refused_row, where):
     again, page = refused_row
-    assert "Device added" in again(page, host="192.0.2.67").text
-    assert tried(engine) == [("core1", "192.0.2.67")]
+    engine.refuse = (400, "no")
+    r = again(page, **{where: "192.0.2.67"})        # wrong too: both fields say it now
+    assert field(r.text, "host") == field(r.text, "address") == "192.0.2.67"
+    engine.refuse = None
+    assert "Device added" in again(r.text, **{where: "192.0.2.68"}).text
+    assert tried(engine) == [("core1", "192.0.2.67"), ("core1", "192.0.2.68")]
 
 
 def test_look_up_of_a_corrected_address_shows_it(engine, refused_row):
@@ -465,23 +473,14 @@ def test_look_up_of_a_corrected_address_shows_it(engine, refused_row):
 
 @pytest.mark.parametrize("do", [{}, {"do": "lookup"}])
 @pytest.mark.parametrize("host,address", [("sw1.example.net", "192.0.2.10"), ("sw2", "192.0.2.20")])
-def test_another_hostname_after_a_refused_row_asks(engine, refused_row, host, address, do):
+def test_another_hostname_after_a_refused_row_is_shown_first(engine, refused_row, host, address, do):
     again, page = refused_row
     r = again(page, host=host, **do)
-    assert tried(engine) == [] and f'value="{address}"' not in r.text and "Which one is right?" in r.text
-    assert r.status_code == (200 if do else 409)
-    assert asked(r.text) == {"main": f"Use {host}", "fields": "Use core1 at 192.0.2.66"}
-    assert field(r.text, "name") == "core1" and field(r.text, "address") == "192.0.2.66"
-    assert tried(engine) == [] and again(r.text).status_code == 409      # not answered: asked again
-    assert tried(engine) == []
-    main = again(r.text, use="main")
-    assert tried(engine) == [] and field(main.text, "address") == address
-    assert field(main.text, "name") == host
-    kept = again(r.text, use="fields")
-    assert tried(engine) == [] and field(kept.text, "host") == "192.0.2.66"
-    again(kept.text)
-    again(main.text)
-    assert tried(engine) == [("core1", "192.0.2.66"), (host, address)]
+    assert r.status_code == 200 and tried(engine) == [] and asked(r.text) == {}
+    assert field(r.text, "address") == address and field(r.text, "name") == "core1"
+    assert "The address was 192.0.2.66 before. The name here is still yours, core1." in r.text
+    again(r.text)
+    assert tried(engine) == [("core1", address)]
 
 
 def test_a_post_whose_addresses_differ_is_asked_about(engine, signed_in, dns):
@@ -491,31 +490,33 @@ def test_a_post_whose_addresses_differ_is_asked_about(engine, signed_in, dns):
     assert r.status_code == 409 and engine.seen == [] and not stored().doc.get("devices")
     assert "says 192.0.2.66, and Address says 192.0.2.67" in r.text
     assert field(r.text, "note") == "rack 1"
-    r = resubmit(signed_in, r.text, use="main")
-    assert engine.seen == [] and field(r.text, "address") == "192.0.2.66"
-    assert field(r.text, "name") == "core1" and asked(r.text) == {}
+    assert asked(r.text) == {a: f"Use {a}" for a in ("192.0.2.66", "192.0.2.67")}
+    r = resubmit(signed_in, r.text, use="192.0.2.67")
+    assert engine.seen == [] and asked(r.text) == {}
+    assert field(r.text, "host") == field(r.text, "address") == "192.0.2.67"
+    assert field(r.text, "name") == "core1"
 
 
 @pytest.mark.parametrize("data", [
-    # what a browser could send, with every mark set to whatever suits it
-    {"host": "192.0.2.66", "looked": "192.0.2.66", "address": "192.0.2.67",
-     "filled_address": "192.0.2.67"},
-    {"host": "192.0.2.66", "looked": "192.0.2.67", "address": "192.0.2.67"},
-    {"host": "sw1.example.net", "looked": "sw1.example.net", "name": "core1",
-     "address": "192.0.2.66"},
+    {"host": "192.0.2.66", "address": "192.0.2.67"},
+    {"host": "192.0.2.66", "settled": "192.0.2.67 192.0.2.66", "address": "192.0.2.68"},
+    {"host": "sw1.example.net", "address": "192.0.2.66"},
     {"host": "sw1.example.net", "name": "sw1.example.net", "address": "192.0.2.66"},
+    {"host": "sw1.example.net", "settled": "sw2 192.0.2.20", "address": "192.0.2.66"},
     {"host": "none.example.net", "name": "none.example.net", "address": "192.0.2.66"},
     {"host": "192.0.2.66", "address": "sw1.example.net"},
     {"host": "sw1.example.net", "name": "sw1.example.net", "address": "sw2"},
-    {"host": "192.0.2.66", "name": "192.0.2.67"},
     {"address": "192.0.2.66", "pick": "192.0.2.67"},
+    {"host": "two.example.net", "settled": "two.example.net", "address": "192.0.2.66",
+     "pick": "192.0.2.30"},
 ])
-def test_no_form_whose_fields_disagree_is_sent(engine, signed_in, dns, data):
+def test_no_post_that_says_two_addresses_is_sent(engine, signed_in, dns, data):
     form_credential(signed_in, V2C)
     r = post(signed_in, **{"name": "core1", "snmp": "switches", **data})
     assert engine.seen == [] and r.status_code == 409 and asked(r.text)
+    assert asked(resubmit(signed_in, r.text).text) == asked(r.text)      # no answer: asked again
     for use in asked(r.text):           # an answer never sends either, and it settles it
-        got = resubmit(signed_in, r.text, use=use, pick=data.get("pick", ""))
+        got = resubmit(signed_in, r.text, use=use)
         assert engine.seen == [] and asked(got.text) == {}
 
 
@@ -527,26 +528,9 @@ def test_an_address_typed_for_one_name_never_goes_with_the_next(engine, signed_i
     engine.refuse = None
     engine.seen.clear()
     r = resubmit(signed_in, r.text, host="sw2")
-    assert engine.seen == [] and asked(r.text)["main"] == "Use 192.0.2.20"
-    r = resubmit(signed_in, r.text, use="main")
+    assert engine.seen == [] and "The address was 192.0.2.77 before." in r.text
     resubmit(signed_in, r.text)
     assert tried(engine) == [("sw2", "192.0.2.20")]
-
-
-def test_an_emptied_main_field_leaves_no_address_behind(engine, signed_in, dns):
-    form_credential(signed_in, V2C)
-    r = post(signed_in, host="sw1.example.net", snmp="switches")
-    r = resubmit(signed_in, r.text, host="", name="sw2")
-    assert engine.seen == [] and field(r.text, "address") == "192.0.2.20"
-
-
-def test_an_edited_name_is_asked_about_and_an_edited_address_is_yours(engine, signed_in, dns):
-    form_credential(signed_in, V2C)
-    r = post(signed_in, host="sw1.example.net", snmp="switches")
-    e = resubmit(signed_in, r.text, name="sw2")
-    assert engine.seen == [] and asked(e.text)["fields"] == "Use sw2 at 192.0.2.10"
-    resubmit(signed_in, r.text, name="sw1", address="192.0.2.12")    # the same name, shorter
-    assert tried(engine) == [("sw1", "192.0.2.12")]
 
 
 # --- a hostname in Address ------------------------------------------------------------------
@@ -569,7 +553,8 @@ def test_a_hostname_in_address_with_several_or_none(engine, signed_in, dns):
     resubmit(signed_in, r.text, pick="192.0.2.30")
     assert tried(engine) == [("core1", "192.0.2.30")]
     r = post(signed_in, name="core2", address="none.example.net", snmp="switches")
-    assert field(r.text, "address") == "none.example.net" and "DNS has no address" in r.text
+    assert field(r.text, "host") == "none.example.net" and field(r.text, "address") == ""
+    assert "DNS has no address" in r.text
 
 
 # --- hints, ids, and addresses ----------------------------------------------------------------
@@ -593,6 +578,23 @@ def test_one_device_under_two_names(conn, a, b, same):
         protocols(conn, {a[0]: pa, b[0]: pb})
         got = {i["name"]: i["same"] for i in neighbors.suggestions(conn)["shown"]}
         assert got == ({a[0]: [b[0]], b[0]: [a[0]]} if same and pa != pb else {a[0]: [], b[0]: []})
+
+
+@pytest.mark.parametrize("phone,other,platform,same", [
+    ("SEP02005E990008", "02:00:5e:99:00:09", None, False),      # a PC behind the phone
+    ("SEP02005E990008.example.net", "pc1", None, False),
+    ("02:00:5e:99:00:08", "pc1", "Cisco IP Phone 8841", False),
+    ("SEP02005E990008", "02:00:5e:99:00:08", None, True),       # the phone's own MAC
+    ("sw3", "02:00:5e:99:00:09", "cisco C9300", True)])
+def test_a_device_behind_a_phone_is_not_the_phone(conn, phone, other, platform, same):
+    from patchbay import db
+    device(conn, "core", "192.0.2.1")
+    heard(conn, "core", "Gi1", phone, "Port 1")
+    heard(conn, "core", "Gi1", other, other)
+    db.save_raw(conn, source="librenms", endpoint="resources/links", payload=[
+        {"remote_hostname": phone, "protocol": "cdp", "remote_platform": platform},
+        {"remote_hostname": other, "protocol": "lldp"}])
+    assert [bool(i["same"]) for i in neighbors.suggestions(conn)["shown"]] == [same, same]
 
 
 def test_more_than_two_on_a_port_say_nothing(conn):
@@ -731,6 +733,38 @@ def test_a_hung_resolver_leaves_look_up_a_slot_and_the_page_fast(engine, signed_
         release.set()
 
 
+def test_a_list_that_ran_out_of_time_asks_again_only_after_two_minutes(monkeypatch):
+    class Clock:
+        now, sleep = 1000.0, staticmethod(time.sleep)
+
+        def monotonic(self):
+            return self.now
+    clock, release, asked_for = Clock(), threading.Event(), []
+
+    def hang(name):
+        asked_for.append(name)
+        release.wait(20)
+        return ["192.0.2.10"]
+    monkeypatch.setattr(name_lookup, "_resolve", hang)
+    try:
+        assert name_lookup.many(["a.example.net"], timeout=0.05) == {}
+    finally:
+        release.set()
+    for _ in range(200):
+        if not name_lookup._flying:
+            break
+        time.sleep(0.01)
+    clock.now = time.monotonic()
+    monkeypatch.setattr(name_lookup, "time", clock)
+    clock.now += name_lookup.QUIET_S - 5
+    # what the late answer left in the cache counts, and nothing new is asked
+    assert name_lookup.many(["b.example.net", "a.example.net"]).keys() == {"a.example.net"}
+    assert asked_for == ["a.example.net"]
+    clock.now += 10
+    assert "b.example.net" in name_lookup.many(["b.example.net"])
+    assert asked_for == ["a.example.net", "b.example.net"] and name_lookup.QUIET_S == 120
+
+
 def test_look_up_asks_again_whatever_the_cache_holds(engine, signed_in, monkeypatch):
     form_credential(signed_in, V2C)
     answers = {"new.example.net": []}
@@ -837,3 +871,8 @@ def test_the_edit_form_asks_for_an_internet_address_only_until_a_password_goes_t
         "device": OUTSIDE["name"], **LOGIN, "login": login_view.NEW, "confirm_public": "203.0.113.7"})
     assert r.status_code == 303
     assert boxes() == 0 and boxes("/settings/logins") == 0
+    # another login's password for the same device goes where the first one does: no box, no question
+    r = signed_in.post("/settings/devices/login", headers=SAME, data={
+        "device": OUTSIDE["name"], **LOGIN, "login": login_view.NEW, "login_name": "other"})
+    assert r.status_code == 303
+    assert [d["login"] for d in stored().doc["device_logins"]] == ["other"]
