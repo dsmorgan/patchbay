@@ -32,8 +32,8 @@
   {% if r and r.enable %}<label class="check"><input type="checkbox" name="no_enable"> Delete the saved enable password</label>{% endif %}
   {% if keep %}
   {% if r.devices %}<p class="hint">A password you enter here goes to: {% for d in r.devices %}{{ d.name }}{% if d.waits %} (waiting for it, at {{ d.waits }}){% endif %}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
-  {% for d in r.devices if d.waits and L.ask_public.get(d.name) %}
-  <label class="check"><input type="checkbox" name="confirm_public" value="{{ d.waits }}"> Send the password to {{ d.name }} at <span class="mono">{{ d.waits }}</span>, an address on the internet</label>{% endfor %}
+  {% for d in r.devices if L.ask_public.get(d.name) %}
+  <label class="check"><input type="checkbox" name="confirm_public" value="{{ L.ask_public[d.name] }}"> Send the password to {{ d.name }} at <span class="mono">{{ L.ask_public[d.name] }}</span>, an address on the internet</label>{% endfor %}
   <p class="hint">Pick which devices use this login on <a href="{{ settings_url('devices') }}">Devices</a>.</p>
   {% elif L.devices %}
   <details class="give"{{ " open" if next or (r and r.picked) }}><summary>Give it to devices now (optional)</summary>

@@ -876,3 +876,38 @@ def test_the_edit_form_asks_for_an_internet_address_only_until_a_password_goes_t
         "device": OUTSIDE["name"], **LOGIN, "login": login_view.NEW, "login_name": "other"})
     assert r.status_code == 303
     assert [d["login"] for d in stored().doc["device_logins"]] == ["other"]
+
+
+def test_setup_adds_by_hostname_and_finishes_the_login_in_place(
+        engine, signed_in, dns, internet, monkeypatch):
+    """Setup's own forms, one after the other: the add, a login without a password
+    (#672), and the yes for an internet address before a password goes there."""
+    from patchbay import db, wizard
+    from patchbay.config import load_settings
+    monkeypatch.setitem(DNS, "edge.example.net", ["203.0.113.7"])
+    form_credential(signed_in, V2C)
+    with db.connect(load_settings().db_path) as c:
+        wizard.mark_new(c)
+        c.commit()
+    first = "/setup/wizard/device"
+    page = resubmit(signed_in, signed_in.get(first).text, host="edge.example.net",
+                    snmp="switches").text
+    assert engine.seen == [] and 'aria-label="Setup screens"' in page
+    r = resubmit(signed_in, page, confirm_public="203.0.113.7")
+    assert "Device added" in r.text and tried(engine) == [("edge.example.net", "203.0.113.7")]
+
+    def save(page, old, **changes):
+        form = next(f for f in forms(page, "/settings/logins") if f.fields["old"] == old)
+        assert form.fields["next"] == first
+        return signed_in.post("/settings/logins", headers=SAME, follow_redirects=False,
+                              data=form.filled(**changes))
+    r = save(signed_in.get(first).text, "", name="backup", user="ro", device="edge.example.net",
+             confirm_public="203.0.113.7", **{"model.edge.example.net": "ios"})
+    assert (r.status_code, r.headers["location"]) == (303, first)
+    page = signed_in.get(first).text
+    assert "no saved password" in page.split("Saved: backup (edge.example.net", 1)[1][:80]
+    r = save(page, "backup", password="loginCANARYpass")
+    assert r.status_code == 400 and f'href="{first}"' in r.text and "CANARY" not in r.text
+    r = save(r.text, "backup", password="loginCANARYpass", confirm_public="203.0.113.7")
+    assert (r.status_code, r.headers["location"]) == (303, first)
+    assert "Saved: backup (edge.example.net)." in signed_in.get(first).text
