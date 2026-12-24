@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import httpx
@@ -4874,6 +4875,15 @@ def test_opnsense_missing_isc_leases_endpoint_does_not_fail_the_poll(conn, clean
     assert conn.execute("SELECT 1 FROM raw_payloads WHERE endpoint = 'dhcpv4/leases'").fetchone() is None
 
 
+def _dnsmasq_fixture(expires_in=3600):
+    fx = json.loads((Path(__file__).parent / "fixtures" / "opnsense" /
+                     "dnsmasq_leases.json").read_text())
+    for row in fx["rows"]:
+        if row.get("expire"):
+            row["expire"] = int(time.time() + expires_in)
+    return fx
+
+
 class _OnsClientLeaseFallback(_OnsClient):
     """ISC 404s; Dnsmasq answers with the fixture shape."""
     calls: list[str] = []
@@ -4885,8 +4895,7 @@ class _OnsClientLeaseFallback(_OnsClient):
         if "searchLease" in url:
             return httpx.Response(404, request=httpx.Request("GET", url), json={})
         if "dnsmasq/leases/search" in url:
-            fx = json.loads((Path(__file__).parent / "fixtures" / "opnsense" /
-                             "dnsmasq_leases.json").read_text())
+            fx = _dnsmasq_fixture()
             return httpx.Response(200, request=httpx.Request("GET", url), json=fx)
         return httpx.Response(404, request=httpx.Request("GET", url), json={})
 
@@ -4894,14 +4903,134 @@ class _OnsClientLeaseFallback(_OnsClient):
 def _assert_dnsmasq_leases(conn):
     eps = {r["mac"]: r for r in conn.execute("SELECT * FROM endpoints")}
     assert eps["02:00:00:00:10:01"]["hostname"] == "host-dynamic"
+    # the IPv6 rows that follow the IPv4 lease must not overwrite its address
     assert eps["02:00:00:00:10:01"]["ip"] == "192.0.2.101"
     assert eps["02:00:00:00:10:02"]["hostname"] == "host-static"
+    assert eps["02:00:00:00:10:03"]["hostname"] is None     # `*` is no name
+    assert not conn.execute(
+        "SELECT 1 FROM endpoints WHERE ip IN ('2001:db8::101', 'fe80::101')").fetchone()
     static = {(r["mac"], r["ip"]) for r in conn.execute(
         "SELECT * FROM address_sightings WHERE kind = 'static'")}
     lease = {(r["mac"], r["ip"]) for r in conn.execute(
         "SELECT * FROM address_sightings WHERE kind = 'lease'")}
     assert ("02:00:00:00:10:02", "192.0.2.102") in static
     assert ("02:00:00:00:10:01", "192.0.2.101") in lease
+    # IPv6 leases stay in nic_addresses, out of address_sightings
+    assert not any(ip in ("2001:db8::101", "fe80::101")
+                   for _, ip in static | lease)
+    v6_lease = {(r["mac"], r["ip"]) for r in conn.execute(
+        "SELECT mac, ip FROM nic_addresses WHERE how = 'lease'")}
+    assert ("02:00:00:00:10:01", "2001:db8::101") in v6_lease
+    assert ("02:00:00:00:10:01", "fe80::101") not in v6_lease
+    assert ("02:00:00:00:10:01", "192.0.2.101") not in v6_lease
+
+
+class _OnsClientBothLeaseBackends(_OnsClientLeaseFallback):
+    """ISC answers with a static mapping, Dnsmasq with its leases."""
+
+    def get(self, url, **kw):
+        if "searchLease" in url:
+            type(self).calls.append(url)
+            return httpx.Response(200, request=httpx.Request("GET", url), json={
+                "rows": [{"mac": "02:00:00:00:10:99",
+                          "address": "192.0.2.199",
+                          "hostname": "host-isc-static",
+                          "type": "static", "state": "active"}],
+                "total": 1})
+        return super().get(url, **kw)
+
+
+def test_opnsense_reads_both_lease_backends_when_both_are_on(
+        conn, clean_env, monkeypatch):
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    _OnsClientBothLeaseBackends.calls = []
+    monkeypatch.setattr(httpx, "Client", _OnsClientBothLeaseBackends)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    _assert_dnsmasq_leases(conn)
+    isc = conn.execute("SELECT hostname, ip FROM endpoints "
+                       "WHERE mac = '02:00:00:00:10:99'").fetchone()
+    assert tuple(isc) == ("host-isc-static", "192.0.2.199")
+    assert any("dnsmasq/leases/search" in c for c in _OnsClientBothLeaseBackends.calls)
+
+
+class _OnsClientExpiredLeases(_OnsClientLeaseFallback):
+    """Dnsmasq answers with one expired row, one within the margin, and one
+    that never expires."""
+
+    def get(self, url, **kw):
+        if "dnsmasq/leases/search" not in url:
+            return super().get(url, **kw)
+        now = time.time()
+        rows = []
+        for mac, address, expire in (
+                ("02:00:00:00:11:01", "192.0.2.111", now - 600),
+                ("02:00:00:00:11:02", "192.0.2.112", now - 60),
+                ("02:00:00:00:11:03", "192.0.2.113", 0)):
+            rows.append({"address": address, "hostname": f"h-{address[-3:]}",
+                         "hwaddr": mac, "expire": int(expire), "lease_type": "dynamic",
+                         "is_reserved": []})
+        return httpx.Response(200, request=httpx.Request("GET", url),
+                              json={"rows": rows, "total": len(rows)})
+
+
+def test_opnsense_dnsmasq_expired_leases_are_skipped(conn, clean_env, monkeypatch):
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    _OnsClientExpiredLeases.calls = []
+    monkeypatch.setattr(httpx, "Client", _OnsClientExpiredLeases)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    macs = {r["mac"] for r in conn.execute("SELECT * FROM endpoints")}
+    assert "02:00:00:00:11:01" not in macs
+    assert {"02:00:00:00:11:02", "02:00:00:00:11:03"} <= macs
+
+
+def test_opnsense_dnsmasq_25_7_is_reserved_strings():
+    from patchbay.collectors.opnsense import DNSMASQ_LEASE_ENDPOINT, _lease_row
+    base = {"address": "192.0.2.120", "hostname": "h",
+            "hwaddr": "02:00:00:00:12:01", "expire": 0, "lease_type": "dynamic"}
+    assert _lease_row({**base, "is_reserved": "0"},
+                      DNSMASQ_LEASE_ENDPOINT)["type"] == "dynamic"
+    assert _lease_row({**base, "is_reserved": "1"},
+                      DNSMASQ_LEASE_ENDPOINT)["type"] == "static"
+
+
+class _OnsClientIscStaticOnlyDnsmasqDenied(_OnsClientLeaseFallback):
+    """ISC returns only static mappings; Dnsmasq is 403."""
+
+    def get(self, url, **kw):
+        if "searchLease" in url:
+            type(self).calls.append(url)
+            return httpx.Response(200, request=httpx.Request("GET", url), json={
+                "rows": [{"mac": "02:00:00:00:10:98",
+                          "address": "192.0.2.198",
+                          "hostname": "host-isc-static-only",
+                          "type": "static", "state": "active"}],
+                "total": 1})
+        if "dnsmasq/leases/search" in url:
+            type(self).calls.append(url)
+            return httpx.Response(403, request=httpx.Request("GET", url), json={})
+        return _OnsClient.get(self, url, **kw)
+
+
+def test_opnsense_lease_403_note_stays_when_isc_supplied_only_static(
+        conn, clean_env, monkeypatch):
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    _OnsClientIscStaticOnlyDnsmasqDenied.calls = []
+    monkeypatch.setattr(httpx, "Client", _OnsClientIscStaticOnlyDnsmasqDenied)
+    summary = OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert "403" in summary and "Dnsmasq" in summary
+
+
+def test_opnsense_dnsmasq_star_hostname_keeps_a_good_name(
+        conn, clean_env, monkeypatch):
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    pdb.upsert_endpoint(conn, mac="02:00:00:00:10:03", source="opnsense",
+                        ip="192.0.2.50", hostname="good-name")
+    _OnsClientLeaseFallback.calls = []
+    monkeypatch.setattr(httpx, "Client", _OnsClientLeaseFallback)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    row = conn.execute("SELECT hostname FROM endpoints "
+                       "WHERE mac = '02:00:00:00:10:03'").fetchone()
+    assert row["hostname"] == "good-name"
 
 
 def test_opnsense_dnsmasq_leases_fallback(conn, clean_env, monkeypatch):

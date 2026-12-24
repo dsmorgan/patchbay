@@ -7,8 +7,10 @@ whole poll, so partial grants degrade gracefully.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import sqlite3
+import time
 from typing import Any, NamedTuple
 
 from ..config import CONFIG_KEEP_DEFAULT, Settings
@@ -173,7 +175,7 @@ PRIVILEGES: tuple[Privilege, ...] = (
               "ISC DHCPv4 lease table → hostname/IP mapping"),
     Privilege("Services: Dnsmasq DNS/DHCP: Settings", "Optional",
               ("dnsmasq/leases/",),
-              "Dnsmasq lease table → hostname/IP mapping"),
+              "Dnsmasq lease table → hostname/IP mapping (also allows changes)"),
     Privilege("VPN: WireGuard: Status", "Optional",
               ("wireguard/service/",),
               "WireGuard peers → tunnel objects with handshake-based health"),
@@ -216,6 +218,8 @@ def _forbidden_note(path: str) -> str:
 ISC_LEASE_ENDPOINT = "dhcpv4/leases/searchLease"   # ISC DHCPv4 plugin (preferred)
 DNSMASQ_LEASE_ENDPOINT = "dnsmasq/leases/search"  # Dnsmasq plugin
 LEASE_ENDPOINTS = (ISC_LEASE_ENDPOINT, DNSMASQ_LEASE_ENDPOINT)
+# tolerate a few minutes of clock skew before calling a Dnsmasq lease expired
+LEASE_EXPIRY_MARGIN_S = 300
 
 
 def _lease_pages(get, endpoint: str) -> list[dict] | None:
@@ -241,36 +245,68 @@ def _lease_pages(get, endpoint: str) -> list[dict] | None:
         page += 1
 
 
-def _lease_row(row: dict, endpoint: str) -> dict:
+def _lease_row(row: dict, endpoint: str) -> dict | None:
     """Map one backend's row to the ISC lease shape the write phase uses:
     mac, address, hostname, type (static/dynamic), state (active). ISC rows
-    already have it. Dnsmasq uses hwaddr/address/lease_type/is_reserved."""
+    already have it. Dnsmasq uses hwaddr/address/lease_type/is_reserved, and
+    reports an unnamed lease's hostname as `*`. A Dnsmasq row whose `expire`
+    is in the past (with a small margin; 0 never expires) is skipped."""
     if endpoint.startswith("dhcpv4/"):
-        return row
-    mac = row.get("hwaddr") or row.get("mac") or ""
-    kind = str(row.get("lease_type") or row.get("type") or "").lower()
-    reserved = row.get("is_reserved")
-    static = (kind == "static"
-              or (reserved not in (None, False, [], "", 0)))
-    return {
-        "mac": str(mac).strip().lower() if mac else "",
-        "address": row.get("address"),
-        "hostname": row.get("hostname"),
-        "type": "static" if static else "dynamic",
-        "state": "active",
-    }
+        mapped = dict(row)
+    else:
+        expire = row.get("expire")
+        if expire not in (None, "", 0, "0"):
+            try:
+                expires_at = float(expire)
+            except (TypeError, ValueError):
+                expires_at = None
+            if (expires_at is not None and expires_at > 0
+                    and expires_at < time.time() - LEASE_EXPIRY_MARGIN_S):
+                return None
+        mac = row.get("hwaddr") or row.get("mac") or ""
+        kind = str(row.get("lease_type") or row.get("type") or "").lower()
+        reserved = row.get("is_reserved")
+        # OPNsense 25.7 sends is_reserved as "0"/"1"
+        static = (kind == "static"
+                  or (reserved not in (None, False, [], "", 0, "0")))
+        mapped = {
+            "mac": str(mac).strip().lower() if mac else "",
+            "address": row.get("address"),
+            "hostname": row.get("hostname"),
+            "type": "static" if static else "dynamic",
+            "state": "active",
+        }
+    hostname = mapped.get("hostname")
+    if isinstance(hostname, str):
+        hostname = hostname.strip()
+        mapped["hostname"] = None if hostname in ("", "*") else hostname
+    return mapped
+
+
+def _is_ipv6(address: Any) -> bool:
+    try:
+        return ipaddress.ip_address(str(address).strip()).version == 6
+    except ValueError:
+        return False
 
 
 def _all_leases(get, endpoints: tuple[str, ...] = LEASE_ENDPOINTS) -> list[dict]:
-    """Every DHCPv4 lease, from ISC DHCPv4 (preferred) or Dnsmasq when the
-    firewall runs it. An empty answer from one backend continues to the next;
-    a missing endpoint is "no opinion", not a failed poll (endpoints are
-    upsert-only here, so there is nothing to prune either way)."""
+    """Every lease from each enabled backend, combined. ISC can still hold
+    static mappings after a firewall moved to Dnsmasq, so asking both when
+    both are enabled keeps the Dnsmasq leases visible. Dnsmasq also returns
+    IPv6 rows, which are mapped too; the write phase keeps them off IPv4
+    endpoint addresses. A missing endpoint is "no opinion", not a failed poll
+    (endpoints are upsert-only here, so there is nothing to prune either way)."""
+    leases: list[dict] = []
     for endpoint in endpoints:
         rows = _lease_pages(get, endpoint)
         if rows:
-            return [_lease_row(row, endpoint) for row in rows if isinstance(row, dict)]
-    return []
+            for row in rows:
+                if isinstance(row, dict):
+                    mapped = _lease_row(row, endpoint)
+                    if mapped is not None:
+                        leases.append(mapped)
+    return leases
 
 
 def _ndp(get, refused: dict[str, list[str]]) -> list | dict | None:
@@ -569,30 +605,49 @@ class OpnsenseCollector:
             db.save_routes(conn, source=NAME, rows=found)
             notes.append(f"{len(found)} routes")
 
-        if got.get("leases"):
+        all_rows = got.get("leases") or []
+        if all_rows and any(
+                l.get("type") != "static"
+                and (l.get("state") or "active") == "active"
+                for l in all_rows):
             # a 403 from another lease backend is not worth a note when one
-            # supplied the leases
+            # supplied active leases; static mappings alone don't cover them
             refused.pop("leases", None)
         all_rows = take("leases")
         if all_rows:
             db.save_raw(conn, source=NAME, endpoint="dhcpv4/leases",
                         payload={"rows": all_rows})
+            v6_lease_rows = []
             for l in all_rows:
                 mac = (l.get("mac") or "").lower()
-                if mac:
-                    db.upsert_endpoint(conn, mac=mac, source=NAME,
-                                       ip=l.get("address"), hostname=(l.get("hostname") or None))
+                if not mac:
+                    continue
+                if _is_ipv6(l.get("address")):
+                    # keep IPv6 off the endpoint's single IPv4 `ip`
+                    if (l.get("type") == "static"
+                            or (l.get("state") or "active") == "active"):
+                        v6_lease_rows.append((mac, l.get("address")))
+                    continue
+                db.upsert_endpoint(conn, mac=mac, source=NAME,
+                                   ip=l.get("address"), hostname=(l.get("hostname") or None))
             # the listing mixes static mappings (a reservation, held or
             # not) with dynamic leases; only an active lease is a claim.
             # Each carries the DHCP hostname drift compares (#205); the
             # ARP table's names are reverse DNS, so its sightings don't.
+            # IPv6 leases stay out of sightings: the MAC comes from the
+            # client's DUID, which can belong to another NIC of the host.
             db.save_sightings(conn, source=NAME, kind="static", rows=[
                 (l.get("mac"), l.get("address"), l.get("hostname"))
-                for l in all_rows if l.get("type") == "static"])
+                for l in all_rows if l.get("type") == "static"
+                and not _is_ipv6(l.get("address"))])
             db.save_sightings(conn, source=NAME, kind="lease", rows=[
                 (l.get("mac"), l.get("address"), l.get("hostname"))
                 for l in all_rows if l.get("type") != "static"
-                and (l.get("state") or "active") == "active"])
+                and (l.get("state") or "active") == "active"
+                and not _is_ipv6(l.get("address"))])
+            db.save_addresses(conn, source=NAME, how="lease", rows=v6_lease_rows,
+                              macs=[lease.get("mac") for lease in all_rows
+                                    if lease.get("mac")])
 
         # firewall config history (#23): the raw XML is redacted and
         # noise-stripped by save_config_revision before storage; the raw
