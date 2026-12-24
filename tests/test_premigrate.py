@@ -118,12 +118,31 @@ def test_the_backup_from_before_the_last_minor_stays(home, monkeypatch):
     assert moves == ["1.4.4-to-1.5.0", "1.4.3-to-1.4.4", "1.4.2-to-1.4.3"]
 
 
+def test_a_failed_minor_upgrade_does_not_take_the_kept_place(home, monkeypatch):
+    tmp, path = home
+    make(path, "1.0.0")
+    for running in ("1.1.0", "1.1.1", "1.1.2"):
+        monkeypatch.setattr(release, "__version__", running)
+        assert premigrate.prepare(path, "web") is None
+    with monkeypatch.context() as m:
+        m.setattr(release, "__version__", "1.2.0")
+        m.setattr(db, "_drop_replaced_indexes",
+                  lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
+        assert premigrate.prepare(path, "web") == 1
+    for running in ("1.1.3", "1.1.4", "1.1.5"):
+        monkeypatch.setattr(release, "__version__", running)
+        assert premigrate.prepare(path, "web") is None
+    moves = ["-".join(os.path.basename(b).split("-")[2:5]) for b in backups(tmp)]
+    assert moves == ["1.1.4-to-1.1.5", "1.1.3-to-1.1.4", "1.1.2-to-1.1.3", "1.0.0-to-1.1.0"]
+
+
 @pytest.mark.parametrize("suffix", [premigrate.MARKER_SUFFIX, premigrate.RESTORED_SUFFIX])
-def test_prune_keeps_a_backup_that_a_marker_or_a_restore_names(home, suffix):
+def test_prune_keeps_a_backup_that_a_marker_or_a_restore_names(home, monkeypatch, suffix):
     tmp, _ = home
     d = tmp / "backups"
     names = [f"pre-upgrade-1.4.{n}-to-1.4.{n + 1}-2026010{n + 1}T000000Z.db" for n in range(6)]
     _touch(d, *names)
+    monkeypatch.setattr(release, "__version__", "1.4.6")
     (tmp / ("other.db" + suffix)).write_text(json.dumps({"backup": names[0]}))
     (tmp / ("broken.db" + suffix)).write_text("[")
     gone = premigrate.prune(str(d))

@@ -324,6 +324,7 @@ def test_a_cut_off_migration_is_still_restored(migrating, capsys):
     assert premigrate.prepare(path, "web") is None
     err = capsys.readouterr().err
     assert "restored it from" in err and "[fail]" not in err
+    assert "Anything written to the database since that backup is gone" in err
     assert not os.path.exists(premigrate.marker_path(path))
     assert release.assess(path).kind == "same"
     with db.connect(path) as conn:
