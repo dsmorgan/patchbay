@@ -14,8 +14,8 @@ import pytest
 ROOT = Path(__file__).parent.parent
 
 # Released images link to main's docs, so these stay: as a section, or as a
-# heading with one line that links to the new place. Never remove one. When the
-# app starts to link somewhere new, add it here.
+# heading with one line that links to the new place. Never remove one. A test
+# fails when src/ links to an anchor that is not here.
 REQUIRED = {
     "docs/deployment.md": (
         "back-up-and-restore", "container-user-and-upgrading",
@@ -58,7 +58,7 @@ MAIN_LINK = re.compile(re.escape(MAIN) + r"([\w./-]*)(#[\w-]+|\{\{[^}]*\}\}|[#{$
 # `{% set docs = "…/blob/main/X" %}`, then `{{ docs }}#anchor`
 SET_BASE = re.compile(r'{%-?\s*set\s+(\w+)\s*=\s*"https://' + re.escape(MAIN) + r'([\w./-]+)"')
 USE_BASE = re.compile(r"{{\s*(\w+)\s*}}#([\w-]+)")
-SETTING_DOCS = re.compile(r'\bdocs="([^"]+)"')  # a setting's "More in the docs"
+SETTING_DOCS = re.compile(r"""\bdocs=(["'])(.+?)\1""")  # "More in the docs"
 BARE = re.compile(r"(?<![\w/])(docs/[\w./-]+\.md#[\w-]+)")  # in a comment or message
 
 
@@ -130,8 +130,17 @@ def links(repo, name):
                         posixpath.dirname(name), path)) if path else name
                 yield number, target, path.rstrip("/"), anchor
         return
-    bases = {m[1]: m[2] for t in repo.values() for m in SET_BASE.finditer(t or "")}
+    yield from app_links(repo, name)
     for number, line in enumerate(text.split("\n"), 1):
+        for m in BARE.finditer(line):  # a mention in a comment or a message
+            path, _, anchor = m[1].partition("#")
+            yield number, m[0], path, anchor
+
+
+def app_links(repo, name):
+    """The same, for the links that code builds or carries."""
+    bases = {m[1]: m[2] for t in repo.values() for m in SET_BASE.finditer(t or "")}
+    for number, line in enumerate(repo[name].split("\n"), 1):
         for m in MAIN_LINK.finditer(line):
             path, rest = m[1].rstrip("./"), m[2] or ""
             if rest.startswith("#") and len(rest) > 1:
@@ -144,11 +153,8 @@ def links(repo, name):
             if m[1] in bases:  # not a link to a page of the app
                 yield number, m[0], bases[m[1]], m[2]
         for m in SETTING_DOCS.finditer(line):
-            path, _, anchor = m[1].partition("#")
+            path, _, anchor = m[2].partition("#")
             yield number, m[0], "docs/" + path, anchor
-        for m in BARE.finditer(line):
-            path, _, anchor = m[1].partition("#")
-            yield number, m[0], path, anchor
 
 
 def scanned(name):
@@ -170,12 +176,26 @@ def missing(repo, required):
             for a in names if (why := wrong(repo, path, a))]
 
 
+def unlisted(repo, required):
+    """The anchors that src/ links to and `required` does not have."""
+    return [f"{name}:{number}: {path}#{anchor}"
+            for name in sorted(repo)
+            if name.startswith("src/") and scanned(name) and not name.endswith(".md")
+            for number, _, path, anchor in app_links(repo, name)
+            if anchor and anchor not in required.get(path, ())]
+
+
 @pytest.fixture(scope="module")
 def repo():
-    """The files git tracks, or would: {path: text, or "" if not scanned}."""
-    names = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        cwd=ROOT, capture_output=True, check=True, text=True).stdout.split("\0")
+    """The files git tracks: {path: text, or "" if not scanned}."""
+    try:
+        r = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT,
+                           capture_output=True, text=True)
+    except FileNotFoundError:
+        pytest.skip("git is not installed, and these tests read its file list")
+    names = r.stdout.split("\0")
+    if r.returncode or "CHANGELOG.md" not in names:
+        pytest.skip("not a git checkout, and these tests read git's file list")
     out = {}
     for name in names:
         if name and (ROOT / name).is_file():
@@ -201,6 +221,13 @@ def test_links_resolve(repo):
 def test_anchors_that_released_images_link_to(repo):
     gone = missing(repo, REQUIRED)
     assert not gone, "released images link to these:\n" + "\n".join(gone)
+
+
+def test_every_app_anchor_is_required(repo):
+    new = unlisted(repo, REQUIRED)
+    assert not new, ("add these to REQUIRED in this file: released images read "
+                     "main's docs, so the anchor has to stay once a release "
+                     "links to it\n" + "\n".join(new))
 
 
 def test_the_app_links_are_found(repo):
@@ -231,6 +258,16 @@ def test_a_broken_link_or_anchor_is_caught():
     assert [(f, n) for f, n, _, _ in broken(repo)] == [
         ("README.md", 3), ("README.md", 4), ("src/a.html", 2),
         ("src/a.html", 4), ("src/b.py", 1), ("src/b.py", 2)]
+
+
+def test_an_app_anchor_that_is_not_required_is_caught():
+    repo = {"src/a.py": f'U = "https://{MAIN}docs/g.md#one"\n'
+                        "Value(docs='g.md#two')\n# docs/g.md#mentioned\n",
+            "src/a.html": f'{{% set d = "https://{MAIN}docs/g.md" %}}{{{{ d }}}}#three\n',
+            "scripts/a.sh": f"# https://{MAIN}docs/g.md#script\n"}
+    assert unlisted(repo, {}) == [
+        "src/a.html:1: docs/g.md#three", "src/a.py:1: docs/g.md#one",
+        "src/a.py:2: docs/g.md#two"]
 
 
 def test_a_removed_required_anchor_is_caught():
