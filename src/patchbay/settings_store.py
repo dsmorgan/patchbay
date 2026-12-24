@@ -2233,6 +2233,23 @@ def _typed(value: "str | Typed") -> Typed:
     return value if isinstance(value, Typed) else Typed(password=value)
 
 
+def login_goes(entered: "str | Typed | None", targets: list[list[str]],
+               was_for: list[list[str]] | None) -> list[list[str]]:
+    """The devices, of a login's `targets`, that its password goes to once
+    `entered` is saved: apply_logins encrypts it for these, and Settings asks
+    about the ones on the internet first (login_view.confirm_public, #673).
+    `was_for` is what the saved password went to, or None without one that
+    patchbay can read."""
+    if entered is None:
+        return []
+    t = _typed(entered)
+    if t.password is None:
+        return [x for x in was_for or () if x in targets]
+    if t.only is not None and was_for is not None:
+        return [x for x in targets if x in was_for or x[0] == t.only]
+    return targets
+
+
 def open_login(vault: Vault, name: str, sealed: str) -> tuple[list[list[str]], str]:
     """A login's password and the devices it was saved for, or KeyProblem."""
     return open_login_all(vault, name, sealed)[:2]
@@ -2306,18 +2323,14 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
                     out.append(_secret_line(name, "deleted"))
                 continue
             t = _typed(entered[name])
-            was_for, old_password, old_enable = [], None, None
+            was_for, old_password, old_enable = None, None, None
             if name in saved:
                 with contextlib.suppress(KeyProblem):
                     was_for, old_password, old_enable = open_login_all(vault, name, saved[name][0])
-            if t.password is not None:
-                password, going = check_login_part(t.password), targets
-                if t.only is not None and old_password is not None:
-                    going = [x for x in targets if x in was_for or x[0] == t.only]
-            elif old_password is not None:
-                password, going = old_password, [x for x in was_for if x in targets]
-            else:
+            if t.password is None and old_password is None:
                 continue        # an enable password alone goes nowhere
+            password = check_login_part(t.password) if t.password is not None else old_password
+            going = login_goes(t, targets, was_for)
             enable = (check_login_part(t.enable) if t.enable is not None
                       else None if t.drop_enable else old_enable)
             lines = typed_lines(name, Typed(t.password, t.enable))

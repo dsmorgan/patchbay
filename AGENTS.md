@@ -345,7 +345,10 @@ connection could read again. Never delete a `-journal` file.
   anything new needs the password again. `config_backup.py` is the one module
   that writes the managed engine's folder (`/run/patchbay/configs`), only
   for a managed, polled engine, and only over files that start with its mark;
-  `login_view.py` is the Settings section. The engine image's watcher
+  `login_view.py` is the Settings section. A password that newly goes to an internet
+  address takes a yes for it (#673): save logins from the web only through
+  `web._confirmed_public`, and decide where a password goes only in
+  `settings_store.login_goes`. The engine image's watcher
   (`images/config-backup/watch.sh`) picks up each change.
 - **Config history from the engine's files** (#357): the config that
   `config_backup.py` writes turns Oxidized's web listener off, and

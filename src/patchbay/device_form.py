@@ -38,8 +38,9 @@ that you picked). "Another" main field is one that the page didn't settle:
           address stays when DNS gives none at all.
 
 A neighbor's row has no main field: its Address is one, or else its Name, and a
-row without both is looked up, never sent. A main field that you emptied is an
-error, not a row.
+row without both is looked up, never sent. If its Address can't be used, the error
+shows it in both fields, with a marker of its own (`TYPO`), and the field that you
+correct counts. A main field that you emptied is an error, not a row.
 
 So nothing is sent after a question that you didn't answer. A question has no
 marker, so its main field is "another" one, and the only SEND left is for an
@@ -67,6 +68,7 @@ from .settings_store import ipaddress_text
 
 SETTLED, FILLED = "settled", "filled_name"
 MARKERS = (SETTLED, FILLED)
+TYPO = "!"      # `settled`, on the error about a row's Address
 WANTED = "Enter a hostname, such as core1.example.net, or an IP address."
 ASCII_ONLY = ("patchbay takes a hostname only in ASCII letters. For a name with other letters, "
               "enter its encoded form, which starts with xn--.")
@@ -125,12 +127,22 @@ def settle(posted: Mapping[str, str]) -> Settled:
     f = {**dict.fromkeys(("host", "name", "address", "pick", *MARKERS), ""), **posted}
     use, looking = f.pop("use", ""), bool(f.pop("do", ""))
     mark, f[SETTLED] = f[SETTLED], ""       # until a page settles the form again
-    main, _, last = mark.partition(" ")
     for k in ("address", "pick"):
         f[k] = _ip(f[k]) or f[k]
     if "host" not in posted:                # a neighbor's row
         looking = looking or not (f["name"] and _ip(f["address"]))
-        f |= {"host": f["address"] or f["name"], "address": _ip(f["address"]) or ""}
+        if f["address"] and not _usable(f["address"]):
+            f["host"], mark = f["address"], TYPO
+        else:
+            f |= {"host": f["address"] or f["name"], "address": _ip(f["address"]) or ""}
+    if mark == TYPO:                        # the field that you corrected counts
+        typo, mark = f["address"] or f["host"], ""
+        for k in ("host", "address"):
+            f[k] = f[k] if _usable(f[k]) else ""
+        if not (f["host"] or f["address"]):
+            return Settled({**f, "host": typo, "address": typo, SETTLED: TYPO}, error=_unusable(typo))
+        f["host"] = f["host"] or f["address"]
+    main, _, last = mark.partition(" ")
     if use:
         looking = True
         f |= {"pick": "", "address": _ip(use) or ""}

@@ -235,6 +235,27 @@ def test_an_address_that_no_device_has_is_refused_without_a_box(engine, signed_i
         assert tried(engine) == [] and not b.form.boxes
 
 
+@pytest.mark.parametrize("typo", ["192.0.2.999", "192.0.2. 9", "224.0.0.5"])
+@pytest.mark.parametrize("where", ["address", "host"])
+def test_a_rows_mistyped_address_takes_one_correction(engine, signed_in, start, typo, where):
+    b = Browser(signed_in, seeded_page(signed_in, "core1"), "core1").press(address=typo)
+    assert b.status == 400 and b.shows() == (typo, "core1", typo)
+    b.press()                                   # as it was: the same error, and both fields again
+    assert b.status == 400 and b.shows() == (typo, "core1", typo) and tried(engine) == []
+    b.press(**{where: "192.0.2.9"})
+    assert tried(engine) == [("core1", "192.0.2.9")]
+
+
+def test_a_rows_two_corrections_that_differ_are_a_question(engine, signed_in, start):
+    page = seeded_page(signed_in, "core1")
+    b = Browser(signed_in, page, "core1").press(address="192.0.2.999")
+    b.press(host="192.0.2.8", address="192.0.2.9")
+    assert b.asks and b.press().asks and tried(engine) == []
+    b = Browser(signed_in, page, "core1").press(address="192.0.2.999")
+    b.press(address="sw2")
+    assert b.shows() == ("sw2", "core1", "192.0.2.20") and tried(engine) == []
+
+
 # --- the page: where it starts ----------------------------------------------------------------
 
 def test_the_page_starts_in_the_next_thing_to_fill_in(engine, signed_in, start, internet, monkeypatch):
@@ -259,6 +280,7 @@ HOSTS = ("sw1.example.net", "sw2", "sw2", "two.example.net", "two.example.net", 
 ADDRESSES = ("192.0.2.20", "192.0.2.30", "192.0.2.66", "192.0.2.99", "192.0.2.99", "192.0.2.99",
              "sw2", "224.0.0.5", "192.0.2.999", "")
 NAMES = ("closet", "sw2", "192.0.2.66", "")
+UNUSABLE = ("224.0.0.5", "192.0.2.999", "not a name")
 
 
 def is_ip(text):
@@ -273,6 +295,9 @@ def meant(kind, was, now):
     if kind == "row":
         return now["address"] if is_ip(now["address"]) else None
     host, address, pick = now["host"], now["address"], now.get("pick", "")
+    if kind == "typo":          # a row's Address that can't be used, in both fields
+        said = {v for v in (host, address) if v and v not in UNUSABLE}
+        return said.pop() if len(said) == 1 and is_ip(min(said)) else None
     if kind == "settled" and "host" not in changed:
         # the page showed this main field's address, and what they changed since is later
         later = {now[k] for k in ("address", "pick") if k in changed and now[k]}
@@ -318,8 +343,8 @@ def walk(client, engine, first, rng, down):
             yield f"sent an address that nobody meant, from a {kind} page", log
         name = now.get("name", "")
         filled = kind == "settled" and "name" not in edits and is_ip(now["host"])
-        if (not sent and not button and address and name and not filled and kind in ("row", "settled")
-                and "host" not in edits and name != "192.0.2.66"):
+        if (not sent and not button and address and name and not filled and (
+                kind == "typo" or kind in ("row", "settled") and "host" not in edits) and name != "192.0.2.66"):
             yield "asked again about a plain edit", log
         form = forms(r.text, PATH)[0]
         shown = {k: form.fields.get(k, "") for k in ("host", "address")}
@@ -329,7 +354,8 @@ def walk(client, engine, first, rng, down):
             kind = "question"
         elif "Nothing was saved" in r.text and "Name says" not in r.text:
             # what the page showed holds only while its main field is there
-            kind = "settled" if kind == "settled" and "host" not in edits else "error"
+            kind = ("settled" if kind == "settled" and "host" not in edits else
+                    "typo" if kind in ("row", "typo") else "error")
         elif "address" not in form.fields:
             kind = "first"
         else:
