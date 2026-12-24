@@ -46,7 +46,7 @@ from .attention import (CATEGORIES, DEVICE_ROLES, default_routes, device_dot, de
                         PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_size, human_speed, ip_sort_key, ipam_link,
-                        link_speed_bps, poll_age, source_ages, speed_tier, worst_count)
+                        link_speed_bps, other_devices, poll_age, source_ages, speed_tier, worst_count)
 from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
                      stored_settings)
 from .place import device_label, unmanaged_label
@@ -639,6 +639,7 @@ def dashboard(request: Request):
         # vms_by_host groups by devices.parent for the folded-in VM table;
         # orphan_vms is a parent that isn't a hypervisor on this page, so a
         # guest never silently disappears.
+        others = other_devices(conn)
         hyp_names = {h["name"] for h in hypervisors}
         vms_by_host: dict[str, list] = {}
         orphan_vms: list = []
@@ -696,7 +697,7 @@ def dashboard(request: Request):
         from .collectors import available
 
         onboarding = None
-        if not (fabric or aps or hypervisors):
+        if not (fabric or aps or hypervisors or others or orphan_vms):
             configured = sorted(available(settings))
             onboarding = {
                 "configured": configured,
@@ -707,7 +708,7 @@ def dashboard(request: Request):
         return templates.TemplateResponse(request, "dashboard.html", {
             "gateways": gateways, "fabric": fabric, "aps": aps,
             "hypervisors": hypervisors, "vms_by_host": vms_by_host,
-            "orphan_vms": orphan_vms,
+            "orphan_vms": orphan_vms, "others": others,
             # every address of each guest, behind its "+N" (#579)
             "guest_addrs": addresses.for_guests(
                 conn, [*orphan_vms, *(v for vs in vms_by_host.values() for v in vs)]),
@@ -1461,7 +1462,14 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         "SELECT * FROM gateways WHERE name LIKE 'WAN%' "
         "AND COALESCE(address, '') NOT LIKE 'fe80%' "
         "AND last_seen >= ? ORDER BY name", (db.now() - DEVICE_STALE_S,)).fetchall()
-    fw = next((d for d in devs if d["role"] == "firewall"), None)
+    # the one with the way out, when a source says, then one whose source wrote
+    # these gateways, then a stated role before one worked out from LibreNMS
+    # (#681), then the first by name
+    exits = {d["device"] for d in default_routes(conn)}
+    reporters = {g["source"] for g in gws}
+    fw = min((dict(d) for d in devs if d["role"] == "firewall"),
+             key=lambda d: (d["name"] not in exits, d["source"] not in reporters,
+                            bool(d.get("role_guess")), d["name"]), default=None)
     on_map = {d["name"] for d in devs}
     # provider index -> the ports it lands on
     landings: dict[int, list[tuple[str, str]]] = {}
@@ -1874,6 +1882,8 @@ def topology(request: Request):
             "graph_json": topology_json(graph),
             "shortcuts_json": _script_safe_json(links and links.topology(graph)),
             "peak_ready": graph["peak_ready"],
+            # what an empty map says: nothing read yet, or nothing to place
+            "unplaced": 0 if graph["nodes"] else len(other_devices(conn)),
             **link_sources.read(conn).for_map(conn),
         })
     finally:

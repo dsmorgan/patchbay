@@ -277,7 +277,7 @@
 
 <div class="mapwrap">
 <svg id="topo"></svg>
-<p class="mapempty" id="topoempty" hidden>No devices yet. The map fills in after patchbay reads a data source.</p>
+<p class="mapempty" id="topoempty" hidden>{% if unplaced %}<span>No network devices yet. patchbay read {{ unplaced | counted("device") }} that it can't place on the map: see <a href="/#other">Overview</a>.</span>{% else %}No devices yet. The map fills in after patchbay reads a data source.{% endif %}</p>
 {# node detail panel (#45): what the graph already knows about a node,
    without leaving the map — name, role, status and age, addresses, links
    with their ports. Read-only; the device page is one link away. Works

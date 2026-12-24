@@ -625,11 +625,17 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
     fresh_t = max((r for r in [primary, *rest] if r["temperature"] is not None),
                   key=lambda r: r["last_seen"] or 0, default=None)
     merged["temperature"] = fresh_t["temperature"] if fresh_t is not None else None
-    # role: prefer any network role over 'vm'/None
-    for r in rest:
-        if (merged.get("role") not in NETWORK_ROLES) and r["role"]:
-            if r["role"] in NETWORK_ROLES or not merged.get("role"):
-                merged["role"] = r["role"]
+    # role: prefer any network role over 'vm'/None, and one that a source
+    # stated over one that LibreNMS's type only suggests (#681)
+    roles = [r for r in rows if r["role"]]
+    stated = [r for r in roles if not r["role_guess"]]
+    r = next((r for r in stated if r["role"] in NETWORK_ROLES), None)
+    if r is None and all(s["role"] in db.WEAK_ROLES for s in stated):
+        r = next((r for r in roles if r["role_guess"]), None)
+    if r is None:
+        r = next(iter(stated), None)
+    merged["role"], merged["role_guess"] = (
+        (r["role"], r["role_guess"]) if r is not None else (None, None))
 
     # retire duplicates first — one of them may already hold the canonical name
     for r in rest:
@@ -695,11 +701,11 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
         conn.execute("DELETE FROM interfaces WHERE device_id=?", (r["id"],))
         conn.execute("DELETE FROM devices WHERE id=?", (r["id"],))
     conn.execute(
-        "UPDATE devices SET name=?, mgmt_ip=?, vendor=?, model=?, os=?, role=?, "
+        "UPDATE devices SET name=?, mgmt_ip=?, vendor=?, model=?, os=?, role=?, role_guess=?, "
         "status=?, parent=?, serial=?, cpus=?, mem_bytes=?, "
         "temperature=COALESCE(?, temperature), last_seen=? WHERE id=?",
         (canon, merged.get("mgmt_ip"), merged.get("vendor"), merged.get("model"),
-         merged.get("os"), merged.get("role"), merged.get("status"),
+         merged.get("os"), merged.get("role"), merged.get("role_guess"), merged.get("status"),
          merged.get("parent"), merged.get("serial"), merged.get("cpus"),
          merged.get("mem_bytes"), merged.get("temperature"),
          max((r["last_seen"] or 0) for r in rows), primary["id"]),
@@ -2663,6 +2669,7 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     for key, rows in groups.items():
         _merge_group(conn, rows, key, kinds)
     _rename_refs(conn)
+    db.drop_doubled_roles(conn)     # before anything below reads a role
     _demote_kernel_link_ends(conn)
     _fuse_links(conn)
     _fill_single_port_links(conn)

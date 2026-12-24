@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 
+from ..attention import DOWN_BEFORE_ROLE
 from ..config import Settings
 from .. import db, limits, passed_on, source_kinds
 from ..ports import link_rate, rated_speed
@@ -111,7 +112,55 @@ def _current_fdb(fdb: list[dict], vlan_num: dict[Any, int],
             for e, vid, at in rows if not old(e, vid, at)]
 
 
-OS_ROLE = {"ironware": "switch", "netgear": "switch", "freebsd": "firewall"}
+# LibreNMS's device type -> the role it suggests (#681). LibreNMS takes the
+# type from the OS's definition until someone edits it on the device. Any other
+# type (server, storage, power, printer, ...) gives no role: those are hosts,
+# and stay where the MAC tables place them. `router` and `switch` aren't
+# LibreNMS's own types: a site can add them to its `device_types` setting, for
+# the device's edit page. Only that page makes a type stay. One set through the
+# API lasts until the next discovery.
+TYPE_ROLE = {"network": "switch", "firewall": "firewall", "wireless": "ap",
+             "router": "router", "switch": "switch"}
+
+# The operating systems whose type says too little: os -> (the type in
+# LibreNMS's definition, the role or None). An entry counts only while the
+# device has that type, or none yet. Another type is the operator's edit,
+# and wins.
+#
+# `network` covers switches and routers alike. An OS is a router's only if it
+# runs on nothing else worth the name. One that runs on both (IOS, IOS-XE,
+# Junos, ArubaOS-CX) stays a switch: a router drawn as a switch still has its
+# ports, cables, and hosts, but a switch drawn as a router loses the hosts.
+OS_ROLE: dict[str, tuple[str, str | None]] = {
+    "ironware": ("network", "switch"),
+    "netgear": ("network", "switch"),
+    # OPNsense and pfSense answer as plain FreeBSD without their SNMP plugin
+    "freebsd": ("server", "firewall"),
+    **dict.fromkeys(("asuswrt-merlin", "dd-wrt", "edgeos", "freshtomato", "iosxr",
+                     "keeneticos", "openwrt", "routeros", "tomato", "vyatta", "vyos"),
+                    ("network", "router")),
+    # mail and web gateways, sandboxes, and sign-in servers that LibreNMS files
+    # under firewall
+    **dict.fromkeys(("barracudaspamfirewall", "barracudawafirewall",
+                     "fortiauthenticator", "fortimail", "fortisandbox", "fortivoice",
+                     "fortiweb", "mcafeewebgateway", "skyhighwebprotect"),
+                    ("firewall", None)),
+}
+
+# MikroTik's switches run RouterOS too, and only their model says so
+ROUTEROS_SWITCH = re.compile(r"^(RB)?C[RS]S\d", re.I)
+
+
+def device_role(d: dict) -> str | None:
+    """The role that LibreNMS's listing suggests for a device, or None."""
+    os_ = str(d.get("os") or "").strip().lower()
+    kind = str(d.get("type") or "").strip().lower()
+    known = OS_ROLE.get(os_)
+    if known is None or kind not in ("", known[0]):
+        return TYPE_ROLE.get(kind)
+    if os_ == "routeros" and ROUTEROS_SWITCH.match(str(d.get("hardware") or "")):
+        return "switch"
+    return known[1]
 
 # SNMP sysDescr values that don't match the real product name.  LibreNMS stores
 # sysDescr as `hardware`; correct the known wrong values at ingestion.
@@ -123,6 +172,69 @@ HARDWARE_ALIASES: dict[str, str] = {
 # a placeholder, not a model: kept, it would outrank a hypervisor's real
 # model in a merge (a monitoring source ranks first, source_kinds.KINDS)
 HARDWARE_JUNK = {"amd64", "x86_64", "i386", "generic"}
+
+
+class _Roles:
+    """One collection's roles, and the devices that got their first one (#681).
+    A device that patchbay already had, and that nothing alerted on for want of
+    a role, must not raise what happened before: `settle` keeps the ones that
+    were down off device-down until they come up, and forgets the cables that
+    were already gone."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        from ..normalize import NETWORK_ROLES, stored_name_resolver
+
+        self.conn = conn
+        self.network = NETWORK_ROLES
+        self.stored = stored_name_resolver(conn)
+        self.stated = db.stated_at(conn)
+        self.had: dict[str, bool] = {}   # stored name -> had a network role
+        self.first: set[str] = set()
+        self.down: set[str] = set()
+        try:
+            self.waiting = set(json.loads(db.get_state(conn, DOWN_BEFORE_ROLE) or "[]"))
+        except (TypeError, ValueError):
+            self.waiting = set()
+
+    def _role(self, name: str) -> sqlite3.Row | None:
+        # the stored name's row has the role that counts; before the first
+        # merge there is only the collector's own
+        for n in (self.stored(name), name):
+            row = self.conn.execute("SELECT role FROM devices WHERE name = ?", (n,)).fetchone()
+            if row is not None:
+                return row
+        return None
+
+    def before(self, name: str) -> None:
+        """Call before the device is written."""
+        row = self._role(name)
+        if row is not None:
+            self.had.setdefault(self.stored(name), row["role"] in self.network)
+
+    def set(self, name: str, role: str | None, status: str, mgmt_ip: str | None) -> None:
+        from ..normalize import canonical_name
+
+        stored = self.stored(name)
+        names = {name, canonical_name(name), stored}
+        if db.shown_elsewhere(self.stated, mgmt_ip, names):
+            role = None
+        db.guess_role(self.conn, names=names, role=role)
+        row = self._role(name)
+        if row is None or row["role"] not in self.network:
+            return
+        if self.had.get(stored) is False:
+            self.first.add(stored)
+        if status == "down":
+            self.down.add(stored)
+
+    def settle(self) -> None:
+        """Call after the links are written."""
+        from .. import known_cables
+
+        if self.first:
+            known_cables.forget_unstated(self.conn, self.first)
+        db.set_state(self.conn, DOWN_BEFORE_ROLE,
+                     json.dumps(sorted(self.down & (self.waiting | self.first))))
 
 
 def _withdraw_legacy_vendor(conn: sqlite3.Connection, name: str,
@@ -680,21 +792,24 @@ class LibreNmsCollector:
         port_map: dict[int, tuple[str, str]] = {}  # port_id -> (device, ifName)
         aliases = {a.lower(): c for a, c in conn.execute(
             "SELECT alias, canonical FROM aliases")}
+        roles = _Roles(conn)
         for d in devices:
             name = d.get("sysName") or d.get("hostname")
             if not name:
                 continue
             _withdraw_legacy_vendor(conn, name, d.get("hardware"), aliases)
             status = "disabled" if d.get("disabled") else ("up" if d.get("status") else "down")
+            roles.before(name)
+            mgmt_ip = d.get("ip") or d.get("overwrite_ip")
             dev_id = db.upsert_device(
                 conn, name=name, source=NAME,
-                mgmt_ip=d.get("ip") or d.get("overwrite_ip"),
+                mgmt_ip=mgmt_ip,
                 model=hardware_model(d.get("hardware")),
                 os=d.get("os"),
-                role=OS_ROLE.get(d.get("os")),
                 serial=(d.get("serial") or None),
                 status=status,
             )
+            roles.set(name, device_role(d), status, mgmt_ip)
             id_to_name[d["device_id"]] = name
             n_devices += 1
             polled = _last_polled(d.get("last_polled"))
@@ -830,6 +945,7 @@ class LibreNmsCollector:
             # the links below bring back any that a switch still reports
             db.retire_devices(conn, source=NAME, keep=[
                 n for d in devices if (n := d.get("sysName") or d.get("hostname"))])
+            db.drop_guessed_roles(conn, keep=list(id_to_name.values()))
 
         links = fetched["links"]
         db.save_raw(conn, source=NAME, endpoint="resources/links", payload=links)
@@ -863,6 +979,7 @@ class LibreNmsCollector:
             n_links += 1
         # which protocol heard each: a switch can pass CDP on (#678)
         passed_on.save(conn, heard)
+        roles.settle()
         vlans = fetched["vlans"]
         db.save_raw(conn, source=NAME, endpoint="resources/vlans", payload=vlans)
         found = [(dev, vid, v.get("vlan_name")) for v in vlans

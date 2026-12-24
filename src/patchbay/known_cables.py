@@ -135,6 +135,21 @@ def forget(conn: sqlite3.Connection, ends: Ends) -> None:
     _delete(conn, ends)
 
 
+def forget_unstated(conn: sqlite3.Connection, devices: set[str]) -> None:
+    """Drop the records of `devices` that nothing states now (#681). They just
+    got an infrastructure role, which holds a record past its link row: without
+    this, each cable pulled in the last `retain_days`, silent until now, would
+    alert at once."""
+    from .normalize import stored_name_resolver
+
+    name = stored_name_resolver(conn)
+    current = {ends_of(name(a[0]), a[1], name(b[0]), b[1]) for a, b in stated(conn)}
+    for r in conn.execute("SELECT * FROM known_cables").fetchall():
+        ends = ends_of(r["a_device"], r["a_interface"], r["b_device"], r["b_interface"])
+        if ends not in current and (ends[0][0] in devices or ends[1][0] in devices):
+            _delete(conn, ends)
+
+
 def _delete(conn: sqlite3.Connection, ends: Ends) -> None:
     conn.execute("DELETE FROM known_cables WHERE a_device = ? AND a_interface = ? "
                  "AND b_device = ? AND b_interface = ?", (*ends[0], *ends[1]))

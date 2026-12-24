@@ -182,7 +182,7 @@ request with tests, the way a new collector is.
 
 | rule | category | default severity | fires when | parameters |
 |---|---|---|---|---|
-| device down | `device` | crit | a device in a watched role reports a down state, or goes stale | roles (default: switch, ap, firewall, router, hypervisor); `for` (default 1 poll) |
+| device down | `device` | crit | a device in a watched role reports a down state, or goes stale; one that was already down when it first got a role waits until it has been up (#681) | roles (default: switch, ap, firewall, router, hypervisor); `for` (default 1 poll) |
 | link down | `link` | warn | a port that carries a stated link (lldp, unifi, declared) is oper down and its device is up | `for` (default 1) |
 | gateway degraded | `gateway` | crit when down, warn on loss | `gateways.status` is not up, or loss exceeds a percentage | loss threshold (default 5 %) |
 | expected tunnel missing | `tunnel` | warn | a tunnel declared expected is absent or not up | the expected list lives on the alerts page as declarations (device, type, name), never keys |

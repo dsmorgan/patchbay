@@ -165,7 +165,38 @@
 
 {% endif %}
 
+{% if others %}
+{# hosts and gear with no card (#681): said, so that nothing monitored is
+   missing without a word. Closed while there are cards to look at. #}
+<details class="others" id="other"{% if not (fabric or aps or hypervisors) %} open{% endif %}>
+  <summary><h2>Other monitored devices <span class="muted">({{ others | length }})</span></h2></summary>
+  <p class="muted">Servers, storage, printers, devices that patchbay can't
+  place, and the second record of a device that another source shows under a different
+  name. They raise no alert when they go down, and the count of devices in the menu
+  leaves them out. If one is a switch, router, firewall, or access point, set its
+  <strong>Type</strong> in LibreNMS to network, firewall, or wireless. The next poll
+  adds it to this page and the map.</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Device</th><th>IP</th><th>Hardware</th><th>OS</th><th>State</th></tr>
+    {% for d in others %}
+    <tr>
+      <td><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></td>
+      <td class="mono">{{ d.mgmt_ip or '-' }}</td>
+      <td class="muted">{{ d | hw or '-' }}</td>
+      <td class="muted">{{ d.os or '-' }}</td>
+      <td>{{ d | status_word }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+</details>
+{% endif %}
+
 <style>
+  .others summary { cursor: pointer; }
+  .others summary h2 { display: inline-block; }
+  .others p { max-width: 78ch; }
   /* aggregate-view entry links ride the section headings (#26) */
   h2 .agg { font-size: 0.72rem; font-weight: 400; letter-spacing: 0.02em;
             text-transform: none; margin-left: 0.7rem; }
