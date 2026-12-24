@@ -49,6 +49,34 @@ def test_the_shipped_notes_are_valid():
     assert notes and all(release.parse(n["release"]) for n in notes)
 
 
+def test_only_notes_that_an_upgrade_can_cross_ship():
+    assert all(release.parse(n["release"]) > release.FLOOR for n in un.load())
+
+
+def test_what_0_49_0_stored_on_ops_stays_as_it_was(tmp_path, monkeypatch):
+    """Its notes don't ship any more (#441), but an item that hid itself stays
+    hidden, one that showed stays, and you can dismiss it."""
+    path = str(tmp_path / "a.db")
+    start(path, "0.49.0", monkeypatch)
+    # every check that a note of 0.49.0 or 0.50.0 names
+    old = {"update_check_on", "managed_monitor", "managed_config_backup", "adoptable",
+           "oxidized_entry_managed", "default_session_lifetime", "opnsense_source"}
+    assert old < set(un.CHECKS)
+    with db.connect(path) as conn:
+        for name in old:
+            review.add(conn, f"upgrade-note:{name}", "confirm", name, "b", "0.38.0", name)
+        review.add(conn, "upgrade-note:file-modes", "confirm", "Modes", "b", "0.35.0")
+    nothing = type("Settings", (), {"update_check": False})()
+    before = titles(path, nothing)
+    start(path, "0.52.0", monkeypatch)
+    assert titles(path, nothing) == before and "Modes" in before
+    assert "update_check_on" not in before and "opnsense_source" not in before
+    with db.connect(path) as conn:
+        for item in review.active(conn):
+            assert review.dismiss(conn, item["id"])
+    assert titles(path) == []
+
+
 def test_bad_notes_are_refused():
     base = {"id": "x", "release": "1.0.0", "kind": "confirm", "title": "t", "body": "b"}
     for bad in ({**base, "kind": "other"}, {**base, "release": "soon"},
@@ -195,17 +223,12 @@ def test_ops_choose_starts_the_behavior(ops):
     assert "Leave off" not in client.get("/ops").text
 
 
-def test_the_shipped_update_check_note_follows_the_setting(clean_env, tmp_path, monkeypatch):
+def test_the_update_check_note_follows_the_setting(clean_env, tmp_path):
     path = str(tmp_path / "x.db")
     clean_env.setenv("PATCHBAY_DB", path)
-    # the shipped note, which 0.35.0 brought, as if a release after the floor did
-    note = next(n for n in un.load() if n.get("applies") == "update_check_on")
-    monkeypatch.setattr(un, "load", lambda: ({**note, "release": "0.51.0"},))
-    start(path, "0.50.0", monkeypatch)
-    start(path, "0.51.0", monkeypatch)
     check = un.CHECKS["update_check_on"]
     with db.connect(path) as conn:
-        assert any(i["applies"] == "update_check_on" for i in review.active(conn))
+        db.init(conn)
         s = load_settings()
         assert check(conn, s) is True
         assert check(conn, type("S", (), {"update_check": False})()) is False
