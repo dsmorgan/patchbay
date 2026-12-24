@@ -33,6 +33,12 @@ from . import config_backup, config_repo, host_keys
 # How long a device that the engine just got, or got again after a change,
 # may take to run before that counts as trouble: Oxidized's own interval
 GRACE_S = 3600
+# how long after the engine got a device's line, with no run of it ended, before
+# patchbay says that it is slow (#699): a normal run takes well under this
+SLOW_S = 120
+# Oxidized's `timelimit`, which patchbay's config leaves as it is: a run that it
+# stopped began this long before it ended
+RUN_LIMIT_S = 300
 
 OK, FIRST, AGAIN, WAITING, FAILED = "ok", "first", "again", "waiting", "failed"
 
@@ -69,7 +75,8 @@ def reason(status: str, error: str = "", hint: str = "", login: str = "",
     never guessed."""
     named = f"the login {login}" if login else "its login"
     if status == "timelimit":       # Oxidized keeps an older error beside it
-        return Reason("timeout", "the backup took too long, and the engine stopped it")
+        return Reason("timeout", "the backup took too long, and the engine stopped it",
+                      "Its model may be wrong, or the device may be very slow.", "device")
     if hint == "login" or error == "Net::SSH::AuthenticationFailed":
         return Reason("login", f"the device refused {named}",
                       "Check its user name and password, and that the device accepts a "
@@ -117,6 +124,11 @@ def reason(status: str, error: str = "", hint: str = "", login: str = "",
                       "It didn't say which. The engine's log has more.")
     return Reason("unknown", "the backup failed, and the engine didn't say why",
                   "The engine's log has more.")
+
+
+# not a failure yet: a run that hasn't ended says nothing (#699)
+SLOW = Reason("model", "the backup is taking longer than usual",
+              "Its model may be wrong, though a slow device can take this long too.", "device")
 
 
 @dataclass(frozen=True)
@@ -188,6 +200,14 @@ def one(name: str, run: config_repo.Run | None, key: host_keys.Device | None = N
         href, fix = (links or {}).get(why.fix, ("", ""))
         return State(name, state, why, end, href, fix)
 
+    def pending(state: str) -> State:
+        """No run of the line that the engine has now has ended: say so
+        sooner than GRACE_S when it takes long. An engine image that doesn't
+        say `listed` may not have the device at all."""
+        if listed is not None and now - max(listed, written or 0) >= SLOW_S:
+            return told(state, SLOW)
+        return State(name, state, end=end)
+
     if key is not None and key.state in KEYS:
         return told(WAITING, KEYS[key.state])
     if run is None or run.status == "never":
@@ -196,7 +216,7 @@ def one(name: str, run: config_repo.Run | None, key: host_keys.Device | None = N
             return told(WAITING, Reason(
                 "unknown", "the engine hasn't tried it in over an hour",
                 "The engine's log may say why."))
-        return State(name, FIRST)
+        return pending(FIRST)
     if run.status == "success":
         return State(name, OK, end=end)
     if key is not None and key.state == "forgetting":    # then the engine tries it again
@@ -204,8 +224,11 @@ def one(name: str, run: config_repo.Run | None, key: host_keys.Device | None = N
     # the engine put a changed login, model, or address in Oxidized's list
     # after that run, so the run says nothing about it. An engine image from
     # before #682 doesn't say, and tries again at its next round.
-    if listed is not None and (end is None or end <= listed) and now - listed < GRACE_S:
-        return State(name, AGAIN, end=end)
+    # A run that the engine stopped for its time began long before it ended,
+    # so it may have begun before the change too.
+    began = end - RUN_LIMIT_S if end is not None and run.status == "timelimit" else end
+    if listed is not None and (began is None or began <= listed) and now - listed < GRACE_S:
+        return pending(AGAIN)
     return told(FAILED, reason(run.status, run.error, run.hint, login, enable))
 
 

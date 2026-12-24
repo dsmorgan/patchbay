@@ -10,6 +10,7 @@
     {% set why = b.state.why %}
     {% if name in (older or []) %}{% elif why and logins.editable and why.kind == "enable" %}Correct the enable password below, under <b>Edit the login {{ b.login }}</b>, or change the model.
     {% elif why and logins.editable and why.fix == "login" %}Correct it below, under <b>Edit the login {{ b.login }}</b>.
+    {% elif why and logins.editable and why.fix == "device" and not b.state.bad %}If the model is wrong, change it below.
     {% elif why and logins.editable and why.fix == "device" %}Change the model below{% if "enable password" in why.more %}, or add an enable password under <b>Edit the login {{ b.login }}</b>{% endif %}.
     {% elif b.state.href %}<a href="{{ b.state.href }}">{{ b.state.fix }}</a>{% endif %}</li>
   {% endfor %}

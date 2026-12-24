@@ -148,7 +148,8 @@ here, and everything on these screens is on Settings too.</p>
     (<a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#ssh-host-keys">SSH host keys</a>).</p>
   {% endif %}
   {# a model that may be wrong, corrected here (#677): the save keeps the login, and takes no password #}
-  {% for name, b in logins.by_device.items() if b.state and b.state.why and name in refused | map(attribute="name") and (b.state.why.fix == "device" or b.state.why.kind == "enable") %}
+  {% set slow = stands | rejectattr("bad") | selectattr("why") | list %}
+  {% for name, b in logins.by_device.items() if b.state and b.state.why and name in (refused + slow) | map(attribute="name") and (b.state.why.fix == "device" or b.state.why.kind == "enable") %}
   {% set mine = typed if part == "login" and login_for == name and typed else none %}
   <details class="adder" data-fix="{{ name }}" open><summary class="go">Change the model of {{ name }}</summary>
   <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off">
