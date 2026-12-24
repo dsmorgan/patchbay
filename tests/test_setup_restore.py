@@ -678,7 +678,7 @@ def test_the_key_is_checked_and_written_whole(tmp_path):
 
 
 def test_the_engine_state_names_match_the_device_module():
-    assert setup_restore.ENGINE_STATE == (devices.STATE_KEY, devices.BUSY_KEY)
+    assert db.ENGINE_STATE == (devices.STATE_KEY, devices.BUSY_KEY)
 
 
 # --- an upload holds nothing until its code is right (security review of #360) ---------------

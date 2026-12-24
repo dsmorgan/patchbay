@@ -512,8 +512,6 @@ def _backups(v: Mapping[str, Any]) -> dict[str, Any]:
         return _state("last backup failed", 1, "warn")
     if b.get("mode") == "off":
         return _state("scheduled backups off", 1, "warn")
-    if b.get("mode") == "waiting":
-        return _state("waiting for your choice on Ops", 1, "warn")
     if b.get("tried"):
         return _state(f"last backup {b.get('ago_text')} ago", 0, "ok")
     return _state("daily backups on")

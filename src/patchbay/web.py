@@ -2484,7 +2484,7 @@ def _backup_now_view(conn: sqlite3.Connection, settings, env, asked: str | None)
     password = _password_in_backup(conn, env)
     return {"signed_in": sources.signed_in(env), "newest": newest, "dir": folder,
             "password": password, "env_password": settings.auth_mode == "password" and not password,
-            "mode": scheduled_backup.mode(conn, settings), "problem": BACKUP_NOTES.get(asked or ""),
+            "mode": scheduled_backup.mode(settings), "problem": BACKUP_NOTES.get(asked or ""),
             "made": asked == "done" and bool(newest) and newest["kind"] == "on-demand"}
 
 

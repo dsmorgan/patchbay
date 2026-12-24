@@ -1577,13 +1577,12 @@ holds `compose.yaml`.
 patchbay backs up its database every day, so you need no cron job. The poller
 writes `scheduled-<UTC time>.db` into `data/backups/` at 03:00 in the container's
 `TZ`, keeps the newest seven, and never removes a backup that an upgrade took,
-one that **Back up now** made, or one that you wrote with `patchbay backup`. A new install has it on. On an
-upgraded install, **Ops** asks "Turn on scheduled backups?" first. **Settings**,
-under **Backups**, sets the time and the number to keep, shows when the last
-backup ran and how big it was, and, when you sign in, links to **Download a
-backup**. A failed backup shows on **Settings** and **Ops**, and the next try
-comes an hour later. [Scheduled backups](configuration.md#scheduled-backups) has
-the details.
+one that **Back up now** made, or one that you wrote with `patchbay backup`. It is on
+unless you turn it off. **Settings**, under **Backups**, sets the time and the
+number to keep, shows when the last backup ran and how big it was, and, when you
+sign in, links to **Download a backup**. A failed backup, or one skipped because the disk is almost full, shows on
+**Settings** and **Ops**, and the next try comes an hour later.
+[Scheduled backups](configuration.md#scheduled-backups) has the details.
 
 A scheduled backup is a file in the `data` volume, beside the database, so
 losing that volume loses both. Keep a copy on another machine: use **Download a
@@ -1660,6 +1659,11 @@ restored database has mode 600, the leftover `-wal`, `-shm`, and `-journal`
 files and `patchbay.db.migrating` are gone, and the key file stays as it is.
 The command runs on a database that the running release refuses to start on
 ([When patchbay refuses](#when-patchbay-refuses)).
+
+What the backup says about the engines, such as why the monitoring engine
+refused a device, is from before the restore, so the command clears it.
+**Settings** shows those devices as not checked until the next poll. A restore on
+the setup page does the same.
 
 The restore keeps the sign-in state of the database that it replaces: the
 stored password (so a restore never brings back a password that you have since
@@ -1876,7 +1880,10 @@ upgrade of a database from before 0.35.0.
 
 If the clock is behind the newest backup's time, the name takes the second after it, so the
 names sort in the order the backups were taken. patchbay keeps the last three
-of these after a migration succeeds, and removes older ones. It counts the
+of these after a migration succeeds, and removes older ones. It also keeps the
+newest one from before a minor upgrade, such as 1.3.2 to 1.4.0, however many patch
+releases you install after it. To go back that far, [restore it by its
+name](#restore). It counts the
 `unrecorded` ones apart and keeps the last two, so they never push out the
 backup of an upgrade. It never removes
 a file that `patchbay backup` or the daily schedule wrote: only names that
@@ -1899,22 +1906,11 @@ patchbay writes `data/patchbay.db.migrating`, which names the backup, and it
 removes the file once the migration is done. A start that finds the file puts
 that backup back first, logs `[info]` that an earlier start was cut off, and
 then goes on: a start of the new release migrates again, with the same backup.
-patchbay doesn't put the backup back, and logs why, in two cases:
-
-- The database records the new release: the migration finished and only the
-  removal of the file was cut off. patchbay removes it.
-- A release from before 0.35.0, which doesn't know the file, polled with the
-  database after the migration started, or wrote to it in any way, such as
-  settings saved in its web service. While it migrates, patchbay touches the
-  file every two seconds, so the file's modification time is when the
-  migration last ran, and a database modified ten seconds or more after that
-  was written by someone else. (A file from 0.35.0 has no such time, and only
-  the poll counts.) patchbay logs `[fail]`, exits with
-  status 1, and changes nothing: restore the named backup to go back to the
-  database as it was before the upgrade, or remove the `.migrating` file to
-  keep the database as it is. To go back to such a release after a cut-off
-  migration without this choice later, start the new release once first, so
-  it puts the backup back, then pin the earlier tag.
+What anything wrote to the half-migrated database in between is lost. To put a
+backup of your own back at that point, use `patchbay restore`, which removes the
+file, and don't copy one over the database. If the database records the new
+release, the migration finished and only the removal of the file was cut off:
+patchbay removes it, and restores nothing.
 
 If the named backup is gone, patchbay doesn't start either: it logs `[fail]`
 and leaves the database alone, for you to restore a backup of your own or to

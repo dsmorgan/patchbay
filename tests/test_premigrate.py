@@ -17,9 +17,10 @@ from patchbay import cli, db, premigrate, release, review
 
 
 def fingerprint(path):
+    """What the database holds, but when a restore put it back."""
     conn = sqlite3.connect(path)
     try:
-        return "\n".join(conn.iterdump())
+        return "\n".join(line for line in conn.iterdump() if f"'{db.RESTORED_KEY}'" not in line)
     finally:
         conn.close()
 
@@ -94,6 +95,39 @@ def test_only_three_upgrade_backups_are_kept_and_others_never_removed(home):
     assert kept[1:] == ["pre-upgrade-0.4.0-to-0.5.0-20260105T000000Z.db",
                         "pre-upgrade-0.3.0-to-0.4.0-20260104T000000Z.db"]
     assert all(f.exists() for f in mine)
+
+
+def _touch(d, *names):
+    d.mkdir(exist_ok=True)
+    for n in names:
+        (d / n).write_bytes(b"x")
+
+
+def test_the_backup_from_before_the_last_minor_stays(home, monkeypatch):
+    """1.3 -> 1.4.0, then patch after patch: the way back to 1.3 stays."""
+    tmp, path = home
+    make(path, "1.2.0")
+    for running in ("1.3.0", "1.4.0", "1.4.1", "1.4.2", "1.4.3", "1.4.4"):
+        monkeypatch.setattr(release, "__version__", running)
+        assert premigrate.prepare(path, "web") is None
+    moves = ["-".join(os.path.basename(b).split("-")[2:5]) for b in backups(tmp)]
+    assert moves == ["1.4.3-to-1.4.4", "1.4.2-to-1.4.3", "1.4.1-to-1.4.2", "1.3.0-to-1.4.0"]
+    monkeypatch.setattr(release, "__version__", "1.5.0")    # the next minor: that one is due
+    assert premigrate.prepare(path, "web") is None
+    moves = ["-".join(os.path.basename(b).split("-")[2:5]) for b in backups(tmp)]
+    assert moves == ["1.4.4-to-1.5.0", "1.4.3-to-1.4.4", "1.4.2-to-1.4.3"]
+
+
+@pytest.mark.parametrize("suffix", [premigrate.MARKER_SUFFIX, premigrate.RESTORED_SUFFIX])
+def test_prune_keeps_a_backup_that_a_marker_or_a_restore_names(home, suffix):
+    tmp, _ = home
+    d = tmp / "backups"
+    names = [f"pre-upgrade-1.4.{n}-to-1.4.{n + 1}-2026010{n + 1}T000000Z.db" for n in range(6)]
+    _touch(d, *names)
+    (tmp / ("other.db" + suffix)).write_text(json.dumps({"backup": names[0]}))
+    (tmp / ("broken.db" + suffix)).write_text("[")
+    gone = premigrate.prune(str(d))
+    assert sorted(map(os.path.basename, gone)) == names[1:3]
 
 
 def test_newest_finds_the_latest(home):
@@ -323,8 +357,49 @@ def _killed_partway(path, where):
 
     def die(*a):
         os.kill(os.getpid(), signal.SIGKILL)
-    if where == "before-marker":
+    if where == "mid-backup":
+        def partial(src, dest):
+            os.makedirs(os.path.dirname(dest))
+            open(dest + ".partial", "wb").write(b"half a backup")
+            die()
+        db.backup = partial
+    elif where == "before-marker":
         premigrate._write_marker = die
+    elif where == "mid-marker":     # the .tmp is there, not the marker
+        replace = os.replace
+        os.replace = lambda a, b: die() if b == premigrate.marker_path(path) else replace(a, b)
+    elif where == "marker-written":
+        db.init = die
+    elif where == "mid-write":      # part of one large write is in the file
+        def writing(conn):
+            conn.commit()
+            conn.execute("PRAGMA cache_size = 5")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE bulk SET n = 0, x = 'half'")
+            die()
+        db._drop_replaced_indexes = writing
+    elif where == "before-record":
+        release.record = die
+    elif where == "marker-gone":
+        clear = premigrate._clear_marker
+
+        def cleared(p):
+            clear(p)
+            die()
+        premigrate._clear_marker = cleared
+    elif where == "recovery-rolled-back":
+        state = premigrate._state
+
+        def read(*a, **k):
+            state(*a, **k)
+            die()
+        premigrate._state = read
+    elif where == "mid-restore":    # part of the backup's pages are in the file
+        def copying(backup_path, db_path):
+            src, dst = sqlite3.connect(backup_path), sqlite3.connect(db_path)
+            dst.execute("PRAGMA cache_size = 5")
+            src.backup(dst, pages=50, progress=lambda *a: a[1] < a[2] / 2 and die())
+        premigrate._restore_live = copying
     elif where == "recovering":     # the backup is back, the marker not yet gone
         premigrate._clear_marker = die
     elif where == "mid-migration":
@@ -543,33 +618,101 @@ def test_a_kill_before_the_marker_leaves_the_database_as_it_was(home):
     assert release.assess(path).kind == "same"
 
 
-def test_a_kill_while_recovering_recovers_at_the_next_start(home):
-    tmp, path = home
-    make(path, "0.49.0")
-    before = fingerprint(path)
-    kill_partway(path)
-    kill_partway(path, "recovering")
-    assert os.path.exists(premigrate.marker_path(path))
-    assert premigrate.prepare(path, "web") is None
-    assert len(backups(tmp)) == 1 and fingerprint(backups(tmp)[0]) == before
+# Every stage a kill can hit, in order, and what it leaves (#715)
+STAGES = ("mid-backup", "before-marker", "mid-marker", "marker-written", "mid-migration",
+          "mid-write", "before-record", "after-commit", "marker-gone")
+
+
+def _start_twice(path):
+    """Two services that start at once, as after `docker compose up -d`."""
+    ctx = multiprocessing.get_context("fork")
+    out, go = ctx.Queue(), ctx.Event()
+
+    def start():
+        go.wait(30)
+        out.put(premigrate.prepare(path, "p"))
+    procs = [ctx.Process(target=start) for _ in range(2)]
+    for p in procs:
+        p.start()
+    go.set()
+    codes = [out.get(timeout=60) for _ in procs]
+    for p in procs:
+        p.join(30)
+    return codes
+
+
+def _date(path, seconds):
+    """Move the files' times, as if the kill was then."""
+    for name in (path, path + "-journal", premigrate.marker_path(path)):
+        if os.path.exists(name):
+            at = os.stat(name).st_mtime + seconds
+            os.utime(name, (at, at))
+
+
+def _bulk(path):
+    """Enough rows that a write to the database can stop partway."""
+    with db.connect(path) as conn:
+        conn.execute("CREATE TABLE bulk (n INTEGER, x TEXT)")
+        conn.executemany("INSERT INTO bulk VALUES (?, ?)", ((n, "x" * 500) for n in range(2000)))
+
+
+def _intact(path):
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("SELECT value FROM app_state WHERE key = 'marker'"
+                            ).fetchone() == ("kept",)
+        assert conn.execute("SELECT count(*), sum(n), min(x) FROM bulk").fetchone() == (
+            2000, 1999000, "x" * 500)
+        assert "half_done" not in {r[1] for r in conn.execute("PRAGMA table_info(devices)")}
     assert release.assess(path).kind == "same"
+    assert not os.path.exists(premigrate.marker_path(path))
 
 
-def test_a_database_polled_by_an_older_release_after_a_kill_is_not_restored(home, capsys):
-    import json
+@pytest.mark.parametrize("recovery", [None, "recovery-rolled-back", "mid-restore", "recovering"])
+@pytest.mark.parametrize("where", STAGES)
+def test_a_kill_at_any_stage_ends_with_intact_data(home, where, recovery):
+    """The kill, perhaps a second one while the next start recovers, an hour,
+    a write to the half-migrated database, and then two starts at once."""
     tmp, path = home
     make(path, "0.49.0")
+    _bulk(path)
+    before = fingerprint(path)
+    kill_partway(path, where)
+    marked = where in ("marker-written", "mid-migration", "mid-write", "before-record")
+    assert os.path.exists(premigrate.marker_path(path)) == (marked or where == "after-commit")
+    assert (os.path.getsize(path + "-journal") > 0 if where == "mid-write" else True)
+    _date(path, -3600)
+    if recovery and marked:
+        kill_partway(path, recovery)
+        assert os.path.exists(premigrate.marker_path(path))
+        _date(path, -3600)
+    if marked:      # a later write, as by a service that was still running
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            conn.execute("UPDATE app_state SET value = 'half' WHERE key = 'marker'")
+            conn.commit()
+    assert _start_twice(path) == [None, None]
+    _intact(path)
+    taken = backups(tmp)        # a kill before the marker costs a second backup, no more
+    assert len(taken) == (2 if where in ("before-marker", "mid-marker") else 1)
+    assert all(fingerprint(b) == before for b in taken)
+
+
+def test_a_marker_from_an_earlier_release_with_a_heartbeat_restores_too(home):
+    """0.50.0 and earlier wrote `"beat"` and compared the file times."""
+    tmp, path = home
+    make(path, "0.49.0")
+    _bulk(path)
     kill_partway(path)
-    began = json.load(open(premigrate.marker_path(path)))["at"]
-    with db.connect(path) as conn:      # weeks on a release that ignores the marker
-        db.set_state(conn, "last_poll", json.dumps({"ts": began + 86400 * 14,
-                                                    "lines": [], "complete": True}))
-        conn.execute("UPDATE app_state SET value = 'weeks later' WHERE key = 'marker'")
-    used = fingerprint(path)
-    assert premigrate.prepare(path, "web") == 1
-    err = capsys.readouterr().err
-    assert "has polled with it since" in err and "restore" in err and "remove" in err
-    assert fingerprint(path) == used and os.path.exists(premigrate.marker_path(path))
+    marker = premigrate.marker_path(path)
+    info = json.load(open(marker))
+    assert "beat" not in info       # those releases would take our own writes for another's
+    json.dump({**info, "beat": True}, open(marker, "w"))
+    _date(path, -3600)
+    with db.connect(path) as conn:
+        db.set_state(conn, "last_poll", json.dumps({"ts": time.time() + 86400, "lines": [],
+                                                    "complete": True}))
+    assert premigrate.prepare(path, "web") is None
+    _intact(path)
 
 
 def test_a_failed_migration_restores_under_an_open_connection(home, monkeypatch):
@@ -969,6 +1112,36 @@ def test_restoring_a_file_drops_an_earlier_restores_note(home):
     assert not os.path.exists(path + premigrate.RESTORED_SUFFIX)
 
 
+@pytest.mark.parametrize("pre_upgrade", [True, False])
+def test_a_restore_forgets_what_the_backup_says_about_the_engines(home, pre_upgrade):
+    """As on the setup page (#694, #715). The wizard's place stays only when it
+    goes back one upgrade of the same install."""
+    from patchbay import wizard
+    tmp, path = home
+    make(path, "0.49.0")
+    with db.connect(path) as conn:
+        for key in db.ENGINE_STATE:
+            db.set_state(conn, key, '{"sw1": {"why": "refused"}}')
+        wizard.mark_new(conn)
+        db.save_raw(conn, source="librenms", endpoint="devices", payload=[])
+        fetched = conn.execute("SELECT MAX(fetched_at) FROM raw_payloads").fetchone()[0]
+    file = None
+    if pre_upgrade:
+        assert premigrate.prepare(path, "web") is None
+    else:
+        file = str(tmp / "mine.db")
+        db.backup(path, file)
+    assert premigrate.run_restore(path, file, pre_upgrade) == 0
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        state = {k for k, in conn.execute("SELECT key FROM app_state")}
+    assert not set(db.ENGINE_STATE) & state
+    assert (wizard.KEY in state) == pre_upgrade
+    with db.connect(path) as conn:
+        assert db.before_restore(conn, fetched)
+    # the step comes before the digest: a second run still knows the first one
+    assert (premigrate._restored(path) is not None) == pre_upgrade
+
+
 def test_a_one_off_poll_waits_out_a_running_restore(home, monkeypatch, capsys):
     tmp, path = home
     make(path, release.__version__)
@@ -983,79 +1156,6 @@ def test_a_one_off_poll_waits_out_a_running_restore(home, monkeypatch, capsys):
     finally:
         os.close(fd)
         premigrate._HELD.clear()
-
-
-# An older release's web service writes after a kill (#371)
-
-def _let_time_pass(path, seconds=60):
-    """Date the killed migration's last files `seconds` in the past, as if
-    that long went by before the next process touched the database."""
-    then = time.time() - seconds
-    for name in (premigrate.marker_path(path), path, path + "-wal"):
-        if os.path.exists(name):
-            os.utime(name, (then, then))
-
-
-def test_web_only_edits_by_an_older_release_survive_a_kill_and_a_later_start(home, capsys):
-    tmp, path = home
-    make(path, "0.49.0")
-    kill_partway(path)
-    _let_time_pass(path)
-    # the older release's web service ran, and never polled: a setting changed
-    with db.connect(path) as conn:
-        conn.execute("UPDATE app_state SET value = 'web edit' WHERE key = 'marker'")
-    used = fingerprint(path)
-    assert premigrate.prepare(path, "web") == 1
-    err = capsys.readouterr().err
-    assert "has written to the database since" in err and "restore" in err and "remove" in err
-    assert fingerprint(path) == used                    # the setting survives
-    assert os.path.exists(premigrate.marker_path(path)) and backups(tmp)
-
-
-def test_a_kill_with_no_writes_since_is_still_restored(home):
-    tmp, path = home
-    make(path, "0.49.0")
-    before = fingerprint(path)
-    kill_partway(path)
-    _let_time_pass(path)
-    assert premigrate.prepare(path, "web") is None
-    assert fingerprint(backups(tmp)[0]) == before and release.assess(path).kind == "same"
-
-
-def test_the_migration_beats_the_marker_so_its_own_writes_are_not_foreign(home, monkeypatch):
-    tmp, path = home
-    make(path, "0.49.0")
-    monkeypatch.setattr(premigrate, "BEAT", 0.1)
-    monkeypatch.setattr(premigrate, "WRITTEN_AFTER", 0.5)
-    seen = {}
-
-    def slow(conn):         # a long migration: writes late, long after the marker began
-        time.sleep(1.5)
-        conn.execute("ALTER TABLE devices ADD COLUMN late TEXT")
-        conn.commit()
-        marker = premigrate.marker_path(path)
-        seen["marker_age"] = time.time() - os.stat(marker).st_mtime
-        seen["info"] = premigrate._read_marker(path)[0]
-        seen["written"] = premigrate._written_since(path, seen["info"])
-        raise sqlite3.OperationalError("stop here")
-    monkeypatch.setattr(db, "_drop_replaced_indexes", slow)
-    assert premigrate.prepare(path, "web") == 1
-    assert seen["marker_age"] < 0.5 and seen["info"]["beat"] is True
-    assert seen["written"] is None
-
-
-def test_a_marker_from_before_the_heartbeat_has_no_time_to_judge_by(home, capsys):
-    import json
-    tmp, path = home
-    make(path, "0.49.0")
-    kill_partway(path)
-    info = json.load(open(premigrate.marker_path(path)))
-    del info["beat"]
-    json.dump(info, open(premigrate.marker_path(path), "w"))
-    _let_time_pass(path)
-    with db.connect(path) as conn:
-        conn.execute("UPDATE app_state SET value = 'web edit' WHERE key = 'marker'")
-    assert premigrate.prepare(path, "web") is None      # the 0.35.0 behavior, as documented
 
 
 # A long backup or migration doesn't make the waiting start give up (#372)
@@ -1143,18 +1243,6 @@ def test_a_service_waits_out_a_slow_backup_and_migration(home, monkeypatch, caps
     assert results == {"first": None, "second": None}
     assert len(backups(tmp)) == 1 and release.assess(path).kind == "same"
     assert "[wait]  poller" in capsys.readouterr().err
-
-
-def test_a_restore_cut_off_after_a_long_gap_is_tried_again(home):
-    tmp, path = home
-    make(path, "0.49.0")
-    before = fingerprint(path)
-    kill_partway(path)
-    _let_time_pass(path, 3600)
-    kill_partway(path, "recovering")    # the restore rewrote the pages, the marker stays
-    assert os.path.exists(premigrate.marker_path(path))
-    assert premigrate.prepare(path, "web") is None
-    assert fingerprint(backups(tmp)[0]) == before and release.assess(path).kind == "same"
 
 
 # --- the sign-in state across a restore (#382) -------------------------------
