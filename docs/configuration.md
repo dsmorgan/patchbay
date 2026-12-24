@@ -1025,8 +1025,18 @@ then outlives the engine: a new host gets its devices back from a backup.
     answer or the fields agree. After an answer, you see the form once more before
     you add the device.
 
+  In setup, patchbay does the lookup while you are still on the form (#677), so
+  **Add this device** is the only button that you need. An answer changes the address
+  that you see and never a box that you are in, and patchbay asks you to submit again in the
+  first half second after it, so you don't add an address that you had no time to read.
+
   An empty **Hostname or IP address** is an error, except on a neighbor's row, which has
   no such field.
+- **A wrong SNMP secret** (#683): when the device answers a ping and not SNMP, the
+  form takes a new secret for the credential, and patchbay saves it and tries again.
+  The new secret stays saved also if the device doesn't answer to it either.
+  patchbay shows no saved secret. When another device uses the credential, only **Change
+  secret** changes it, because the engine checks each of those devices first.
 - **A lookup** adds and saves nothing, and sends nothing to the device. It takes a
   signed-in session, waits at most 3 seconds, and always asks DNS again. At most
   four run at a time, and one of those is kept for **Look up**. It asks the resolver
@@ -1202,7 +1212,8 @@ The import reads each secret from the variable that `community_env`,
 engine signs in to a device with, to read its config. A login has a name, a
 user name, a password, and optionally an enable password, and any number of
 devices use it. Each device that uses a login also has its Oxidized model,
-such as `ios` or `procurve`. Use a read-only account. This page is where you
+such as `ios` or `procurve` ([how to choose it](#choose-an-oxidized-model)). Use a
+read-only account. This page is where you
 change a login's name, user name, password, and enable password, or delete it. A
 new password replaces the old one for every device that uses the login, also one
 that waits for it at a new address: the form lists them. A new name must differ
@@ -1440,6 +1451,20 @@ records keys only for a list that patchbay wrote.
 The engine also picks up a `config` or `router.db` that you wrote yourself, in
 the same way: a changed list reloads Oxidized, and a changed config restarts
 it.
+
+#### Choose an Oxidized model
+
+The model tells the config backup engine, Oxidized, how to sign in to a device and
+which commands print its config. A wrong one fails, or saves something that isn't the
+config. It names the software, not the hardware: `ios` for a Cisco Catalyst with IOS,
+`iosxe` for one with IOS XE, `ironware` for a Ruckus or Brocade ICX or FastIron.
+
+patchbay fills the model in for a device once the monitoring engine has detected its
+operating system, on **Settings** and in setup, when that system has one matching model.
+You can change it. The box stays empty for a system whose name covers products that take
+different models, such as `powerconnect` or `netgear`. Then look the device up in
+[Oxidized's list of supported systems](https://github.com/ytti/oxidized/blob/master/docs/Supported-OS-Types.md),
+and enter the name in its **oxidized model** column.
 
 ### Config history from the engine's files
 

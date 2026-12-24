@@ -60,7 +60,7 @@ FLOOR_MINOR = f"{FLOOR_TAG}.x"
 # cut off: new, not old. tests/test_release.py compares this with db.init.
 BEFORE_RECORD = frozenset({
     "redaction_key", "config_redaction_version", "interfaces_reporters_backfilled",
-    "setup_code_hash", "setup_wizard"})
+    "setup_code_hash", "setup_wizard", "installed_at"})
 
 Version = tuple[int, int, int]
 

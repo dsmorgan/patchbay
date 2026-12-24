@@ -14,6 +14,10 @@
     <p>patchbay adds devices only to the engine that the stack file runs. Add these to your own
     LibreNMS in its UI.</p>
   {% endcall %}
+  {% elif dv.starting %}
+  {% call box("The monitoring engine is still starting", "neighborslocked", "--line") %}
+    <p>On a new install that takes a few minutes. You can add devices once it is up.{% if in_setup_wait %} This page shows it by itself. Without JavaScript, reload it.{% endif %}</p>
+  {% endcall %}
   {% elif not dv.managed %}
   {% call box("Read-only: the stack doesn't run your monitoring engine", "neighborslocked", "--line") %}
     <p>patchbay adds devices only to a monitoring engine that the stack file runs. Add these to your
@@ -39,6 +43,7 @@
       {% if dv.usable %}
       <form method="post" action="/settings/devices/add" class="devform" autocomplete="off">
         {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+        <input type="hidden" name="neighbor" value="{{ n.key }}"><input type="hidden" name="neighbor_name" value="{{ n.name }}">
         <div class="ins">
           <label class="in nm"><span>Name</span><input name="name" required spellcheck="false" autocapitalize="off" aria-label="Name for {{ n.name }}" value="{{ n.name if n.kind == 'name' else '' }}" placeholder="e.g. new-switch.example.net"></label>
           <label class="in ad"><span>Address{% if n.address_from == "dns" %} <span class="tag">from DNS</span>{% endif %}</span><input name="address" spellcheck="false" autocapitalize="off" aria-label="Address for {{ n.name }}" value="{{ n.address }}" placeholder="e.g. 192.0.2.10"></label>
@@ -61,6 +66,8 @@
   {% if dv.editable and not dv.usable %}
   <p class="help">Add an SNMP credential first{{ " (below)" if not next }}, and then these devices.</p>
   {% endif %}
+  {% elif nb.empty == "unread" %}<p class="none">None yet: patchbay hasn't read a switch.</p>
+  {% elif nb.empty == "silent" %}<p class="none">None yet: no switch has reported a neighbor. If this stays, turn on LLDP or CDP on your switches.</p>
   {% else %}<p class="none">None: every neighbor that a switch hears is a device that patchbay knows.</p>{% endif %}
   {% if nb.dismissed or nb.forgotten %}
   <details class="dismissed"><summary>Dismissed ({{ (nb.dismissed | length) + (nb.forgotten | length) }})</summary>

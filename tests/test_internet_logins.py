@@ -25,7 +25,8 @@ PATHS = {
     "edit an internet device": ("/settings/devices", EDIT, "e1", [E1, E2]),
     "edit an inside device": ("/settings/devices", EDIT, "in1", [E1, E2, IN1]),
     "add on Settings": ("/settings/devices", ADD, NEW[0], [E1, E2, NEW]),
-    "add in setup": (SETUP, ADD, NEW[0], [E1, E2, NEW]),
+    # setup asks for a login once, after the switch is there (#677)
+    "a device in setup": (SETUP, EDIT, "in1", [E1, E2, IN1]),
     "logins on Settings": ("/settings/logins", LOGINS, "bk", [E1, E2]),
     "logins in setup": (SETUP, LOGINS, "bk", [E1, E2]),
 }
@@ -136,7 +137,7 @@ def test_a_first_password_takes_a_yes_for_every_internet_address_it_goes_to(
 @pytest.mark.parametrize("path,script", [
     *((path, True) for path in PATHS),
     # without a script, a page has the boxes of the login that it was drawn for
-    *((path, False) for path in PATHS if path != "edit an inside device")])
+    *((path, False) for path in PATHS if path not in ("edit an inside device", "a device in setup"))])
 def test_the_boxes_are_there_before_the_first_try(client, path, script):
     _, action, _, goes = PATHS[path]
     share(client, E1, E2)
@@ -147,7 +148,7 @@ def test_the_boxes_are_there_before_the_first_try(client, path, script):
 
 
 @pytest.mark.parametrize("script", [True, False], ids=["script", "no-script"])
-@pytest.mark.parametrize("path", ["edit an inside device", "add on Settings", "add in setup"])
+@pytest.mark.parametrize("path", ["edit an inside device", "add on Settings", "a device in setup"])
 def test_an_inside_device_that_joins_a_login_for_an_internet_device(client, engine, path, script):
     _, action, who, _ = PATHS[path]
     share(client, E1)

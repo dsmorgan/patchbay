@@ -25,13 +25,30 @@ import sqlite3
 from typing import Any, Mapping
 
 from . import backup_state, config_backup, host_keys, name_lookup, settings_store as store
+from .dns_fallback import name_key
 from .settings_view import TEXT_MAX, Refused
 from .vault import KeyProblem, Vault
 
 # Models that people pick most often; the input takes any Oxidized model
 MODELS = ("ios", "iosxe", "nxos", "asa", "eos", "junos", "procurve", "aoscx", "arubainstant",
-          "comware", "edgeos", "edgeswitch", "fortios", "routeros", "vyos", "opnsense",
+          "comware", "ironware", "edgeos", "edgeswitch", "fortigate", "fortios", "routeros", "vyos", "opnsense",
           "pfsense", "powerconnect", "dnos", "os10", "netgear", "tplink", "unifiap")
+
+# The Oxidized model for an operating system as LibreNMS names it (#677): the form
+# starts with it, and you can change it. Only systems whose name and model mean the same
+# software: LibreNMS's `powerconnect`, `edgeswitch`, `ciscosb`, `netgear`, `tplink`, and
+# `jetstream` each cover products that take different models, and `timos` devices take
+# another one with the MD-CLI, so they are left out.
+MODEL_OF = {
+    "ios": "ios", "iosxe": "iosxe", "iosxr": "iosxr", "nxos": "nxos", "asa": "asa",
+    "arista_eos": "eos", "junos": "junos", "screenos": "screenos", "procurve": "procurve",
+    "comware": "comware", "arubaos-cx": "aoscx", "arubaos": "aosw",
+    "aruba-instant": "arubainstant", "ironware": "ironware", "fabos": "fabricos", "nos": "nos",
+    "slxos": "slxos", "xos": "xos", "ftos": "ftos", "dnos": "dnos", "dell-os10": "os10",
+    "vrp": "vrp", "cumulus": "cumulus", "routeros": "routeros",
+    "edgeos": "edgeos", "vyos": "vyos", "opnsense": "opnsense", "pfsense": "pfsense",
+    "fortigate": "fortigate", "panos": "panos",
+}
 
 STATES = {
     "saved": "saved",
@@ -268,7 +285,21 @@ def remove(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
             "device_logins": [e for e in doc.get("device_logins", ()) if e["login"] != name]}, {}
 
 
-def retry(form: Mapping[str, list[str]], shown: Mapping[str, Any]) -> dict[str, Any]:
+# a login form's boxes, by what `save` calls them in its errors
+BOXES = {"Name": "name", "User name": "user", "Variable": "password_env",
+         "Enable variable": "enable_env", "Password": "password", "Enable password": "enable"}
+
+
+def _box(errors: Mapping[str, str], form: Mapping[str, list[str]], shown: Mapping[str, Any]) -> str:
+    """The box of the login form that the first error is about, or an empty one."""
+    part = next(iter(errors), "")
+    if any(d["name"] == part for d in shown["devices"]) and f"model.{part}" in form:
+        return f"model.{part}"
+    return BOXES.get(part, "")
+
+
+def retry(form: Mapping[str, list[str]], shown: Mapping[str, Any],
+          errors: Mapping[str, str] | None = None, why: str = "") -> dict[str, Any]:
     """The login form as a refused save left it, for the page that says why:
     what was typed, except the passwords, which are never put back. `shown`
     is page()'s context. A saved password stays saved, and the form says so
@@ -280,7 +311,7 @@ def retry(form: Mapping[str, list[str]], shown: Mapping[str, Any]) -> dict[str, 
     old = one("old").strip()
     was = next((r for r in shown["rows"] if r["name"] == old), None)
     picked = list(dict.fromkeys(form.get("device", [])))
-    return {"keep": _keeps(form),
+    return {"keep": _keeps(form), "at": _box(errors or {}, form, shown), "why": why,
             "name": one("name"), "user": one("user"), "env": one("password_env"),
             "enable_env": one("enable_env"), "old": old, "id": one("rid"),
             "saved": bool(was and was["saved"]), "enable": bool(was and was["enable"]),
@@ -356,6 +387,16 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         "by_device": devices_column(conn, doc, engine, keys, states),
         "ask_public": out,
     }
+
+
+def suggest(shown: dict[str, Any], systems: Mapping[str, Mapping[str, str]]) -> None:
+    """Give each device of page()'s context its `suggested` model (#677): the
+    one for the operating system that the monitoring engine detected
+    (devices.systems), or an empty one. A saved model stays as it is."""
+    shown["suggested"] = {}
+    for d in shown["devices"]:
+        system = systems.get(name_key(d["name"]), {}).get("os", "")
+        d["suggested"] = shown["suggested"][d["name"]] = MODEL_OF.get(system, "")
 
 
 def _ask_public(addresses: Mapping[str, str],

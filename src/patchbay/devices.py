@@ -36,6 +36,7 @@ import httpx
 
 from . import db, limits, settings_store as store, snmp_rotation, sources
 from .dns_fallback import name_key
+from .stack_health import FIRST_POLL_GRACE
 from .vault import KeyProblem, Vault
 
 API = "/api/v0/devices"
@@ -52,6 +53,11 @@ BUSY_KEY = "devices_busy"
 PAUSE_KEY = "devices_pause"
 # what the confirmation says the engine deletes with a device
 DELETES = ("its graphs, its ports and their history, its event log, and its alert history")
+
+
+# what each part of an SNMP credential's secret is called
+PART_LABELS = {"community": "Community", "auth_password": "Authentication password",
+               "privacy_password": "Privacy password"}
 
 
 class Unavailable(Exception):
@@ -138,6 +144,14 @@ def _no_answer(e: httpx.HTTPError) -> str:
 
 # LibreNMS 26.12's words for a check that failed (lang/en/poller.php)
 UNREACHABLE = re.compile(r"Could not connect to (\S+) using (ICMP|SNMP)\.")
+
+
+def unanswered(e: EngineError, device: Mapping[str, Any]) -> str:
+    """What the device didn't answer: "ICMP", or "SNMP" after a ping that it
+    answered, for which a wrong community is the usual reason (#683). Empty for
+    another refusal."""
+    found = UNREACHABLE.search(str(e)) if e.status is not None else None
+    return found[2] if found and name_key(found[1]) == name_key(device["name"]) else ""
 
 
 def refusal(e: EngineError, device: Mapping[str, Any], credential: Mapping[str, Any]) -> str:
@@ -313,22 +327,63 @@ def _refusals(conn: sqlite3.Connection, key: str = STATE_KEY) -> dict[str, dict]
         if isinstance(state, dict) else {}
 
 
-def mark(conn: sqlite3.Connection, name: str, done: bool = False) -> None:
+def mark(conn: sqlite3.Connection, name: str, done: bool = False,
+         found: Mapping[str, str] | None = None) -> None:
     """Settings is adding or removing the device `name` in the engine
     (`done`: and has saved patchbay's list since). The restore step leaves
     the device alone meanwhile, and in a poll that started before the save:
-    that poll's device list may be from before it."""
+    that poll's device list may be from before it. `found`: Settings added
+    it, and the engine found this (SYSTEM); `systems` and `page` show it until
+    a poll has read the engine's list."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         now = db.now()
         busy = {k: v for k, v in _refusals(conn, BUSY_KEY).items()
                 if isinstance(v.get("at"), (int, float)) and now - v["at"] < RETRY_S}
-        busy[name] = {**busy.get(name, {}), **({"done": now} if done else {"at": now})}
+        busy[name] = {**busy.get(name, {}), "done": now} if done else {"at": now}
+        if done and found is not None:
+            busy[name]["found"] = {k: found[k] for k in SYSTEM if found.get(k)}
         db.set_state(conn, BUSY_KEY, json.dumps(busy))
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
+
+
+# what a device runs, of what the engine says about it
+SYSTEM = ("os", "hardware")
+# a poll reads the engine's list some time before patchbay stores it
+LIST_LAG_S = 120
+
+
+def just_added(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
+    """The devices that Settings added since the last poll read the engine's
+    list, with what the engine found (SYSTEM), by name (#683)."""
+    newest = conn.execute("SELECT MAX(fetched_at) FROM raw_payloads "
+                          "WHERE source = 'librenms' AND endpoint = 'devices'").fetchone()[0]
+    now, out, refused = db.now(), {}, _refusals(conn)       # the restore step tried it since
+    for name, entry in _refusals(conn, BUSY_KEY).items():
+        done, found = entry.get("done"), entry.get("found")
+        if (isinstance(found, dict) and isinstance(done, (int, float)) and now - done < RETRY_S
+                and (newest is None or newest < done + LIST_LAG_S)
+                and refused.get(name, {}).get("at", 0) < done):
+            out[name_key(name)] = {k: str(found[k]) for k in SYSTEM if found.get(k)}
+    return out
+
+
+def last_added(conn: sqlite3.Connection) -> float | None:
+    """When Settings last added a device to the engine, within RETRY_S."""
+    return max((e["done"] for e in _refusals(conn, BUSY_KEY).values()
+                if isinstance(e.get("found"), dict) and isinstance(e.get("done"), (int, float))),
+               default=None)
+
+
+def systems(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
+    """What each device runs (SYSTEM), by name, as the engine detected it: from
+    the last poll, or from the add when no poll has listed the device yet."""
+    listed = {name: {k: str(d[k]) for k in SYSTEM if d.get(k)}
+              for name, d in (engine_devices(conn) or {}).items()}
+    return {**just_added(conn), **listed}
 
 
 def _busy(entry: Mapping[str, Any] | None, since: float, now: float) -> bool:
@@ -442,7 +497,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
          settings: Any, signed_in: bool, env: Mapping[str, str]) -> dict[str, Any]:
     """The Devices section of Settings: no secret, only whether one is saved."""
     have = engine_devices(conn) or {}
-    refused = _refusals(conn)
+    refused, new = _refusals(conn), just_added(conn)
     used: dict[str, int] = {}
     for d in doc.get("devices", ()):
         if "snmp" in d:
@@ -450,12 +505,15 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     credentials = [{"name": e["name"], "text": store.describe("snmp_credentials", e),
                     "note": e.get("note", ""), "saved": e["name"] in stored.snmp_secrets,
                     "unreadable": _unreadable(Vault(env), stored, e["name"]),
-                    "needs": bool(store.snmp_parts(e)), "used": used.get(e["name"], 0)}
+                    "needs": bool(store.snmp_parts(e)),
+                    "parts": [(p, PART_LABELS[p]) for p in store.snmp_parts(e)], "used": used.get(e["name"], 0)}
                    for e in doc.get("snmp_credentials", ())]
     rows = []
-    since = store.paused_since(conn)
+    since, now = store.paused_since(conn), db.now()
+    done = {name_key(k): e["done"] for k, e in _refusals(conn, BUSY_KEY).items()
+            if isinstance(e.get("done"), (int, float))}
     for d in doc.get("devices", ()):
-        there = have.get(name_key(d["name"]))
+        there, late = have.get(name_key(d["name"])), False
         paused = d.get("polling") == "paused"
         # a pause that someone undid in the engine itself, or one made there:
         # shown, never put back (#552)
@@ -469,23 +527,34 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                 f" · {there[k]}" for k in ("os", "hardware") if there.get(k))
         elif there is not None:
             up = there.get("status") in (1, True, "1")
-            engine = ("up" if up else "down") + "".join(
+            # one that the engine hasn't polled yet has no state to show. Settings added it
+            # a moment ago, or the engine should have polled it by now
+            first = not up and "last_polled" in there and not there["last_polled"]
+            late = first and not paused and not (
+                0 <= now - (done.get(name_key(d["name"])) or 0) < FIRST_POLL_GRACE)
+            engine = ("not polled yet: see Ops" if late else "added" if first else
+                      "up" if up else "down") + "".join(
                 f" · {there[k]}" for k in ("os", "hardware") if there.get(k))
         elif "snmp" not in d:
             # a device for config backups only, as patchbay settings import can add
             engine = "not monitored: it has no SNMP credential"
+        elif (mine := new.get(name_key(d["name"]))) is not None:
+            engine = " · ".join(("added", *(mine[k] for k in SYSTEM if k in mine)))
         elif d["name"] in refused:
             engine = f"not there: {refused[d['name']].get('why', '')}"
         else:
             engine = "not there yet: patchbay adds it at the next poll"
-        rows.append({**d, "engine": engine, "missing": there is None and "snmp" in d,
+        rows.append({**d, "engine": engine, "late": late, "missing": there is None and "snmp" in d
+                     and name_key(d["name"]) not in new,
                      "paused": paused, "mismatch": mismatch,
                      "since": since.get(("devices", d["name"])) if paused else None})
     editable = managed(settings) and signed_in
     # a LibreNMS source that you typed takes the stack's engine's place (#539)
     replaced = any(m.role == "monitor" and m.state == "shadowed"
                    for m in getattr(settings, "managed", ()))
-    return {"managed": managed(settings), "replaced": replaced, "signed_in": signed_in,
+    # the engine of a new install, which hasn't told patchbay how to reach it yet (#683)
+    starting = any(m.role == "monitor" and m.starting for m in getattr(settings, "managed", ()))
+    return {"managed": managed(settings), "replaced": replaced, "starting": starting, "signed_in": signed_in,
             "editable": editable,
             "credentials": credentials, "devices": rows,
             "usable": [c["name"] for c in credentials if c["saved"] or not c["needs"]],

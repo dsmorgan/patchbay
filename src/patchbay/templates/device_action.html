@@ -18,7 +18,7 @@ even if you add the device again.</p>
   <a href="{{ settings_url('devices') }}">Cancel</a></p>
 </form>
 {% else %}
-{% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
+{% if error and not (typed or snmp_typed or {}).at %}<p role="alert" class="warn">{{ error }}{% if adopt_later %} <a href="{{ settings_url('devices') }}">Open Devices</a>{% endif %}</p>{% endif %}
 {% if said %}<p role="status">{{ said }}</p>{% endif %}
 {% if found %}
 <p>The monitoring engine found:</p>
@@ -47,6 +47,12 @@ even if you add the device again.</p>
   {% if error %}<p class="help">What you typed is still here, except passwords.</p>{% endif %}
   {% set adder_open = true %}
   {% include "_device_add_form.html" %}
+</section>
+{% elif snmp_typed %}
+<section class="set">
+  <p class="help">What you typed is still here, except secrets.</p>
+  {% set adder_open = true %}
+  {% include "_snmp_credential_form.html" %}
 </section>
 {% endif %}
 {% if back %}<p><a class="go" href="{{ back }}">{{ "Continue setup" if found or said else "Back to setup" }}</a></p>

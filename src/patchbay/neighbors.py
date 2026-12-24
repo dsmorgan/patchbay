@@ -482,4 +482,10 @@ def page(conn: sqlite3.Connection, doc: dict[str, Any],
     out = suggestions(conn, doc.get("devices", ()))
     out["max_seen"] = MAX_SEEN
     out["esxi_covered"] = esxi_covered
+    # why the list is empty (#683): no switch was read yet, none reports a neighbor, or each
+    # one is known
+    out["empty"] = ("unread" if not conn.execute("SELECT 1 FROM interfaces LIMIT 1").fetchone()
+                    else "silent" if not conn.execute(
+                        f"SELECT 1 FROM links WHERE source IN ({marks(link_sources.DEVICE)}) "
+                        "LIMIT 1", link_sources.DEVICE).fetchone() else "known")
     return out

@@ -6,6 +6,7 @@
    or "" for none. t: what was typed before a refused save, and `focus`, the field to start in.
    own: the form's device, when it is on the list. A password that is entered here can go to other
    devices of the login too, so each one on the internet has its box (login_view.confirm_public). #}
+{% from "_field_error.html" import bad, why as fwhy %}
 {% macro login_pick(L, boxes, picked, model, list, t={}, own="") %}
 {% set now = boxes.get(picked, {}) %}
 {% set asks = ("name password optional" if picked == L.new else now.asks or "").split(" ") %}
@@ -16,19 +17,19 @@
     {% for r in L.rows %}<option value="{{ r.name }}" data-says="{{ boxes.get(r.name, {}).says }}" data-asks="{{ boxes.get(r.name, {}).asks }}" data-href="{{ settings_url('logins') }}?edit={{ r.id }}#login-{{ loop.index }}-edit"{{ " selected" if r.name == picked }}>{{ r.name }}</option>
     {% endfor %}<option value="{{ L.new }}" data-asks="name password optional"{{ " selected" if picked == L.new }}>New login...</option>
     <option value=""{{ " selected" if not picked }}>none: no config backup</option></select></label>
-  <label class="in">Oxidized model <input name="model" list="{{ list }}" spellcheck="false" placeholder="e.g. ios" value="{{ model }}"></label>
-</div>
+  <label class="in">Oxidized model <input name="model" list="{{ list }}" spellcheck="false" placeholder="e.g. ios" value="{{ model }}"{{ bad(t, "model") }}></label>
+</div>{{ fwhy(t, "model") }}
 <p class="hint" data-state{{ " hidden" if not now }}><span role="status" data-says>{{ now.says }}</span>
   <a data-change href="{% for r in L.rows if r.name == picked %}{{ settings_url('logins') }}?edit={{ r.id }}#login-{{ L.rows.index(r) + 1 }}-edit{% endfor %}">Change it on Logins</a></p>
 <div class="ins" {{ box("name") }}>
-  <label class="in">New login's name <input name="login_name" maxlength="64" autocomplete="off" placeholder="e.g. switches" value="{{ t.login_name }}"{{ off("name") }}></label>
-  <label class="in">User name <input name="login_user" autocomplete="off" spellcheck="false" value="{{ t.login_user }}"{{ off("name") }}></label>
-</div>
+  <label class="in">New login's name <input name="login_name" maxlength="64" autocomplete="off" placeholder="e.g. switches" value="{{ t.login_name }}"{{ off("name") }}{{ bad(t, "login_name") }}></label>
+  <label class="in">User name <input name="login_user" autocomplete="off" spellcheck="false" value="{{ t.login_user }}"{{ off("name") }}{{ bad(t, "login_user") }}></label>
+</div>{{ fwhy(t, "login_name", "login_user") }}
 <div class="ins" {{ box("password") }}>
-  <label class="in">Password <input type="password" name="password" autocomplete="new-password" spellcheck="false"{{ off("password") }}{{ " autofocus" if t.focus == "password" }}></label>
+  <label class="in">Password <input type="password" name="password" autocomplete="new-password" spellcheck="false"{{ off("password") }}{{ " autofocus" if t.focus == "password" }}{{ bad(t, "password") }}></label>
   <label class="in" {{ box("enable optional") }}><span>Enable password<span {{ box("optional") }}> (optional)</span></span>
-    <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ off("enable optional") }}></label>
-</div>
+    <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ off("enable optional") }}{{ bad(t, "enable") }}></label>
+</div>{{ fwhy(t, "password", "enable") }}
 {% set all = (boxes.values() | map(attribute="asks") | join(" ")).split(" ") %}
 {% for name, address in L.ask_public | dictsort if name == own or "to:" ~ name in all %}
 {% set what = "password" if name == own else "to:" ~ name %}

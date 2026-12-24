@@ -1,13 +1,18 @@
 {# How each device's config backups stand (#682), for setup, from login_view.devices_column. `logins`
-   is login_view.page's. Setup changes a login on its own page, under "Edit the login". #}
+   is login_view.page's. Setup changes a login on its own page, under "Edit the login", which is
+   open while a device refuses it. `trying`: the step looks again
+   by itself. `older`: the devices whose last try was before the save. #}
 {% set shown = logins.by_device.items() | selectattr("1.state") | list %}
 {% if shown %}
 <ul class="help" aria-label="Config backups">
   {% for name, b in shown %}
   <li><b>{{ name }}</b>: {{ b.label }}.{% if b.state.text %} <span class="{{ 'warn' if b.state.bad }}">{{ b.state.text }}</span>{% endif %}
-    {% if b.state.why and b.state.why.fix == "login" and logins.editable %}Open <b>Edit the login {{ b.login }}</b> below.
+    {% set why = b.state.why %}
+    {% if name in (older or []) %}{% elif why and logins.editable and why.kind == "enable" %}Correct the enable password below, under <b>Edit the login {{ b.login }}</b>, or change the model.
+    {% elif why and logins.editable and why.fix == "login" %}Correct it below, under <b>Edit the login {{ b.login }}</b>.
+    {% elif why and logins.editable and why.fix == "device" %}Change the model below{% if "enable password" in why.more %}, or add an enable password under <b>Edit the login {{ b.login }}</b>{% endif %}.
     {% elif b.state.href %}<a href="{{ b.state.href }}">{{ b.state.fix }}</a>{% endif %}</li>
   {% endfor %}
 </ul>
-{% if shown | rejectattr("1.state.state", "equalto", "ok") | list %}<p class="help">Reload this page to see the newest try. The engine tries a new or changed login within a minute or so.</p>{% endif %}
+{% if shown | rejectattr("1.state.state", "equalto", "ok") | list %}<p class="help">{% if trying %}This step shows the next try by itself. Without JavaScript, reload the page.{% else %}Reload this page to see the newest try.{% endif %} {% if setup_said != "login" %}The engine tries a new or changed login within a minute or so.{% endif %}</p>{% endif %}
 {% endif %}

@@ -39,8 +39,10 @@ that you picked). "Another" main field is one that the page didn't settle:
 
 A neighbor's row has no main field: its Address is one, or else its Name, and a
 row without both is looked up, never sent. If its Address can't be used, the error
-shows it in both fields, with a marker of its own (`TYPO`), and the field that you
-correct counts. A main field that you emptied is an error, not a row.
+shows it in both fields, with a marker of its own (`TYPO` and that text), and the
+field that you correct counts. Only that very text is dropped for it: anything else
+that can't be used is an error, in either field. A main field that you emptied is an
+error, not a row.
 
 So nothing is sent after a question that you didn't answer. A question has no
 marker, so its main field is "another" one, and the only SEND left is for an
@@ -68,7 +70,7 @@ from .settings_store import ipaddress_text
 
 SETTLED, FILLED = "settled", "filled_name"
 MARKERS = (SETTLED, FILLED)
-TYPO = "!"      # `settled`, on the error about a row's Address
+TYPO = "!"      # `settled` on the error about a row's Address: this, and what it said
 WANTED = "Enter a hostname, such as core1.example.net, or an IP address."
 ASCII_ONLY = ("patchbay takes a hostname only in ASCII letters. For a name with other letters, "
               "enter its encoded form, which starts with xn--.")
@@ -79,6 +81,7 @@ class Settled:
     form: dict[str, str]
     ready: bool = False         # the name and the address can go to the engine
     error: str = ""             # a field that can't be used
+    at: str = ""                # which one: "host", "address", or "name"
     ask: str = ""               # what disagrees, and each answer: (`use`, its button)
     choices: list[tuple[str, str]] = field(default_factory=list)
     text: str = ""              # what the lookup found
@@ -108,6 +111,11 @@ def _unusable(text: str) -> str:
             f"{text[:80]} is neither a hostname nor an IPv4 or IPv6 address.")
 
 
+def _bad_address(text: str) -> str:
+    return (_unusable(text) if _ip(text) or not text.isascii() else
+            "Address takes an IPv4 or IPv6 address, or a hostname that DNS knows.")
+
+
 def _usable(text: str) -> bool:
     return name_lookup.possible(_ip(text)) if _ip(text) else name_lookup.hostname(text) is not None
 
@@ -132,15 +140,23 @@ def settle(posted: Mapping[str, str]) -> Settled:
     if "host" not in posted:                # a neighbor's row
         looking = looking or not (f["name"] and _ip(f["address"]))
         if f["address"] and not _usable(f["address"]):
-            f["host"], mark = f["address"], TYPO
+            f["host"], mark = f["address"], f"{TYPO} {f['address']}"
         else:
             f |= {"host": f["address"] or f["name"], "address": _ip(f["address"]) or ""}
-    if mark == TYPO:                        # the field that you corrected counts
-        typo, mark = f["address"] or f["host"], ""
+    if mark.partition(" ")[0] == TYPO:      # the field that you corrected counts
+        typo, mark = mark[len(TYPO):].strip(), ""
+        bad = [f[k] for k in ("host", "address") if f[k] and not _usable(f[k])]
+        wrong = list(dict.fromkeys(v for v in bad if v != typo))    # what the row didn't say
+        if len(bad) == len([k for k in ("host", "address") if f[k]]) and len(wrong) < 2:
+            again = "".join(wrong) or (typo if bad else "")
+            return Settled({**f, "host": again, "address": again,
+                            SETTLED: f"{TYPO} {again}"}, error=_unusable(again), at="host")
+        if wrong:       # beside a field that can be used, or two of them: neither is dropped
+            main = f["host"] == wrong[0]
+            return Settled({**f, SETTLED: f"{TYPO} {typo}"}, at="host" if main else "address",
+                           error=(_unusable if main else _bad_address)(wrong[0]))
         for k in ("host", "address"):
-            f[k] = f[k] if _usable(f[k]) else ""
-        if not (f["host"] or f["address"]):
-            return Settled({**f, "host": typo, "address": typo, SETTLED: TYPO}, error=_unusable(typo))
+            f[k] = "" if f[k] in bad else f[k]
         f["host"] = f["host"] or f["address"]
     main, _, last = mark.partition(" ")
     if use:
@@ -155,9 +171,8 @@ def settle(posted: Mapping[str, str]) -> Settled:
 
     same = bool(main) and _key(f["host"]) == main       # the settled main field
     if f["address"] and not _usable(f["address"]):
-        return Settled({**f, SETTLED: mark if same else ""}, error=(
-            _unusable(f["address"]) if _ip(f["address"]) or not f["address"].isascii() else
-            "Address takes an IPv4 or IPv6 address, or a hostname that DNS knows."))
+        return Settled({**f, SETTLED: mark if same else ""}, at="address",
+                       error=_bad_address(f["address"]))
     # `name`: without one that patchbay filled in for another main field
     name, old = "" if f["name"] == f[FILLED] else f["name"], ""
     if not same:
@@ -172,7 +187,7 @@ def settle(posted: Mapping[str, str]) -> Settled:
         name, old, same = f["name"], last, False
 
     if not _usable(f["host"]):
-        return Settled({**f, "name": name}, error=_unusable(f["host"]))
+        return Settled({**f, "name": name}, at="host", error=_unusable(f["host"]))
     if ip := _ip(f["host"]):
         other = next((a for a in (f["address"], f["pick"]) if a not in ("", ip)), "")
         if other:
@@ -196,7 +211,7 @@ def _ready(f: dict[str, str]) -> Settled:
     error = (ASCII_ONLY if not name.isascii() else
              f"Name says {name}, and the address is {address}. Enter the device's name."
              if _ip(name) not in (None, address) else "")
-    return Settled(_marked(f), ready=not error, error=error)
+    return Settled(_marked(f), ready=not error, error=error, at="name" if error else "")
 
 
 # --- DNS -----------------------------------------------------------------------------

@@ -1,8 +1,11 @@
 {# A config backup login's form (#356): Settings and the setup wizard (#358).
    The enable password's inputs are optional: a post without them keeps it (#426).
    A saved login's form keeps its devices (`devices=keep`), which are picked on Settings > Devices
-   (#637). A new one's can give several devices the login at once, so its password is typed once. #}
-{% macro login_form(r, L, next='', edit_row='') %}
+   (#637). A new one's can give several devices the login at once, so its password is typed once.
+   `simple`: the wizard's third step (#677), a new login for the devices that have none, without the
+   names of variables, which only an import reads. #}
+{% from "_field_error.html" import bad, why as fwhy %}
+{% macro login_form(r, L, next='', edit_row='', simple=false) %}
 {% set keep = r and (r.keep | default(true)) %}
 <form method="post" action="/settings/logins" autocomplete="off" class="devform loginform edbox">
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
@@ -10,31 +13,53 @@
   <input type="hidden" name="rid" value="{{ r.id if r else '' }}">
   {% if keep %}<input type="hidden" name="devices" value="keep">{% endif %}
   <div class="ins">
-    <label class="in">Name <input name="name" required maxlength="64" value="{{ r.name if r else '' }}"></label>
-    <label class="in">User name <input name="user" required autocomplete="off" spellcheck="false" value="{{ r.user if r else '' }}"></label>
-  </div>
+    <label class="in">Name <input name="name" required maxlength="64" value="{{ r.name if r else 'backup' if simple else '' }}"{{ bad(r, "name") }}></label>
+    <label class="in">User name <input name="user" required autocomplete="off" spellcheck="false" value="{{ r.user if r else '' }}"{{ bad(r, "user") }}></label>
+  </div>{{ fwhy(r, "name", "user") }}
+  {% if simple %}<p class="hint">The name is what patchbay calls this login. You can give it to more devices later.</p>{% endif %}
   <div class="ins">
-    <label class="in">Password <input type="password" name="password" autocomplete="new-password" spellcheck="false"></label>
+    <label class="in">Password <input type="password" name="password" autocomplete="new-password" spellcheck="false"{{ " required" if simple }}{{ bad(r, "password") }}></label>
+    {% if simple %}<label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ bad(r, "enable") }}></label>
+  </div>{{ fwhy(r, "password", "enable") }}
+  {% else %}
     <label class="in"><span>Variable for <span class="mono">patchbay settings import</span> (optional)</span>
-      <input name="password_env" spellcheck="false" placeholder="e.g. SWITCH_BACKUP_PASSWORD" value="{{ r.env if r else '' }}"></label>
-  </div>
+      <input name="password_env" spellcheck="false" placeholder="e.g. SWITCH_BACKUP_PASSWORD" value="{{ r.env if r else '' }}"{{ bad(r, "password_env") }}></label>
+  </div>{{ fwhy(r, "password", "password_env") }}
   <p class="hint">An import reads the password from this environment variable. The settings file never holds it.</p>
   {% if r and r.saved %}<p class="hint">A saved password is never shown. Leave this empty to keep it. If you
     rename the login, enter it again.</p>
   <label class="check"><input type="checkbox" name="no_password"> Delete the saved password</label>{% endif %}
   <div class="ins">
-    <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
+    <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ bad(r, "enable") }}></label>
     <label class="in">Variable for the enable password on import (optional)
-      <input name="enable_env" spellcheck="false" placeholder="e.g. SWITCH_ENABLE_SECRET" value="{{ r.enable_env if r else '' }}"></label>
-  </div>
+      <input name="enable_env" spellcheck="false" placeholder="e.g. SWITCH_ENABLE_SECRET" value="{{ r.enable_env if r else '' }}"{{ bad(r, "enable_env") }}></label>
+  </div>{{ fwhy(r, "enable", "enable_env") }}
   <p class="hint">For devices whose config takes privileged mode: the engine enters it with <span class="mono">enable</span>.
     {% if r and r.enable %}A saved one is never shown. Leave this empty to keep it.{% if r.state == "partly" %} If you type a password, enter this too.{% endif %}{% endif %}</p>
   {% if r and r.enable %}<label class="check"><input type="checkbox" name="no_enable"> Delete the saved enable password</label>{% endif %}
+  {% endif %}
   {% if keep %}
   {% if r.devices %}<p class="hint">A password you enter here goes to: {% for d in r.devices %}{{ d.name }}{% if d.waits %} (waiting for it, at {{ d.waits }}){% endif %}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
   {% for d in r.devices if L.ask_public.get(d.name) %}
   <label class="check"><input type="checkbox" name="confirm_public" value="{{ L.ask_public[d.name] }}"{{ " checked" if L.ask_public[d.name] in (r.confirmed or []) }}> Send the password to {{ d.name }} at <span class="mono">{{ L.ask_public[d.name] }}</span>, an address on the internet</label>{% endfor %}
   <p class="hint">Pick which devices use this login on <a href="{{ settings_url('devices') }}">Devices</a>.</p>
+  {% elif simple %}
+  {% set free = L.devices | rejectattr("login") | list %}
+  {% if free | length > 1 %}<fieldset class="f"><legend>Devices to back up with it</legend>{% endif %}
+  {% for d in free %}
+  {% set mine = not r or d.name in r.picked %}
+  {% if free | length == 1 %}<input type="hidden" name="device" value="{{ d.name }}">{% endif %}
+  <div class="ins">
+    {% if free | length > 1 %}<label class="check"><input type="checkbox" name="device" value="{{ d.name }}"{{ " checked" if mine }}> {{ d.name }}</label>{% endif %}
+    <label class="in">Oxidized model{% if free | length > 1 %} of {{ d.name }}{% endif %} <input name="model.{{ d.name }}" list="oxidized-models" placeholder="e.g. ios" value="{{ r.models.get(d.name, '') if r else d.suggested }}" spellcheck="false"{{ " required" if free | length == 1 }}{{ bad(r, "model." ~ d.name) }}></label>
+  </div>{{ fwhy(r, "model." ~ d.name) }}
+  {% if L.ask_public.get(d.name) %}<label class="check"><input type="checkbox" name="confirm_public" value="{{ d.address }}"{{ " checked" if r and d.address in (r.confirmed or []) }}> Send the password to {{ d.name }} at <span class="mono">{{ d.address }}</span>, an address on the internet</label>{% endif %}
+  {% endfor %}
+  {% if free | length > 1 %}</fieldset>{% endif %}
+  <p class="hint">The model tells the config backup engine, Oxidized, which commands to use.
+    {% if free | selectattr("suggested") | list %}patchbay filled in the one for the system that the monitoring engine found. Change it if it is wrong.
+    {% else %}patchbay doesn't know the one for this device: pick it from the list, or from
+    <a href="https://github.com/ytti/oxidized/blob/master/docs/Supported-OS-Types.md">Oxidized's own list</a>.{% endif %}</p>
   {% elif L.devices %}
   <details class="give"{{ " open" if next or (r and r.picked) }}><summary>Give it to devices now (optional)</summary>
     <p class="hint">Pick several, and you enter the password once for all of them. Later, change a device's login on
@@ -46,7 +71,7 @@
       {% if d.login and (not r or d.login != r.old) %}<span class="muted">uses {{ d.login }} now</span>{% endif %}</td>
       <td class="mono wrap" data-l="Address">{{ d.address }}{% if L.ask_public.get(d.name) %}
         <label class="check"><input type="checkbox" name="confirm_public" value="{{ d.address }}"{{ " checked" if r and d.address in (r.confirmed or []) }}> an internet address: send the password there</label>{% endif %}</td>
-      <td class="wrap" data-l="Oxidized model"><input name="model.{{ d.name }}" list="oxidized-models" placeholder="e.g. ios" value="{{ r.models.get(d.name, '') if r else '' }}" spellcheck="false" aria-label="Model of {{ d.name }}"></td></tr>
+      <td class="wrap" data-l="Oxidized model"><input name="model.{{ d.name }}" list="oxidized-models" placeholder="e.g. ios" value="{{ r.models.get(d.name, '') if r else d.suggested }}" spellcheck="false" aria-label="Model of {{ d.name }}"{{ bad(r, "model." ~ d.name) }}>{{ fwhy(r, "model." ~ d.name) }}</td></tr>
     {% endfor %}
     </tbody></table></div></details>
   {% else %}<p class="hint">No devices yet. Add them on <a href="{{ settings_url('devices') }}">Devices</a>, then give them this login there.</p>{% endif %}

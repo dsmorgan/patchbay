@@ -112,7 +112,14 @@ def resubmit(client, page, **changes):
     """The form that the page shows, sent again as a browser does it, with
     `changes`: to its fields, and `do` or `use` for the button."""
     button = next(((k, changes.pop(k)) for k in ("do", "use") if k in changes), None)
-    return post(client, **forms(page, "/settings/devices/add")[-1].filled(button, **changes))
+    return post(client, **add_form(page).filled(button, **changes))
+
+
+def add_form(page):
+    """The add form with a main field, which a page shows once: setup's screens keep the
+    neighbors' own forms below it (#677)."""
+    found = forms(page, "/settings/devices/add")
+    return next((f for f in found if "host" in f.fields), found[-1])
 
 
 def test_a_hostname_is_looked_up_and_shown_before_anything_is_added(engine, signed_in, dns):
@@ -410,7 +417,7 @@ def test_a_stored_internet_address_is_shown_and_not_filled_in(conn, dns, interne
 
 def asked(page):
     """The answers that the page offers: `use` -> the button's words."""
-    got = forms(page, "/settings/devices/add")[-1].answers()
+    got = add_form(page).answers()
     assert bool(got) == ("Which one is right?" in page)
     return got
 
@@ -458,7 +465,8 @@ def test_a_corrected_address_after_a_refused_row_takes_one_add(engine, refused_r
     r = again(page, **{where: "192.0.2.67"})        # wrong too: both fields say it now
     assert field(r.text, "host") == field(r.text, "address") == "192.0.2.67"
     engine.refuse = None
-    assert "Device added" in again(r.text, **{where: "192.0.2.68"}).text
+    r = again(r.text, **{where: "192.0.2.68"})
+    assert "Device added" in r.text or r.headers["location"].endswith("?added=core1#neighbors")
     assert tried(engine) == [("core1", "192.0.2.67"), ("core1", "192.0.2.68")]
 
 
@@ -909,7 +917,9 @@ def test_setup_adds_by_hostname_and_finishes_the_login_in_place(
                     snmp="switches").text
     assert engine.seen == [] and 'aria-label="Setup screens"' in page
     r = resubmit(signed_in, page, confirm_public="203.0.113.7")
-    assert "Device added" in r.text and tried(engine) == [("edge.example.net", "203.0.113.7")]
+    assert r.headers["location"] == first + "?added=edge.example.net#devices"
+    assert "Added edge.example.net at 203.0.113.7." in signed_in.get(r.headers["location"]).text
+    assert tried(engine) == [("edge.example.net", "203.0.113.7")]
 
     def save(page, old, **changes):
         form = next(f for f in forms(page, "/settings/logins") if f.fields["old"] == old)
@@ -918,11 +928,11 @@ def test_setup_adds_by_hostname_and_finishes_the_login_in_place(
                               data=form.filled(**changes))
     r = save(signed_in.get(first).text, "", name="backup", user="ro", device="edge.example.net",
              confirm_public="203.0.113.7", **{"model.edge.example.net": "ios"})
-    assert (r.status_code, r.headers["location"]) == (303, first)
+    assert (r.status_code, r.headers["location"]) == (303, first + "?saved=login#logins")
     page = signed_in.get(first).text
-    assert "no saved password" in page.split("Saved: backup (edge.example.net", 1)[1][:80]
+    assert "no saved password" in page.split("backup (edge.example.net", 1)[1][:80]
     r = save(page, "backup", password="loginCANARYpass")
-    assert r.status_code == 400 and f'href="{first}"' in r.text and "CANARY" not in r.text
+    assert r.status_code == 400 and f'action="{first}"' in r.text and "CANARY" not in r.text
     r = save(r.text, "backup", password="loginCANARYpass", confirm_public="203.0.113.7")
-    assert (r.status_code, r.headers["location"]) == (303, first)
-    assert "Saved: backup (edge.example.net)." in signed_in.get(first).text
+    assert (r.status_code, r.headers["location"]) == (303, first + "?saved=login#logins")
+    assert "backup (edge.example.net)." in signed_in.get(first).text

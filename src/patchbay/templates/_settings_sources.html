@@ -1,9 +1,15 @@
 {# The Data sources section (ADR-0005), shared by Settings and the last
-   screen of the setup wizard (#358). Takes `sources` and `env_file`. #}
+   screen of the setup wizard (#358). Takes `sources` and `env_file`. With `in_setup`, it says what a
+   source is, offers each by its role, and leaves out the stack's own engines unless something is
+   wrong with one (#679). #}
+{% set engines = sources.managed | selectattr("trouble") | list if in_setup else sources.managed %}
 {% from "_settings_macros.html" import box, entry, chipped, last_poll, own_field %}
 <section class="set" id="sources" data-setting="sources" aria-labelledby="h-sources">
-  <h3 id="h-sources"{% if solo %} class="sr"{% endif %}>Data sources</h3>
-  {% if not solo %}<p class="help">The tools patchbay reads from. It never changes anything in them.</p>{% endif %}
+  <h3 id="h-sources"{% if solo %} class="sr"{% endif %}>{{ "Other systems that patchbay can read" if in_setup else "Data sources" }}</h3>
+  {% if in_setup %}<p class="help">patchbay's built-in engines read your switches. If you also run one of these, patchbay can read it too, to show more on the
+    map and in its lists. It never changes anything in them. You can skip this, and add them later under
+    <a href="{{ settings_url('sources') }}">Settings &gt; Sources</a>.</p>
+  {% elif not solo %}<p class="help">The tools patchbay reads from. It never changes anything in them.</p>{% endif %}
   <div id="live-sources" data-live>
   {% if sources.open and (sources.owned or sources.changeable) %}
   {% call box("⚠ Anyone who can open patchbay can change these", "opensources") %}
@@ -53,12 +59,12 @@
     <p>Fix that in your env file, <span class="mono">{{ env_file }}</span>, and restart patchbay.</p>
   {% endcall %}
   {% endif %}
-  {% if sources.managed %}
+  {% if engines %}
     <div class="tbl"><table class="rows managed" aria-label="Engines the stack manages">
       <thead><tr><th scope="col">Role</th><th scope="col">Engine</th><th scope="col">Address</th>
         <th scope="col">State</th><th scope="col">Last poll</th></tr></thead>
       <tbody>
-      {% for m in sources.managed %}
+      {% for m in engines %}
       <tr class="row" id="managed-{{ m.role }}">
         <td data-l="Role">{{ m.title }}</td><td data-l="Engine">{{ m.engine }}</td>
         <td class="wrap" data-l="Address">{% if m.address %}<span class="mono">{{ m.address }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
@@ -66,6 +72,7 @@
           {%- if m.typed %}<span class="muted">: the {{ m.engine }} source below points at this engine,
           and patchbay doesn't use it</span>{% endif %}
           {%- elif m.state == "shadowed" %}{{ chipped("not used: a " ~ m.engine ~ " source below takes its place") }}
+          {%- elif m.starting %}<span class="muted">still starting: that takes a few minutes on a new install</span>
           {%- else %}{{ chipped("not polled: " ~ m.why) }}{% endif %}</td>
         <td class="wrap" data-l="Last poll">{{ last_poll(m.poll) }}</td>
       </tr>
@@ -129,7 +136,7 @@
       {% endfor %}
       </tbody>
     </table></div>
-  {% elif not sources.unlisted and not sources.managed and not sources.plugins %}
+  {% elif not sources.unlisted and not engines and not sources.plugins and not (in_setup and sources.offers) %}
     {% if sources.held or (not sources.owned and not sources.allowed) %}
     <p class="none">None here yet. patchbay still reads its sources from your env file,
       <span class="mono">{{ env_file }}</span>.</p>
@@ -139,13 +146,21 @@
   {% if sources.changeable %}
   <div class="slot"></div>
   <div class="foot">
-    <span id="live-kinds" data-live>
-    {% if sources.kinds | rejectattr("here") | list %}
+    <div id="live-kinds" data-live>
+    {% if in_setup and sources.offers %}
+    <div class="offers">{% for o in sources.offers %}
+    <div class="offer"><h4 id="offer-{{ loop.index }}">{{ o.title }}</h4><p class="help">{{ o.adds }}</p>
+      <p role="group" aria-labelledby="offer-{{ loop.index }}">{% for k in o.kinds %}<button type="button" class="go" data-do="add" data-kind="{{ k.name }}" aria-label="Add {{ k.title }}">{{ k.title }}</button> {% endfor %}</p></div>
+    {% endfor %}</div>
+    <noscript><style>.offer button { display: none; }</style><p class="help">Adding a source takes JavaScript.</p></noscript>
+    <select data-kinds hidden aria-label="Source to add">{% for k in sources.kinds if not k.here %}
+      <option value="{{ k.name }}">{{ k.title }}</option>{% endfor %}</select>
+    {% elif sources.kinds | rejectattr("here") | list %}
     <button type="button" class="go" data-do="add">Add a source</button>
     <select data-kinds hidden aria-label="Source to add">{% for k in sources.kinds if not k.here %}
       <option value="{{ k.name }}">{{ k.title }}</option>{% endfor %}</select>
     {% elif sources.editable %}<span class="muted allset">Every source that patchbay knows is set up.</span>{% endif %}
-    </span>
+    </div>
     <span class="said" role="status"></span></div>
   {% for k in sources.kinds %}
   {% set scope = "src-" ~ k.name %}

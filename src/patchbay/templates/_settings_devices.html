@@ -20,6 +20,10 @@
     patchbay adds devices only to the stack's engine. Add devices to your own LibreNMS in its UI, or
     delete that source under <a href="/settings/sources">Data sources</a> to use the stack's engine.</p>
   {% endcall %}
+  {% elif dv.starting %}
+  {% call box("The monitoring engine is still starting", "deviceslocked", "--line") %}
+    <p>On a new install that takes a few minutes. You can add devices once it is up. Reload this page then.</p>
+  {% endcall %}
   {% elif not dv.managed %}
   {% call box("Read-only: the stack doesn't run your monitoring engine", "deviceslocked", "--line") %}
     <p>patchbay adds devices only to a monitoring engine that the stack file runs. Add devices to
@@ -67,7 +71,7 @@
                   aria-label="Poll {{ d.name }}"><span class="knob"></span><span class="lbl">{{ "paused" if d.paused else "polling" }}</span></button>
         </form>
         {% else %}<span class="{{ 'warn' if d.paused }}">{{ "paused" if d.paused else "polling" }}</span>{% endif %}
-        <span class="sub">{% if d.paused %}paused{% if d.since %} since {{ d.since | stamp }}{% endif %} · the engine keeps its graphs and history{% if d.missing %} · {% endif %}{% endif %}{% if d.missing %}{{ chipped(d.engine) }}{% elif not d.paused %}{{ d.engine }}{% endif %} · <span class="mono">{{ d.snmp }}</span></span>
+        <span class="sub">{% if d.paused %}paused{% if d.since %} since {{ d.since | stamp }}{% endif %} · the engine keeps its graphs and history{% if d.missing %} · {% endif %}{% endif %}{% if d.missing or d.late %}{{ chipped(d.engine) }}{% elif not d.paused %}{{ d.engine }}{% endif %} · <span class="mono">{{ d.snmp }}</span></span>
         {% if d.mismatch %}<span class="sub">{{ chipped(d.mismatch) }}</span>{% endif %}
         {% endif %}</td>
       <td class="wrap" data-l="Config backup">
@@ -104,7 +108,8 @@
         <fieldset class="f"><legend>Config backup for {{ d.name }}</legend>
         <input type="hidden" name="device" value="{{ d.name }}">
         {{ login_pick(logins, logins.boxes[d.name], b.login if b else logins.rows[0].name if logins.rows else logins.new,
-                      b.model if b else "", "oxidized-models-dev", own=d.name) }}
+                      b.model if b else logins.suggested.get(d.name, ""), "oxidized-models-dev", own=d.name) }}
+        {% if not b and logins.suggested.get(d.name) %}<p class="hint">patchbay filled in the model from the system that the monitoring engine found. Change it if it is wrong.</p>{% endif %}
         {% if b %}<p class="hint">Taking the login away keeps the device's backup history on Configs.</p>{% endif %}
         <p class="foot"><button type="submit" class="go">Save</button>
           <a class="lk" href="{{ settings_url('devices') }}#device-{{ d.name }}" data-cancel="device-{{ d.name }}-edit">Cancel</a></p>

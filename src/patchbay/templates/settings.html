@@ -34,8 +34,8 @@ Sign-in and HTTPS stay in your env file.</p>
 
 {% if wizard_open %}
 {% call box("Setup isn't finished", "wizard", "--accent") %}
-  <p>The setup wizard has screens left: your first switch, its neighbors, the platform sources,
-  and the key file. Everything on them is in these sections too.
+  <p>{% if wizard_left %}The setup wizard has screens left: {{ wizard_left | map("lower") | join("; ") }}.
+  {% else %}You went through every screen. Finish setup on the last one.{% endif %}
   <a href="/setup/wizard">Continue setup</a></p>
 {% endcall %}
 {% elif wizard_stopped %}

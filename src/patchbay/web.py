@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
 from typing import Any, Iterable, Mapping
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 from markupsafe import Markup, escape
@@ -31,6 +31,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
 
 from . import addresses, alert_view, alerting, db, expected_tunnels, known_cables, link_sources, silences, source_kinds, transports
 from . import access, config, mcp_token, readonly, rotation
@@ -597,6 +598,21 @@ def _header(conn: sqlite3.Connection, settings) -> dict:
             "poll_stale_min": max(STALE_MIN, 2 * settings.poll_interval / 60)}
 
 
+def _first_switch(conn: sqlite3.Connection, settings) -> str | None:
+    """Why the Overview of an install whose stack runs the monitoring engine is
+    still empty (#683): "none", no switch was added yet, or "new", the engine
+    reads the first one now. None when something else is the reason."""
+    if not wizard.runs_monitor(settings):
+        return None
+    try:
+        if not settings_store.read(conn).doc.get("devices"):
+            return "none"
+    except settings_store.DeclarationReadError:
+        return None
+    added = managed_devices.last_added(conn)
+    return "new" if added and db.now() - added < stack_health.FIRST_POLL_GRACE else None
+
+
 def _attention_summary(items: list[dict]) -> list[dict]:
     """Per-category counts for the strip, severity = the worst in the
     category, in CATEGORIES order so the strip is stable across polls."""
@@ -704,6 +720,9 @@ def dashboard(request: Request):
                 "env_path": os.environ.get("PATCHBAY_ENV", ".env"),
                 "editable": sources.editable(environment()),
                 "polled": bool(db.get_state(conn, "last_poll")),
+                # the stack's own engine has nothing to read until you add a switch (#683)
+                "engine": _first_switch(conn, settings),
+                "setup": wizard.pending(conn),
             }
         return templates.TemplateResponse(request, "dashboard.html", {
             "gateways": gateways, "fabric": fabric, "aps": aps,
@@ -2450,6 +2469,7 @@ def _read_settings_page(view: dict) -> None:
             logins=login_view.page(conn, stored, doc, env, settings, blocked),
             device_list=managed_devices.page(conn, stored, doc, settings,
                                              sources.signed_in(env) and not blocked, env),
+            systems=managed_devices.systems(conn),
             neighbor_list=neighbors.page(conn, doc, bool(settings.vsphere_host)),
             snmp_change=snmp_rotation.view(conn),
             adopt=adopt.page(conn, doc, settings, sources.signed_in(env) and not blocked),
@@ -2465,7 +2485,9 @@ def _read_settings_page(view: dict) -> None:
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
             wizard_open=wizard.pending(conn),
-            wizard_stopped=_wizard_stopped(conn))
+            wizard_stopped=_wizard_stopped(conn),
+            wizard_left=_wizard_left(conn, settings, doc))
+        login_view.suggest(view["logins"], view["systems"])
     finally:
         conn.close()
 
@@ -2474,6 +2496,20 @@ def _wizard_stopped(conn) -> bool:
     """Setup was stopped (#457), not finished: Settings still links to it."""
     state = wizard.read(conn)
     return state is not None and state.dismissed and not state.finished
+
+
+def _wizard_left(conn, settings, doc) -> list[str]:
+    """The titles of the setup screens that are left (#683)."""
+    state = wizard.read(conn)
+    seen = _screens_done(state.steps if state else {}, bool(doc.get("devices")))
+    return [] if state is None or state.finished else [
+        wizard.TITLES[s] for s in wizard.steps(settings) if s not in seen]
+
+
+def _screens_done(seen: Mapping[str, str], devices: bool) -> dict[str, str]:
+    """The screens that you went on from or skipped, and the first one once a
+    switch is there, also when you left setup right after you added it."""
+    return {**({"device": wizard.DONE} if devices else {}), **seen}
 
 
 def _settings_view(request: Request, page: str, section: settings_nav.Section | None = None,
@@ -2573,7 +2609,42 @@ def _key_file_view(env) -> dict:
             "podman": f"podman cp patchbay:{path} ./patchbay.key"}
 
 
+def _in_setup(back: str | None) -> str | None:
+    """The setup screen that posted a form, when `back` (_back) is one and setup is
+    open: the answer is that screen, with what happened in its own step (#677)."""
+    step = (back or "").rpartition("/")[2]
+    if step not in wizard.STEPS:
+        return None
+    state = _wizard_state()
+    if state is None or state.finished or step not in wizard.steps(load_settings()):
+        return None
+    return step
+
+
+def _added(view: dict, name: str | None) -> dict | None:
+    """The device that `?added=` names, from the list: a link can't put words
+    on the page."""
+    return next((d for d in view.get("device_list", {}).get("devices", ())
+                 if d["name"] == name), None)
+
+
+def _older_tries(view: Mapping[str, Any]) -> list[str]:
+    """The devices whose last try was before the login was saved, so that it
+    says nothing about the new one. A device that the engine holds back has
+    no try of its own: for it, the engine gets a while to read the list."""
+    written = config_backup.list_written()
+    if written is None:
+        return []
+    return [name for name, b in view.get("logins", {}).get("by_device", {}).items()
+            if (s := b["state"]) and s.bad and (
+                s.end <= written if s.state == backup_state.FAILED and s.end is not None
+                else db.now() - written < 120)]
+
+
 def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Response:
+    """A setup screen. `extra` says what a form on it came to (#677): `part`,
+    the step that it belongs to ("snmp", "switch", or "login"), `error` or
+    `said`, and what the form needs to show again."""
     settings = load_settings()
     order = wizard.steps(settings)
     view: dict = {"readable": False, "editable": False, "title_of": settings_view.title,
@@ -2587,17 +2658,26 @@ def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Res
     env = environment()
     backups_group = next((g for g in view.get("groups", ()) if g["anchor"] == "backups"), None)
     view.update(
-        step=step, order=order, titles=wizard.TITLES, seen=state.steps, next=wizard.path(step),
+        step=step, order=order, titles=wizard.TITLES, next=wizard.path(step),
+        seen=_screens_done(state.steps, bool(view.get("device_list", {}).get("devices"))),
         devices_href="#devices", wizard_base=wizard.BASE,
         monitor=next((m for m in settings.managed if m.role == "monitor"), None),
         backup_item=next((v for v in backups_group["items"] if v["name"] == "backup_schedule"),
                          None) if backups_group else None,
         backup_dir=premigrate.backup_dir(settings.db_path), key=_key_file_view(env),
-        poll_minutes=max(1, round(settings.poll_interval / 60)), **extra)
+        poll_minutes=max(1, round(settings.poll_interval / 60)),
+        added=_added(view, request.query_params.get("added")),
+        setup_said=request.query_params.get("saved"), **extra)
+    view["older"] = _older_tries(view) if view["setup_said"] == "login" else []
     # a way to the logins that stays in setup: the first screen holds them (#672)
     for row in view.get("sources", {}).get("managed", ()):
         if row.get("poll"):
             row["poll"]["href"] = wizard.path("device") + "#logins"
+    if view.get("login_typed") and view["readable"]:
+        from . import login_view
+        view["login_retry"] = login_view.retry(view["login_typed"], view["logins"],
+                                               view.get("login_errors"), view.get("error") or "")
+        view["retype"] = any(v for k in ("password", "enable") for v in view["login_typed"].get(k, ()))
     response = templates.TemplateResponse(request, "wizard.html", view, status_code=status)
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -2878,15 +2958,16 @@ def ops_stack_health(request: Request):
     page: each engine's API answers in its own time. Empty without managed
     engines."""
     settings = load_settings()
-    lines = waiting = backups = None
+    lines = waiting = backups = added = None
     try:
         with contextlib.closing(_conn()) as conn:
             lines = stack_health.poll_lines(conn)
+            added = managed_devices.last_added(conn)
             waiting = config_backup.waiting(conn, environment(), settings)
             backups = backup_state.read(conn, environment(), settings)
     except sqlite3.Error:
         pass
-    found = stack_health.rows(settings, lines, waiting=waiting, backups=backups)
+    found = stack_health.rows(settings, lines, waiting=waiting, backups=backups, added=added)
     response = templates.TemplateResponse(request, "_stack_health.html", {
         "rows": found, "bundle_allowed": sources.signed_in(environment()),
         # the monitoring engine's card holds its credentials (#587)
@@ -2913,12 +2994,13 @@ def ops_support_bundle(request: Request, _: None = Depends(_backup_download_gate
             lines = stack_health.poll_lines(conn)
             waiting = config_backup.waiting(conn, env, settings)
             backups = backup_state.read(conn, env, settings)
+            added = managed_devices.last_added(conn)
     except sqlite3.Error:
         raise HTTPException(503, db.BUSY_TEXT)
     # the engines answer after the database is closed
     # scrubbed before to_toml, which quotes what it writes, and again as a whole
     report = stack_health.bundle(settings, lines, env, settings_store.to_toml(
-        stack_health.scrub(doc, settings)), waiting=waiting, backups=backups)
+        stack_health.scrub(doc, settings)), waiting=waiting, backups=backups, added=added)
     name = time.strftime("patchbay-support-%Y%m%d-%H%M%S.json", time.gmtime())
     return Response(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
                     media_type="application/json",
@@ -3388,10 +3470,13 @@ async def _bounded_body(request: Request, limit: int = FORM_MAX) -> bytes:
     if declared.isdigit() and int(declared) > limit:
         raise too_large
     body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > limit:
-            raise too_large
+    try:
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > limit:
+                raise too_large
+    except ClientDisconnect:        # a lookup that the page canceled, or a closed tab: no error
+        raise HTTPException(400, "Nothing was saved: the request was cut off.") from None
     return bytes(body)
 
 
@@ -3413,13 +3498,17 @@ async def _login_editor(request: Request) -> dict[str, list[str]]:
 
 
 def _login_refused(request: Request, status: int, message: str, form=None,
-                   back: str | None = None, heading: str = "Login not saved") -> Response:
+                   back: str | None = None, heading: str = "Login not saved",
+                   errors: Mapping[str, str] | None = None) -> Response:
     """A refused change to the logins, answered as a page that says why.
     With `form`, the page holds the login form again as it was typed, without
     its passwords. The message is patchbay's own words, never a password: no
     refusal quotes one."""
     from . import login_view
 
+    if step := _in_setup(back):
+        return _wizard_page(request, step, status, part="login", error=message, login_typed=form,
+                            login_errors=errors)
     shown = retry = None
     if form is not None:
         conn = _conn()
@@ -3428,7 +3517,8 @@ def _login_refused(request: Request, status: int, message: str, form=None,
             stored = settings_store.read(conn)
             doc, _ = settings_store.effective(stored, environment())
             shown = login_view.page(conn, stored, doc, environment(), load_settings(), False)
-            retry = login_view.retry(form, shown)
+            login_view.suggest(shown, managed_devices.systems(conn))
+            retry = login_view.retry(form, shown, errors, message)
         except Exception:
             shown = retry = None        # the message alone, with the way back
         finally:
@@ -3466,12 +3556,13 @@ def _login_change(request: Request, edit, back: str | None = None, form=None,
                                                     type(e).__name__)
     except settings_view.Refused as e:
         return _login_refused(request, 409 if e.stale else 400, str(e),
-                              None if e.stale else form, back, heading)
+                              None if e.stale else form, back, heading, e.detail["errors"])
     except HTTPException as e:
         if e.status_code == 503 or not isinstance(e.detail, str):
             raise
         return _login_refused(request, e.status_code, e.detail, form, back, heading)
-    return Response(status_code=303, headers={"Location": back or "/settings/logins?logins=saved",
+    where = f"{back}?saved=login#logins" if back else "/settings/logins?logins=saved"
+    return Response(status_code=303, headers={"Location": where,
                                               "Cache-Control": "no-store"})
 
 
@@ -3720,7 +3811,12 @@ def _back(raw: str | None) -> str | None:
     return wizard.safe_return(raw)
 
 
-def _device_page(request: Request, status: int = 200, **view) -> Response:
+def _device_page(request: Request, status: int = 200, part: str = "", **view) -> Response:
+    """What a change to the devices came to. A form that setup shows gets its
+    screen back, with the answer in the step `part` (#677)."""
+    if part and (step := _in_setup(view.get("back"))):
+        return _wizard_page(request, step, status, part=part, **{
+            k: v for k, v in view.items() if k not in ("back", "next", "dv", "logins")})
     # reached from the setup wizard: its steps stay on the page (#673)
     if view.get("back"):
         state = _wizard_state() or wizard.State()
@@ -3761,27 +3857,42 @@ def devices_credential_add(request: Request, _: None = Depends(_device_editor),
     typed = {k: v.strip() for k, v in f.items()
              if k in ("name", "version", "user", "level", "auth_protocol", "privacy_protocol",
                       "note")}
+
+    def refused(why: str, at: str = "", **view) -> Response:
+        error = f"Nothing was saved. {why}"
+        shown = {} if _in_setup(back) else _refill({}, ())      # setup's screen has it all
+        if _in_setup(back) or shown:
+            view["snmp_typed"] = {**typed, "at": at, "why": error}
+        return _device_page(request, 400, part="snmp", heading="SNMP credential not added",
+                            back=back, error=error, **shown, **view)
+
     uses = SNMP_USES.get("v2c" if typed.get("version") == "v2c" else typed.get("level", ""), ())
     entry = {k: v for k, v in typed.items()
              if k in ("name", "version", "note", *uses) and (v or k not in ("note",))}
     try:
         entry = settings_store.check_entry("snmp_credentials", entry)
     except ValueError as e:
-        return _device_page(request, 400, heading="SNMP credential not added", back=back,
-                            error=f"Nothing was saved. The credential {e}.")
+        bad = isinstance(e, settings_store.BadField)
+        return refused(f"The credential's {e}." if bad else f"The credential {e}.",
+                       e.field if bad else "")
     secret = {p: f.get(p, "") for p in settings_store.snmp_parts(entry)}
+    try:
+        settings_store.check_snmp_secret(entry, secret)
+    except settings_store.BadField as e:
+        return refused(f"{SNMP_LABELS[e.field]} {e.why}.", e.field)
 
     def edit(doc: dict) -> dict:
         have = doc.get("snmp_credentials", [])
         if any(e["name"] == entry["name"] for e in have):
             raise settings_store.DevicesRefused(
-                f"There is an SNMP credential called {entry['name']} already. Pick another name.")
+                f"There is an SNMP credential called {entry['name']} already. Pick another name, or "
+                "select Change secret to give that one a new secret.")
         return {**doc, "snmp_credentials": [*have, entry]}
 
     if why := _device_change(request, edit, {entry["name"]: secret}):
-        return _device_page(request, 400, heading="SNMP credential not added", back=back,
-                            error=f"Nothing was saved. {why}")
-    return Response(status_code=303, headers={"Location": back or settings_nav.url("snmp_credentials")})
+        return refused(why, snmp_same=entry["name"])
+    return Response(status_code=303, headers={"Location": f"{back}?saved=snmp#devices" if back
+                                              else settings_nav.url("snmp_credentials")})
 
 
 @app.post("/settings/devices/credential/remove")
@@ -3813,8 +3924,7 @@ def devices_credential_remove(request: Request, _: None = Depends(_device_editor
 # while the monitoring engine changes a credential's secret (#415)
 SNMP_BUSY = ("The monitoring engine is changing the secret of the SNMP credential {name}. Wait "
              "until it ends, on Settings under SNMP credentials.")
-SNMP_LABELS = {"community": "Community", "auth_password": "Authentication password",
-               "privacy_password": "Privacy password"}
+SNMP_LABELS = managed_devices.PART_LABELS
 
 
 def _snmp_busy() -> str | None:
@@ -3828,7 +3938,9 @@ def _snmp_busy() -> str | None:
         conn.close()
 
 
-def _snmp_page(request: Request, status: int = 200, **view) -> Response:
+def _snmp_page(request: Request, status: int = 200, back: str | None = None, **view) -> Response:
+    if step := _in_setup(back):
+        return _wizard_page(request, step, status, part="snmp", **view)
     response = templates.TemplateResponse(request, "snmp_rotate.html",
                                           {"heading": "SNMP credentials", **view},
                                           status_code=status)
@@ -3847,11 +3959,12 @@ def devices_credential_rotate(request: Request, _: None = Depends(_device_editor
     credential that no device uses saves it at once. No answer shows the
     secret."""
     settings = _device_settings()
-    name = f.get("name", "")
+    name, back = f.get("name", ""), _back(f.get("next"))
     conn = _conn()
     try:
         db.init(conn)
-        doc = settings_store.read(conn).doc
+        stored = settings_store.read(conn)
+        doc, was = stored.doc, stored.snmp_secrets.get(name)
         waiting = snmp_rotation.pending(conn)
     except (sqlite3.Error, settings_store.DeclarationReadError):
         raise HTTPException(409, "patchbay can't read its settings. Try again.")
@@ -3859,31 +3972,23 @@ def devices_credential_rotate(request: Request, _: None = Depends(_device_editor
         conn.close()
     entry = next((e for e in doc.get("snmp_credentials", ()) if e["name"] == name), None)
     if entry is None:
-        return _snmp_page(request, 409, heading="Secret not changed",
+        return _snmp_page(request, 409, back=back, heading="Secret not changed",
                           error="That SNMP credential is gone.")
     parts = settings_store.snmp_parts(entry)
     if not parts:
-        return _snmp_page(request, 409, heading="Secret not changed",
+        return _snmp_page(request, 409, back=back, heading="Secret not changed",
                           error=f"The SNMP credential {name} has no secret to change.")
     users = snmp_rotation.users(doc, name)
     if f.get("step") != "save":
-        return _snmp_page(request, heading=f"New secret for {name}", users=users,
+        return _snmp_page(request, back=back, heading=f"New secret for {name}", users=users,
                           waiting=waiting, form={"name": name, "parts": parts,
                                                  "labels": SNMP_LABELS})
     given = {p: f.get(p, "") for p in parts}
     if not users:
-        def edit(doc: dict) -> dict:
-            if not any(e["name"] == name for e in doc.get("snmp_credentials", ())):
-                raise settings_store.DevicesRefused("That SNMP credential is gone.")
-            if snmp_rotation.users(doc, name):
-                raise settings_store.DevicesRefused(
-                    "A device uses it now. Open Change secret again.")
-            return doc
-
-        if why := _device_change(request, edit, {name: given}):
-            return _snmp_page(request, 409, heading="Secret not changed",
+        if why := _unused_secret(request, name, given, was):
+            return _snmp_page(request, 409, back=back, heading="Secret not changed",
                               error=f"Nothing was saved. {why}")
-        return _snmp_page(request, heading="Secret changed",
+        return _snmp_page(request, back=back, heading="Secret changed",
                           said=f"Saved the new secret of {name}. No device uses it, so the "
                                "monitoring engine had nothing to change.")
     env = environment()
@@ -3893,16 +3998,16 @@ def devices_credential_rotate(request: Request, _: None = Depends(_device_editor
                                   name, given)
         ended = snmp_rotation.wait(conn, nonce)
     except snmp_rotation.Refused as e:
-        return _snmp_page(request, 409, heading="Secret not changed", error=f"Nothing changed. {e}")
+        return _snmp_page(request, 409, back=back, heading="Secret not changed", error=f"Nothing changed. {e}")
     except rotation.Unavailable:
-        return _snmp_page(request, 409, heading="Secret not changed",
+        return _snmp_page(request, 409, back=back, heading="Secret not changed",
                           error="Nothing changed. patchbay can't reach the monitoring engine's "
                                 "requests folder, or the engine hasn't written its link file.")
     except KeyProblem as e:
-        return _snmp_page(request, 409, heading="Secret not changed",
+        return _snmp_page(request, 409, back=back, heading="Secret not changed",
                           error=f"Nothing changed, because patchbay can't encrypt the secret. {e}")
     except OSError as e:
-        return _snmp_page(request, 503, heading="Secret not changed",
+        return _snmp_page(request, 503, back=back, heading="Secret not changed",
                           error=f"Nothing changed. patchbay couldn't write the request: "
                                 f"{e.strerror or type(e).__name__}.")
     except sqlite3.Error:
@@ -3910,29 +4015,64 @@ def devices_credential_rotate(request: Request, _: None = Depends(_device_editor
     finally:
         conn.close()
     if ended is None:
-        return _snmp_page(request, 202, heading="Secret change under way",
+        return _snmp_page(request, 202, back=back, heading="Secret change under way",
                           said=f"The monitoring engine is still checking the devices that use "
                                f"{name}. patchbay saves the new secret once the engine says it's "
                                "done, at the latest at the next poll. Settings shows how it ends.")
     if ended["state"] == "done":
-        return _snmp_page(request, heading="Secret changed", reason=ended["reason"],
+        return _snmp_page(request, back=back, heading="Secret changed", reason=ended["reason"],
                           said=f"The monitoring engine changed the secret of {name} for the "
                                "devices that use it, and patchbay saved it.")
     if ended["state"] == "unsaved":
-        return _snmp_page(request, 409, heading="Secret changed in the engine only",
+        return _snmp_page(request, 409, back=back, heading="Secret changed in the engine only",
                           reason=ended["reason"],
                           error=f"The monitoring engine changed the secret of {name}, and "
                                 "patchbay didn't save it.")
-    return _snmp_page(request, 409, heading="Secret not changed", reason=ended["reason"],
+    return _snmp_page(request, 409, back=back, heading="Secret not changed", reason=ended["reason"],
                       error=f"The monitoring engine kept the old secret of {name}, and so did "
                             "patchbay.")
 
 
+def _secret_changed(name: str, was: tuple[str, str] | None) -> str | None:
+    """Why a save stops when the secret of the SNMP credential `name` isn't the
+    one that the request read, `was` (sealed, revision): another tab saved one.
+    An edit calls it, under the write lock."""
+    conn = _conn()
+    try:
+        now = settings_store.read(conn).snmp_secrets.get(name)
+    finally:
+        conn.close()
+    return None if now == was else (
+        f"The secret of the SNMP credential {name} changed meanwhile, in another tab for example.")
+
+
+def _unused_secret(request: Request, name: str, given: dict[str, str],
+                   was: tuple[str, str] | None) -> str | None:
+    """Save the new secret of an SNMP credential that no device uses and whose
+    secret is still `was`, both checked again under the write lock. Returns why
+    it was refused, or None."""
+    def edit(doc: dict) -> dict:
+        if why := _secret_changed(name, was):
+            raise settings_store.DevicesRefused(f"{why} Try again.")
+        if not any(e["name"] == name for e in doc.get("snmp_credentials", ())):
+            raise settings_store.DevicesRefused("That SNMP credential is gone.")
+        if snmp_rotation.users(doc, name):
+            raise settings_store.DevicesRefused("A device uses it now. Open Change secret again.")
+        return doc
+    return _device_change(request, edit, {name: given})
+
+
+# the add form's boxes for a new secret of its SNMP credential, after the device
+# didn't answer with the saved one (#683)
+NEW_SECRET = {part: f"new_{part}" for part in SNMP_LABELS}
+AS_TYPED = ("password", "enable", *NEW_SECRET.values())
+
+
 def _device_fields(form: Mapping[str, list[str]]) -> dict[str, str]:
-    """A device's form, each field stripped but a login's passwords (#552): a
-    space can be part of one. `confirm_public` keeps every address that it
+    """A device's form, each field stripped but its passwords and secrets
+    (#552): a space can be part of one. `confirm_public` keeps every address that it
     has, with spaces between."""
-    return {k: v[0] if k in ("password", "enable") else
+    return {k: v[0] if k in AS_TYPED else
             " ".join(v) if k == "confirm_public" else v[0].strip() for k, v in form.items()}
 
 
@@ -3961,11 +4101,14 @@ def _write_backup_files() -> None:
 @contextlib.contextmanager
 def _device_busy(name: str):
     """Keep the poll's restore step off the device while Settings changes it
-    in the engine and on patchbay's list (devices.mark)."""
+    in the engine and on patchbay's list (devices.mark). An add puts what the
+    engine found in the dict that this yields."""
+    did: dict = {}
+
     def mark(done: bool) -> None:
         conn = _conn()
         try:
-            managed_devices.mark(conn, name, done)
+            managed_devices.mark(conn, name, done, did.get("found"))
         finally:
             conn.close()
     try:
@@ -3973,7 +4116,7 @@ def _device_busy(name: str):
     except sqlite3.Error:
         raise HTTPException(409, "patchbay can't write to its database. Try again.")
     try:
-        yield
+        yield did
     finally:
         try:
             mark(True)
@@ -4007,6 +4150,7 @@ def _refill(f: dict[str, str], fields: tuple[str, ...], **view) -> dict:
             doc, _ = settings_store.effective(stored, env)
             dv = managed_devices.page(conn, stored, doc, settings, True, env)
             logins = login_view.page(conn, stored, doc, env, settings, False)
+            login_view.suggest(logins, managed_devices.systems(conn))
         finally:
             conn.close()
     except Exception as e:  # the message alone, with the way back
@@ -4020,10 +4164,73 @@ def _refill(f: dict[str, str], fields: tuple[str, ...], **view) -> dict:
 LOGIN_FIELDS = ("login", "model", "login_name", "login_user", "confirm_public")
 
 
-def _refill_device(f: dict[str, str], back: str | None, **view) -> dict:
-    """The add form again."""
-    return _refill(f, ("host", "name", "address", "snmp", "note", "pick",
+def _refill_device(f: dict[str, str], back: str | None, at: str = "", why: str = "",
+                   **view) -> dict:
+    """The add form again. `neighbor` is the discovered neighbor that it adds
+    (#683). It keeps the boxes for a new SNMP secret until the add works."""
+    if f.get("new_secret"):
+        view.setdefault("fix", _new_secret_boxes(f["new_secret"]))
+        view["fix_again"] = any(f.get(k) for k in NEW_SECRET.values())
+    shown = _refill(f, ("host", "name", "address", "snmp", "note", "pick", "neighbor",
+                       "neighbor_name",
                        *device_form.MARKERS, *LOGIN_FIELDS), next=back, **view)
+    # an error goes beside its field (#683), if the form shows that one
+    if shown and at and (at not in NEW_SECRET.values() or shown.get("fix")) and (
+            at != "snmp" or len(shown["dv"]["usable"]) > 1):
+        shown["typed"] |= {"at": at, "why": why}
+    return shown
+
+
+def _new_secret_boxes(name: str) -> dict | None:
+    """What the add form needs to take a new secret for the SNMP credential
+    `name` (#683), or None when it has none or a device uses it: then only
+    Change secret changes it, which has the engine check each device first."""
+    conn = _conn()
+    try:
+        doc = settings_store.read(conn).doc
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        return None
+    finally:
+        conn.close()
+    entry = next((e for e in doc.get("snmp_credentials", ()) if e["name"] == name), None)
+    if entry is None or snmp_rotation.users(doc, name):
+        return None
+    parts = settings_store.snmp_parts(entry)
+    return {"name": name, "labels": [(NEW_SECRET[p], SNMP_LABELS[p]) for p in parts]} \
+        if parts else None
+
+
+def _saved_secret(name: str, env) -> tuple[tuple[str, str] | None, dict[str, str] | None]:
+    """An SNMP credential's saved row (sealed, revision), and the secret in it."""
+    conn = _conn()
+    try:
+        stored = settings_store.read(conn)
+    finally:
+        conn.close()
+    return stored.snmp_secrets.get(name), settings_store.snmp_secret(Vault(env), stored, name)
+
+
+def _login_field(errors: Mapping[str, str], device: str, f: Mapping[str, str]) -> str:
+    """The box of a device's form that a refused login is about, or an empty one."""
+    from . import login_view
+    new = f.get("login") == login_view.NEW
+    return next((box for part, box in (
+        ("Name", "login_name" if new else ""), ("User name", "login_user" if new else ""),
+        (device, "model"), ("Password", "password"), ("Enable password", "enable"))
+        if part in errors), "")
+
+
+# the engine has the device and patchbay's list doesn't: the poll reads the engine's list
+ADOPT_LATER = "You can adopt it on Settings, under Devices, after the next poll."
+
+
+def _why_unsaved(text: str) -> str:
+    """A refusal's reason, for a page on which something else was saved."""
+    for start in ("Nothing was saved: ", "Nothing was saved. ", "Nothing was saved, because "):
+        if text.startswith(start):
+            text = text[len(start):]
+            return text[:1].upper() + text[1:] if start.endswith("because ") else text
+    return text
 
 
 @app.post("/settings/devices/add")
@@ -4046,23 +4253,25 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
     settled = device_form.settle(f)
     f = settled.form
 
-    def refused(status: int, error: str) -> Response:
-        return _device_page(request, status, heading="Device not added", back=back,
-                            error=error, **_refill_device(f, back))
+    def refused(status: int, error: str, at: str = "", **view) -> Response:
+        return _device_page(request, status, part="switch", heading="Device not added", back=back,
+                            error=error, **_refill_device(f, back, at, error, **view))
 
     if settled.error:
-        return refused(400, f"Nothing was saved. {settled.error}")
+        return refused(400, f"Nothing was saved. {settled.error}", settled.at)
     if not settled.ready:
-        return _device_page(request, 409 if settled.ask and adding else 200,
+        return _device_page(request, 409 if settled.ask and adding else 200, part="switch",
                             heading="Add a device", back=back,
                             **_refill_device(f, back, lookup=settled))
     raw = {k: f[k] for k in ("name", "address", "snmp", "note") if f.get(k)}
     if not raw.get("snmp"):
-        return refused(400, "Nothing was saved. Pick an SNMP credential.")
+        return refused(400, "Nothing was saved. Pick an SNMP credential.", "snmp")
     try:
         entry = settings_store.check_entry("devices", raw)
     except ValueError as e:
-        return refused(400, f"Nothing was saved. The device's {e}.")
+        at = e.field if isinstance(e, settings_store.BadField) else ""
+        return refused(400, f"Nothing was saved. The device's {e}.",
+                       at if at in ("name", "address", "snmp") else "")
     env = environment()
     conn = _conn()
     try:
@@ -4076,14 +4285,34 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
     credential = next((e for e in doc.get("snmp_credentials", ()) if e["name"] == entry["snmp"]),
                       None)
     busy = _snmp_busy()
-    why = ("That SNMP credential is gone." if credential is None else
-           SNMP_BUSY.format(name=busy) if busy == entry["snmp"] else
-           next((p.partition(": ")[2].capitalize() + "." for p in settings_store.device_problems(
-               {**doc, "devices": [*doc.get("devices", ()), entry]})), None)
-           or next((f"There is a device called {entry['name']} already."
-                    for d in doc.get("devices", ()) if d["name"] == entry["name"]), None))
-    secret = None
+    others = list(doc.get("devices", ()))
+    why, at = ("That SNMP credential is gone." if credential is None else
+               SNMP_BUSY.format(name=busy) if busy == entry["snmp"] else None), ""
     if why is None:
+        why = (next((p.partition(": ")[2].capitalize() + "." for p in settings_store.device_problems(
+                   {**doc, "devices": [*others, entry]})), None)
+               or next((f"There is a device called {entry['name']} already."
+                        for d in others if d["name"] == entry["name"]), None))
+        at = "" if why is None else (
+            "name" if any(d["name"].lower() == entry["name"].lower() for d in others) else
+            "address" if any(d["address"] == entry["address"] for d in others) else "")
+    # a new secret for the credential, from the boxes that a refused add shows (#683)
+    fresh = {p: f.get(k, "") for p, k in NEW_SECRET.items()
+             if credential and p in settings_store.snmp_parts(credential)}
+    fixing = any(f.get(k) for k in NEW_SECRET.values())
+    if why is None and fixing:
+        if f.get("new_secret") != entry["snmp"]:
+            why = (f"The new secret is for the SNMP credential {f.get('new_secret')}, and you picked "
+                   f"{entry['snmp']}. Pick one of them, and enter the secret again.")
+        elif snmp_rotation.users(doc, entry["snmp"]):
+            why = "A device uses that SNMP credential now. Change its secret on Settings."
+        elif not all(fresh.values()):
+            why = "Enter each new secret of the SNMP credential, or none of them."
+            at = next(NEW_SECRET[p] for p, v in fresh.items() if not v)
+        secret = fresh
+    else:
+        secret = None
+    if why is None and not fixing:
         try:
             secret = settings_store.snmp_secret(Vault(env), stored, credential["name"])
         except KeyProblem as e:
@@ -4108,27 +4337,59 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
             ask.append(e.why)
         except settings_view.Refused as e:
             _log_mismatch(request, e, login, entry["name"])
-            why = f"Its config backup login: {str(e).removeprefix('Nothing was saved: ')}"
+            why = f"Its config backup login: {_why_unsaved(str(e))}"
+            at = _login_field(e.detail["errors"], entry["name"], f)
         except KeyProblem as e:
             why = f"patchbay can't read the login's saved password. {e}"
     if why:
-        return refused(409, f"Nothing was saved. {why}")
+        return refused(409, f"Nothing was saved. {why}", at)
     if ask:
-        return refused(409, f"Nothing was saved. {'. '.join(ask)}, and add the device again.")
+        return refused(409, f"Nothing was saved. {'. '.join(ask)}, and add the device again.",
+                       "confirm_public" if name_lookup.public(address) and address not in confirmed
+                       else "")
 
     def edit(doc: dict) -> dict:
         # read again under the write lock: a change asked for since the check
         # above didn't name this device, so the engine may keep its old secret
         if _snmp_busy() == entry["snmp"]:
             raise settings_store.DevicesRefused(SNMP_BUSY.format(name=entry["snmp"]))
+        # a secret that another tab saved since isn't the one that the engine has now
+        if why := _secret_changed(entry["snmp"], was):
+            raise settings_store.DevicesRefused(
+                f"{why} {ADOPT_LATER}")
         return {**doc, "devices": [*doc.get("devices", []), entry]}
 
+    kept, was = "Nothing was saved.", stored.snmp_secrets.get(entry["snmp"])
+    if fixing:
+        # as Change secret does for a credential that no device uses. The address has its
+        # yes by now, so the new secret goes nowhere that the saved one couldn't
+        try:
+            why = _unused_secret(request, entry["snmp"], fresh, was)
+            if not why:
+                was, mine = _saved_secret(entry["snmp"], env)
+                if mine != fresh:
+                    why = (f"The secret of the SNMP credential {entry['snmp']} changed meanwhile, "
+                           "in another tab for example. Try again.")
+        except HTTPException as e:
+            why = _why_unsaved(str(e.detail))
+        if why:
+            return refused(409, f"Nothing was saved. {why}")
+        kept = f"patchbay saved the new secret of {entry['snmp']}, and didn't add the device."
     unsaved = None      # why the login wasn't saved with the device
-    with _device_busy(entry["name"]):
+    with _device_busy(entry["name"]) as did:
         try:
             found = managed_devices.add(settings, entry, credential, secret or {})
         except managed_devices.EngineError as e:
-            return refused(502, f"Nothing was saved. {managed_devices.refusal(e, entry, credential)}")
+            # a wrong community is corrected here, beside the error
+            silent = managed_devices.unanswered(e, entry)
+            f["new_secret"] = entry["snmp"] if silent == "SNMP" else ""
+            for k in NEW_SECRET.values():
+                f.pop(k, None)
+            at = {"ICMP": "address", "SNMP": next(iter(
+                NEW_SECRET[p] for p in settings_store.snmp_parts(credential)), "")}.get(silent, "")
+            return refused(502, f"{kept} {managed_devices.refusal(e, entry, credential)}", at,
+                           snmp_in_use=bool(f["new_secret"]) and any(
+                               d.get("snmp") == entry["snmp"] for d in doc.get("devices", ())))
         try:
             if wants:
                 try:
@@ -4143,31 +4404,37 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
                     # the login changed since the check: the device goes on the list alone
                     _log_mismatch(request, e, login, entry["name"])
                     unsaved = (e.fact if isinstance(e, login_view.Internet) else str(
-                        e.detail if isinstance(e, HTTPException) else e).removeprefix(
-                            "Nothing was saved: "))
+                        e.detail if isinstance(e, HTTPException) else e))
+                    unsaved = _why_unsaved(unsaved)
                     why = _device_change(request, edit)
             else:
                 why = _device_change(request, edit)
         except HTTPException as e:
-            why = str(e.detail)
+            why = _why_unsaved(str(e.detail))
         except sqlite3.OperationalError as e:
             if not _is_busy(e):
                 raise
             # the engine has it now: say so, rather than a bare "try again"
-            why = ("patchbay's database was busy. Adopt it from the monitoring engine on "
-                   "Settings, under Devices.")
+            why = f"patchbay's database was busy. {ADOPT_LATER}"
+        if not why:
+            did["found"] = found
     if why:
-        return _device_page(request, 409, heading="Device added to the engine only", back=back,
+        return _device_page(request, 409, part="switch", heading="Device added to the engine only", back=back,
                             error=f"The monitoring engine added {entry['name']}, but patchbay "
-                                  f"couldn't add it to its own list. {why}", found=found)
+                                  f"couldn't add it to its own list. {why}", found=found,
+                            adopt_later=ADOPT_LATER in why)
     if wants and not unsaved:
         _write_backup_files()
+    if not unsaved and _in_setup(back):
+        # the screen says what was added, and the next step is on it
+        return _see(f"{back}?{urlencode({'added': entry['name']})}"
+                    f"#{'devices' if back == wizard.path('device') else 'neighbors'}")
     said = (f"Added {entry['name']} at {entry['address']} to the monitoring engine, which "
             "monitors it by that address.")
     if wants and not unsaved:
         said += (f" The config backup engine signs in to it with the login {login} next. "
                  "Settings > Devices says how its first backup went.")
-    return _device_page(request, heading="Device added", found=found, back=back, said=said,
+    return _device_page(request, part="switch", heading="Device added", found=found, back=back, said=said,
                         error=f"Its config backup login wasn't saved: {unsaved} Give it one "
                               "on Settings, under Devices." if unsaved else None)
 
@@ -4286,9 +4553,14 @@ def _device_login_change(request: Request, name: str, edit, heading: str,
     why, and with `typed`, shows the form again with the boxes that the
     picked login needs (#637), so it works without a script too. It never
     holds a password."""
-    def refused(status: int, error: str, again: bool = True) -> Response:
-        return _device_page(request, status, heading=heading, error=error, **(
-            _refill(typed, LOGIN_FIELDS, login_for=name) if again and typed else {}))
+    back = _back((typed or {}).get("next"))
+
+    def refused(status: int, error: str, again: bool = True, errors=None) -> Response:
+        shown = _refill(typed, LOGIN_FIELDS, login_for=name) if again and typed else {}
+        if shown and (at := _login_field(errors or {}, name, typed)):
+            shown["typed"] |= {"at": at, "why": error}
+        return _device_page(request, status, part="login", back=back, heading=heading, error=error,
+                            **shown)
 
     try:
         with _saving_settings() as (conn, env):
@@ -4297,13 +4569,13 @@ def _device_login_change(request: Request, name: str, edit, heading: str,
                     edit, (typed or {}).get("confirm_public", "").split()))
     except settings_view.Refused as e:
         _log_mismatch(request, e, (typed or {}).get("login", ""), name)
-        return refused(409 if e.stale else 400, str(e), not e.stale)
+        return refused(409 if e.stale else 400, str(e), not e.stale, e.detail["errors"])
     except HTTPException as e:
         if e.status_code == 503 or not isinstance(e.detail, str):
             raise
         return refused(e.status_code, e.detail)
     _write_backup_files()
-    return _devices_back(name, said)
+    return _see(f"{back}?saved=login#logins") if back else _devices_back(name, said)
 
 
 @app.post("/settings/devices/backup")
@@ -4362,7 +4634,7 @@ def _neighbor_change(request: Request, f: dict[str, str], change) -> Response:
         db.init(conn)
         if not change(conn, f.get("key", ""), f.get("name", ""),
                       _author(request, load_settings(read_db=False))):
-            return _device_page(request, 400, heading="Neighbor not changed",
+            return _device_page(request, 400, part="switch", heading="Neighbor not changed",
                                 back=_back(f.get("next")),
                                 error="That isn't a neighbor name, address, or MAC.")
     except sqlite3.Error:
@@ -5444,7 +5716,6 @@ def configs(request: Request):
 
 def _pager_base(node: str, want, prev, src=None) -> str:
     """Pager link prefix that keeps an open view/diff while paging."""
-    from urllib.parse import quote, urlencode
     q = {k: v for k, v in (("src", src), ("v", want), ("prev", prev)) if v}
     return f"/configs/{quote(node, safe='')}?" + (urlencode(q) + "&" if q else "")
 
@@ -5553,7 +5824,6 @@ def config_node(request: Request, node: str):
 
 def _qs(hide_down: bool, hide_unseen: bool, **extra: str) -> str:
     """The query string that carries the port filters (#500) along a link."""
-    from urllib.parse import urlencode
     q = {**extra, **{k: "1" for k, v in (("hide_down", hide_down),
                                          ("hide_unseen", hide_unseen)) if v}}
     return "?" + urlencode(q) if q else ""

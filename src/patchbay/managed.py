@@ -75,6 +75,11 @@ class LinkProblem(Exception):
     """Why the link file can't be used, in words that name no secret."""
 
 
+class NotWritten(LinkProblem):
+    """There is no link file yet: the only problem that a new install has while
+    its engines start."""
+
+
 @dataclass(frozen=True)
 class Link:
     address: str
@@ -90,7 +95,8 @@ class Managed:
     """One managed engine as the pages show it. Holds no secret.
     `state`: polled, waiting (the stack hasn't given patchbay what it needs;
     `why` says what), or shadowed (a source entry that you typed takes its
-    place). `typed` says whether that entry points at the built-in engine."""
+    place). `typed` says whether that entry points at the built-in engine.
+    `starting`: it waits because the install is new, which is no fault (#683)."""
     role: str
     source: str
     title: str
@@ -98,6 +104,7 @@ class Managed:
     address: str | None = None
     why: str | None = None
     typed: str | None = None            # None, "built-in", or "other"
+    starting: bool = False
 
 
 def is_volume(path: str) -> bool:
@@ -138,7 +145,7 @@ def _read_doc(link_dir: str | None, name: str, who: str) -> dict:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                      | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
-        raise LinkProblem(f"the {who} hasn't written its link file yet") from None
+        raise NotWritten(f"the {who} hasn't written its link file yet") from None
     except OSError:
         raise LinkProblem("patchbay can't open the link file: check that the link volume is "
                           "mounted, and that the file belongs to patchbay's user") from None
@@ -222,12 +229,20 @@ def read_config_backup_link(link_dir: str | None = None) -> str:
 
 
 def resolve(typed: Mapping[str, str | None], link_dir: str | None = None,
-            config_backup_dir: str | None = None) -> tuple[dict[str, str | None], tuple[Managed, ...]]:
+            config_backup_dir: str | None = None, *,
+            starting: bool = False) -> tuple[dict[str, str | None], tuple[Managed, ...]]:
     """The fields of Settings that managed engines fill, and how each engine
     stands. `typed` maps each source that has an entry to its address (None
     when unknown): that entry wins, so an engine never has two. Nothing is
     managed without its link volume: `link` for the monitoring engine,
-    `link-config-backup` for the config backup engine."""
+    `link-config-backup` for the config backup engine. `starting`: the install
+    is new, so an engine without a link file is still starting."""
+    def waits(role: str, source: str, title: str, e: LinkProblem) -> Managed:
+        new = starting and isinstance(e, NotWritten)
+        return Managed(role, source, title, "waiting", starting=new, why=(
+            f"the {title.lower()} is still starting, which takes a few minutes on a new install"
+            if new else str(e)))
+
     dirs = {"monitor": link_dir or LINK_DIR, "config-backup": config_backup_dir or CONFIG_BACKUP_DIR}
     fields: dict[str, str | None] = {}
     out = []
@@ -254,7 +269,7 @@ def resolve(typed: Mapping[str, str | None], link_dir: str | None = None,
             try:
                 link = read_link(link_dir)
             except LinkProblem as e:
-                out.append(Managed(role, source, title, "waiting", why=str(e)))
+                out.append(waits(role, source, title, e))
             else:
                 fields |= {"librenms_url": link.address, "librenms_token": link.token}
                 out.append(Managed(role, source, title, "polled", address=link.address))
@@ -262,7 +277,7 @@ def resolve(typed: Mapping[str, str | None], link_dir: str | None = None,
             try:
                 address = read_config_backup_link(dirs[role])
             except LinkProblem as e:
-                out.append(Managed(role, source, title, "waiting", why=str(e)))
+                out.append(waits(role, source, title, e))
             else:
                 fields["oxidized_url"] = address
                 out.append(Managed(role, source, title, "polled", address=address))
@@ -272,7 +287,7 @@ def resolve(typed: Mapping[str, str | None], link_dir: str | None = None,
 def warnings(states: tuple[Managed, ...]) -> list[str]:
     """What Ops and the poll say about an engine that patchbay can't read."""
     return [f"{m.title.lower()}: {m.why}, so patchbay doesn't poll {sources.SOURCES[m.source].title}"
-            for m in states if m.why]
+            for m in states if m.why and not m.starting]
 
 
 # --- an entry that points at the built-in engine -----------------------------------

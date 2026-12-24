@@ -7,7 +7,8 @@
 {% block purpose %}{% endblock %}
 {% block main %}
 <div class="settings">
-<p role="alert" class="warn" id="refusal" tabindex="-1" autofocus>{{ error | code }}</p>
+{% set placed = form and retry and logins and retry.at %}
+{% if not placed %}<p role="alert" class="warn" id="refusal" tabindex="-1" autofocus>{{ error | code }}</p>{% endif %}
 {% if form and retry and logins %}
 <p class="help">Nothing was saved. Fix what the message says, and save again. Enter any password again: patchbay doesn't put one back in the form.</p>
 {{ login_form(retry, logins, back or '') }}
@@ -16,5 +17,6 @@
 <p>{% if back %}<a href="{{ back }}">Back to setup</a>{% else %}<a href="{{ settings_url('logins') }}">Back to Settings</a>{% endif %}</p>
 </div>
 {% include "_settings_style.html" %}
-<script>document.getElementById("refusal").focus();</script>
+{% include "_login_pick_script.html" %}
+<script>(document.getElementById("refusal") ?? document.querySelector("[aria-invalid]"))?.focus();</script>
 {% endblock %}

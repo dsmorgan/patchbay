@@ -46,7 +46,7 @@ from collections import ChainMap, Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from . import db, pins, plugin_settings, sources as src
+from . import db, pins, plugin_settings, sources as src, wizard
 from .retention import parse_keep_spec
 from .sources import FALSE, SOURCES, TRUE
 from .timefmt import local_time
@@ -1172,6 +1172,8 @@ class Stored:
     snmp_secrets: dict[str, tuple[str, str]] = field(default_factory=dict)
     # a plugin's entry still has a text that is a secret now; `doc` hasn't (`_settle`)
     loose: bool = False
+    # when the first start of a stack install made the database (wizard.starting, #683)
+    installed_at: float | None = None
 
 
 def held_by_plugins(doc: Mapping[str, Any]) -> set[str]:
@@ -1215,9 +1217,13 @@ def _read(conn: sqlite3.Connection) -> Stored:
     rows = conn.execute("SELECT setting, entry, note FROM settings "
                         "ORDER BY setting, position").fetchall() if "settings" in tables else []
     mark = conn.execute("SELECT value FROM app_state WHERE key = ?", (SEEDED,)).fetchone()
+    made = conn.execute("SELECT value FROM app_state WHERE key = ?",
+                        (wizard.INSTALLED,)).fetchone()
+    installed_at = wizard.installed_at(made[0]) if made else None
     if not rows and not mark:
         return Stored(cfg={k[4:]: v for k, v in conn.execute(
-            "SELECT key, value FROM app_state WHERE key LIKE 'cfg:%'")})
+            "SELECT key, value FROM app_state WHERE key LIKE 'cfg:%'")},
+            installed_at=installed_at)
     doc: dict[str, Any] = {}
     loose = False
     try:
@@ -1243,7 +1249,8 @@ def _read(conn: sqlite3.Connection) -> Stored:
     if "sources" in doc or (credentials.keys() - held_by_plugins(doc)) & SOURCES.keys() \
             or conn.execute("SELECT 1 FROM app_state WHERE key = ?", (SOURCES_MOVED,)).fetchone():
         doc.setdefault("sources", [])
-    return Stored(True, doc, {}, skipped, credentials, _login_secrets(conn, tables), snmp, loose)
+    return Stored(True, doc, {}, skipped, credentials, _login_secrets(conn, tables), snmp, loose,
+                  installed_at)
 
 
 def _initial(cfg: Mapping[str, str], env: Mapping[str, str],

@@ -22,7 +22,7 @@ from typing import Any, Mapping
 
 from dotenv.main import DotEnv
 
-from . import access, managed, plugin_settings, readonly, settings_store, sources
+from . import access, managed, plugin_settings, readonly, settings_store, sources, wizard
 
 log = logging.getLogger(__name__)
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
@@ -493,7 +493,8 @@ def _built_in_fields(stored: settings_store.Stored, doc: Mapping[str, Any],
         fields = sources.env_fields(env)
         typed = {n: sources.split_login(fields[s.address])[0]
                  for n, s in sources.SOURCES.items() if fields[s.address]}
-        found, states = managed.resolve(typed)
+        found, states = managed.resolve(
+            typed, starting=wizard.starting(stored.installed_at))
         return {**fields, **found, "managed": states,
                 "source_verify": {n: v for n, v in checks.items() if v is not None}}
     out: dict[str, Any] = dict.fromkeys(sources.FIELDS)
@@ -510,7 +511,8 @@ def _built_in_fields(stored: settings_store.Stored, doc: Mapping[str, Any],
             unusable[name] = str(problem)
         else:
             out |= sources.fields(e, credential)
-    found, states = managed.resolve({e["source"]: e["address"] for e in doc["sources"]})
+    found, states = managed.resolve({e["source"]: e["address"] for e in doc["sources"]},
+                                    starting=wizard.starting(stored.installed_at))
     for m in states:
         if m.typed and m.state == "polled":
             # the engine took the entry's place (#357): its credential isn't used
