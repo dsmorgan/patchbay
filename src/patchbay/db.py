@@ -1120,15 +1120,8 @@ def missing_columns(conn: sqlite3.Connection,
 
 
 def _refuse_incomplete(lacks: dict[str, list[str]], came_from: str | None) -> None:
-    if not lacks:
-        return
-    v = release.parse(came_from or "")
-    was = f"records release {'.'.join(map(str, v))}" if v else "records no release"
-    names = ", ".join(f"{t}.{c}" for t, columns in lacks.items() for c in columns)
-    raise release.Incomplete(
-        f"the database {was}, but it lacks columns that patchbay {release.__version__} needs and "
-        f"no upgrade adds: {names}. It's damaged, or something else changed it. Restore a backup "
-        f"from before that with `patchbay restore`")
+    if lacks:
+        raise release.Incomplete(release.why_incomplete(lacks, came_from))
 
 
 def _drop_unfinished(conn: sqlite3.Connection) -> None:

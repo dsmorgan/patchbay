@@ -1974,20 +1974,48 @@ def test_a_damaged_record_without_the_floors_columns_is_refused_everywhere(home,
     assert "Nothing was changed" in capsys.readouterr().err and bytes_of(live) == before
 
 
-def test_an_incomplete_database_goes_back_as_it_was(home, capsys):
-    """With a record of the floor, but not its columns: the upgrade fails as a
-    migration that fails does, and records nothing."""
+@pytest.mark.parametrize("env, steps", [
+    ({"PATCHBAY_STACK": "3"}, "set PATCHBAY_VERSION=0.51 in the .env file"),
+    ({"container": "podman", "PATCHBAY_STACK": "3"}, "set Image=ghcr.io/dsmorgan/patchbay:0.51 in"),
+    ({}, "the image tag 0.51 for both")])
+def test_an_incomplete_database_is_refused_with_the_way_that_keeps_the_data_first(
+        home, capsys, monkeypatch, env, steps):
     tmp, path = home
+    for key in ("container", "PATCHBAY_STACK"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    good = _old_backup(tmp, "0.49.0", "0.49.1", "20260101T000000Z")
     make(path, "0.49.0")
     _without(path, "alerts", "receivers")
-    before = fingerprint(path)
-    for _ in range(2):                                  # a restart reuses the backup
-        assert premigrate.prepare(path, "web") == 1
-        err = capsys.readouterr().err
-        assert "alerts.receivers" in err and "Nothing changed" in err
-        assert fingerprint(path) == before and len(backups(tmp)) == 1
+    worse = str(tmp / "backups" / "patchbay-20260201T000000Z.db")
+    db.backup(path, worse)                              # newer, but it lacks the column too
+    before = bytes_of(path)
+    assert premigrate.prepare(path, "web") == premigrate.prepare(path, "poller") == 1
+    err = capsys.readouterr().err
+    assert "alerts.receivers" in err and "Nothing was changed" in err
+    assert err.index("0.51.x can add them") < err.index(steps) < err.index(good)
+    assert worse not in err
+    assert bytes_of(path) == before and backups(tmp) == [good]      # no copy of the damage
     assert not os.path.exists(premigrate.marker_path(path))
-    assert release.assess(path).recorded == "0.49.0"
+    with db.connect(path) as conn:                      # as 0.51.x adds it
+        conn.execute("ALTER TABLE alerts ADD COLUMN receivers TEXT")
+    assert premigrate.prepare(path, "web") is None
+    assert release.assess(path).kind == "same" and "'marker','kept'" in fingerprint(path)
+
+
+def test_a_start_checks_a_database_that_records_this_release(home, capsys, monkeypatch):
+    """0.51.x opens no database from a later release, so only a backup is left."""
+    tmp, path = home
+    monkeypatch.setattr(release, "__version__", "0.52.0")
+    make(path, "0.52.0")
+    assert premigrate.prepare(path, "web") is None
+    _without(path, "alerts", "receivers")
+    before = bytes_of(path)
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert "alerts.receivers" in err and "0.51" not in err and "`patchbay restore`" in err
+    assert bytes_of(path) == before
 
 
 def test_a_start_with_a_damaged_record_waits_for_a_peer(home, capsys):
