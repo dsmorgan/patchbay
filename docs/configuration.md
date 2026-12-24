@@ -1487,7 +1487,9 @@ If you don't need the sources that **Settings** names anymore, select the **Go o
 button there. Meanwhile, you can still set up a plugin that declares its settings.
 
 After an upgrade from a release that didn't note this, what the last poll used counts until both
-services have started.
+services have started. If you have no poller, as when cron runs `patchbay poll`, it counts for
+good, because patchbay can't tell that no poller is coming. If you removed one of those
+sources, select **Go on without**.
 
 A service that has never started has noted nothing, and a variable that you add counts only
 once its service has started with it. If the web service moves the sources before that, at its

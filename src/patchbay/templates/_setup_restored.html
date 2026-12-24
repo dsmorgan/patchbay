@@ -24,6 +24,12 @@
   <li>The config backup engine: {{ restored.config.why | code }}</li>
   {% endif %}
   {% endif %}
+  {% if restored.missing %}
+  {% set one = restored.missing | length == 1 %}
+  <li><span style="color: var(--warn)">patchbay doesn't poll {% for s in restored.missing %}<b>{{ s | source_title }}</b>{{ "" if loop.last else (" and " if loop.revindex == 2 else ", ") }}{% endfor %}.</span>
+  The backup's install had {{ "it" if one else "them" }} in its env file or its services' environment, which a
+  backup doesn't hold, and this install doesn't have {{ "it" if one else "them" }}. Add {{ "it" if one else "them" }} on <b>Settings &gt; Sources</b>.</li>
+  {% endif %}
   <li>Not in a backup: the engines' own history, such as graphs, port history, and event logs, and the config
   history in the config backup engine's repository.</li>
 </ul>

@@ -222,6 +222,56 @@ def test_a_restore_keeps_what_the_running_poller_has(tmp_path, new):
         assert "sources" not in store.read(c).doc
 
 
+@pytest.mark.parametrize("password", [True, False])
+def test_the_page_names_the_sources_that_a_backup_doesnt_bring(tmp_path, new, password):
+    """The backup's last poll used three from its env file and the stack's
+    LibreNMS. This install has phpIPAM and its own engines."""
+    backup, key = _old_install(tmp_path, new.env, password=password)
+    with db.connect(str(backup)) as c:
+        db.save_configured_sources(c, ["librenms", "phpipam", "unifi", "pfsense", "acme"])
+    code = new.start()
+    for name, value in (("URL", "https://ipam.example.net"), ("APP_ID", "x"), ("TOKEN", "t")):
+        new.env.setenv(f"IPAM_{name}", value)
+    with db.connect(new.db) as c:
+        for service in (store.WEB, store.POLLER):
+            store.note_env_sources(c, environment(), service)
+    with _client() as c:
+        page = _post(c, code, backup.read_bytes(), key).text
+    assert "patchbay doesn't poll <b>pfSense</b> and <b>UniFi</b>." in page
+    assert "phpIPAM" not in page
+    with db.connect(new.db) as c:
+        assert store.EARLIER not in store.env_lists(c)
+
+
+def test_the_page_names_no_source_when_the_backup_owns_them(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    with db.connect(str(backup)) as c:
+        db.save_configured_sources(c, ["unifi"])
+        db.set_state(c, store.SOURCES_MOVED, "1")
+    code = new.start()
+    with _client() as c:
+        page = _post(c, code, backup.read_bytes(), key).text
+    assert "Backup restored" in page and "patchbay doesn't poll" not in page
+
+
+def test_a_backups_earlier_row_goes_once_both_services_noted(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    with db.connect(str(backup)) as c:
+        db.save_configured_sources(c, ["unifi"])
+        c.commit()
+        store.note_env_sources(c, {}, store.WEB)
+        assert store.EARLIER in store.env_lists(c)
+    code = new.start()
+    with db.connect(new.db) as c:
+        for service in (store.WEB, store.POLLER):
+            store.note_env_sources(c, {}, service)
+    with _client() as c:
+        assert _post(c, code, backup.read_bytes(), key).status_code == 200
+    with db.connect(new.db) as c:
+        assert store.env_lists(c) == {store.WEB: {}, store.POLLER: {}}
+        assert store.why_not_moved(c, environment()) is None
+
+
 def test_an_older_backup_is_migrated_on_the_way_in(tmp_path, new):
     backup, key = _old_install(tmp_path, new.env)
     with sqlite3.connect(backup) as c:

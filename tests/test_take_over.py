@@ -301,6 +301,105 @@ def test_the_poller_names_itself_to_its_polls_and_its_start(monkeypatch, clean_e
     assert seen == [st.POLLER, ["patchbay", "poll", "--service", "poller"]]
 
 
+def _three_lists(it):
+    """Every row says the same, so whichever one a call changes shows."""
+    with db.connect(it.path) as conn:
+        for service in (st.WEB, st.POLLER, st.COMMAND):
+            st.note_env_sources(conn, ENV["unifi"], service)
+
+
+def _lists(it):
+    with db.connect(it.path) as conn:
+        return st.env_lists(conn)
+
+
+ONLY_WEB = {st.WEB: {"phpipam": True}, st.POLLER: {"unifi": True}, st.COMMAND: {"unifi": True}}
+
+
+@pytest.mark.parametrize("busy", [False, True], ids=["at its start", "with its record"])
+def test_a_poll_from_the_web_service_notes_for_web(install, monkeypatch, busy):
+    """Both of its call sites: the note at its start, and, where that one
+    failed, the one that goes with the poll's record."""
+    from patchbay import web
+
+    class Silent:
+        def configured(self, settings): return True
+        def collect(self, settings, conn): return "nothing"
+
+    it = install(web={"phpipam"})
+    _three_lists(it)
+    seen = []
+    if busy:
+        monkeypatch.setattr(st, "ensure", lambda *a: None)
+    else:
+        real = poll.run_cycle
+        monkeypatch.setattr(poll, "run_cycle", lambda *a, **k: seen.append(_lists(it)) or real(*a, **k))
+    monkeypatch.setattr("patchbay.collectors.available", lambda s: {"phpipam": Silent()})
+    monkeypatch.setattr(poll, "deliver", lambda *a: None)
+    with it.as_(st.WEB):
+        web._run_poll()
+    assert _lists(it) == ONLY_WEB
+    assert busy or seen == [ONLY_WEB]
+
+
+def test_the_web_services_start_notes_for_web(install, monkeypatch):
+    import uvicorn
+
+    served = []
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: served.append(a))
+    monkeypatch.setattr(cli, "_hold_database", lambda what: None)
+    monkeypatch.setattr(cli.dns_fallback, "install", lambda: None)
+    it = install(web={"phpipam"})
+    _three_lists(it)
+    with it.as_(st.WEB):
+        assert cli.main(["web"]) == 0
+    assert served and _lists(it) == ONLY_WEB
+
+
+@pytest.mark.parametrize("args, returns", [(["poll"], 1), (["poll", "--source", "unifi"], 1)])
+def test_a_command_without_its_only_source_stops_holding(install, args, returns):
+    """What the docs say to do: run it again. It has nothing to poll now."""
+    it = install(web={"phpipam"})
+    it.start(st.WEB), it.start(st.POLLER)
+    for name in ("LINK_DIR", "CONFIG_BACKUP_DIR"):      # no engine of the stack's either
+        it.env.setattr(managed, name, "/nonexistent")
+    it.has[st.COMMAND] = {"unifi"}
+    it.poll(st.COMMAND)
+    assert it.held().without == ("unifi",)
+    it.has[st.COMMAND] = set()
+    with it.as_(st.COMMAND):
+        assert cli.main(args) == returns
+    assert _lists(it)[st.COMMAND] == {} and it.held() is None
+
+
+def test_without_a_poller_going_on_is_the_way_out(install):
+    """Web and cron, after an upgrade: nothing says that no poller is coming."""
+    it = install(web={"phpipam"}, before={"phpipam", "unifi"}, signed_in=[st.WEB])
+    it.has[st.COMMAND] = {"phpipam"}
+    for _ in range(2):
+        it.start(st.WEB), it.poll(st.COMMAND)
+    assert it.held().without == ("unifi",)
+    it.go_on()
+    assert it.moved() == {"phpipam"}
+
+
+def test_the_hold_says_which_variable_is_missing(install):
+    it = install()
+    half = {k: v for k, v in ENV["unifi"].items() if k != "UNIFI_PASS"}
+    with db.connect(it.path) as conn:
+        st.note_env_sources(conn, half, st.WEB)
+        st.note_env_sources(conn, ENV["unifi"], st.POLLER)
+        said = str(st.why_not_moved(conn, half))
+        assert said.startswith("The poller has UniFi in its environment, but this service "
+                               "doesn't have UNIFI_PASS. Give both services")
+        assert "web service" not in said
+        # nobody has all of it, and this one has nothing
+        st.note_env_sources(conn, half, st.POLLER)
+        assert str(st.why_not_moved(conn, {})).startswith(
+            "The web service has part of UniFi in its environment, and the poller has part of "
+            "UniFi in its environment, but this service has no address or credential for it.")
+
+
 # --- the limit --------------------------------------------------------------------
 
 def test_a_source_that_no_started_service_has_is_lost_but_named(install, capsys):

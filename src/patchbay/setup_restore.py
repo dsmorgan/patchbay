@@ -75,7 +75,7 @@ from typing import Callable
 
 from python_multipart.multipart import MultipartParseError, MultipartParser, parse_options_header
 
-from . import access, config_backup, db, premigrate, readonly, release, settings_store, vault, wizard
+from . import access, config_backup, db, premigrate, readonly, release, settings_store, sources, vault, wizard
 
 BACKUP_MAX = 4 * 1024 ** 3          # the largest backup the page takes
 KEY_MAX = 1000                      # vault reads no more of a key file
@@ -395,6 +395,7 @@ class Done:
     monitor: str | None         # managed, waiting (for the stack's link), yours, or None
     devices: int                # devices on Settings with an SNMP credential
     config: config_backup.Status | None
+    missing: tuple[str, ...] = ()   # sources that the backup's env file had and this install lacks
 
 
 def _claim(db_path: str, owner: str, wait: float) -> None:
@@ -413,13 +414,16 @@ def _release(db_path: str, owner: str) -> None:
 
 
 def _stage(path: str, owner: str, live_code: str,
-           env_lists: dict[str, dict[str, bool]] | None = None) -> bool:
+           env_lists: dict[str, dict[str, bool]] | None = None) -> tuple[bool, set[str]]:
     """Make the upload the database to copy in: migrated to this release, with
     this restore's poll lease, none of the old engine's restore state, and a
     pending setup code when it has no password. `env_lists` is what this
     install's services have in their environments: the poller keeps running, so
-    it doesn't start again to say so (#672). Returns whether setup stays."""
+    it doesn't start again to say so (#672). Returns whether setup stays, and
+    the sources that the backup's install had in its environments or polled
+    from there: a backup has no env file, so they aren't in it."""
     with contextlib.closing(sqlite3.connect(path, timeout=10)) as conn:
+        conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA trusted_schema = OFF")     # before db.init reads or migrates it
         db.init(conn)
         conn.execute("BEGIN IMMEDIATE")
@@ -428,6 +432,7 @@ def _stage(path: str, owner: str, live_code: str,
         db.set_state(conn, db.POLL_LEASE, json.dumps(
             {"owner": owner, "until": db.now() + db.POLL_LEASE_TTL}))
         db.set_state(conn, MARK_KEY, owner)
+        had = settings_store.sources_in_use(conn)
         for service, names in (env_lists or {}).items():
             db.set_state(conn, settings_store.ENV_SOURCES + service, json.dumps(names))
         has_password = bool((conn.execute("SELECT value FROM app_state WHERE key = ?",
@@ -439,7 +444,7 @@ def _stage(path: str, owner: str, live_code: str,
                          (access.HASH_KEY, access.SET_KEY, access.CODE_KEY))
             db.set_state(conn, access.CODE_KEY, live_code)
         conn.commit()
-    return not has_password
+    return not has_password, had
 
 
 def _put_key(key_path: str, key: bytes) -> bytes | None:
@@ -488,7 +493,7 @@ def run(settings, upload: Upload, env) -> Done:
             if row is None or not row[0]:
                 raise Refused("Setup is over: sign in instead.")
             try:
-                setup_kept = _stage(upload.path, owner, row[0], lists)
+                setup_kept, had = _stage(upload.path, owner, row[0], lists)
             except sqlite3.Error as e:
                 raise Refused(f"patchbay can't prepare the backup ({e}). Nothing was "
                               "changed.") from None
@@ -499,9 +504,10 @@ def run(settings, upload: Upload, env) -> Done:
                 raise Refused(f"{e}. Nothing was changed; try again.") from None
             # replaced: from here on, nothing may raise Refused
             monitor, devices, config = _after(db_path, env)
+            missing = _missing(had, lists)
     finally:
         _release(db_path, owner)
-    return Done(start.recorded, setup_kept, opened, total, monitor, devices, config)
+    return Done(start.recorded, setup_kept, opened, total, monitor, devices, config, missing)
 
 
 def _copied(db_path: str, owner: str) -> bool:
@@ -556,6 +562,16 @@ def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner:
     # an earlier restore's note doesn't describe this one (premigrate.run_restore)
     with contextlib.suppress(OSError):
         os.remove(premigrate._restored_path(db_path))
+
+
+def _missing(had: set[str], lists: dict[str, dict[str, bool]]) -> tuple[str, ...]:
+    """Which of `had` no service of this install has, nor the stack's engines."""
+    from .config import load_settings
+    settings = load_settings()
+    if not settings.declarations_readable:
+        return ()       # can't tell
+    here = {n for names in lists.values() for n in names} | {m.source for m in settings.managed}
+    return tuple(sorted(n for n in had - here if not sources.complete(n, vars(settings))))
 
 
 def _after(db_path: str, env) -> tuple[str | None, int, config_backup.Status | None]:
