@@ -159,7 +159,7 @@ def test_a_plugin_that_is_refused_says_why_in_the_poll(gone, install, attrs, why
 
 
 def test_a_refused_plugin_with_a_name_that_raises_is_only_reported(gone, install):  # noqa: F811
-    bad = plugin(name=property(lambda self: 1 / 0), contract_version=3)
+    bad = type(plugin(name=property(lambda self: 1 / 0), contract_version=3))
     assert "written for version 3" in install(bad)[0]["error"]
     assert "or didn't load" in load_settings().incomplete["acme"]
 
