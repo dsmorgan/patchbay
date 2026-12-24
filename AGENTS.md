@@ -289,7 +289,8 @@ connection could read again. Never delete a `-journal` file.
   database that a later minor opened is refused, and the way back is
   `patchbay restore --pre-upgrade`. Only patch releases of one minor move both
   ways, so a patch changes no schema. A minor can change or remove what an
-  earlier one reads, with a migration. A kept older stack file still works.
+  earlier one reads, with a migration, but not the engines' database version,
+  which changes only in a major. A kept older stack file still works.
 - **Evidence ages out**: non-declared links and inferred switches expire after
   `EVIDENCE_TTL` (2h; `HINT_TTL` gives a hypervisor's intermittent hints
   24h) without a refresh, except a link touching a down or notresponding

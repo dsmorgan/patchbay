@@ -142,9 +142,11 @@ revision changes only when the layout changes.
    minor can't make (rule 2).
 5. *Dropped (2026-12-24): the previous minor runs against the current
    minor's engines.*
-6. *Dropped (2026-12-24): the engines' own database changes version only in
-   a major.* Rule 3 still applies: a minor moves it only if an install with
-   an older kept file keeps working.
+6. **The engines' own database changes version only in a major.** The backup
+   is the only way back, and restoring it runs an earlier release, whose
+   engine must still open the monitoring database. So a minor can't move that
+   database to a version that the earlier engine can't read. (The reason is as
+   of 2026-12-24.)
 
 ### Why
 
@@ -163,6 +165,8 @@ revision changes only when the layout changes.
 
 - **Phase 2 settles the revision that 1.0.0 ships**, so it must hold what phases 3
   and 4 need.
+- **Engine database upgrades wait for a major**, which can make an engine's
+  upstream version lag.
 
 ## Amendment (2026-12-13): the Podman unit bundle, issue #347
 
@@ -213,8 +217,9 @@ override file depends on service names, so the bundle is part of the layout.
    whose `PATCHBAY_STACK` revision is behind the running release, as it does
    for the stack file, with the Podman refresh steps (#348). A full copy of a unit
    on 4.9 is the operator's to refresh: it keeps its old `Image=` and keys.
-3. **The minimum Podman version rises only in a major.** A minor can use only
-   what 4.9 reads.
+3. **The minimum Podman version rises only in a major**, as the engine
+   database does (rule 6 of the stack amendment). A minor can use only what
+   4.9 reads.
 4. **What isn't listed isn't promised.** The unit's other keys, such as
    health checks and `PodmanArgs=`, can change in any release, because they
    implement the layout and aren't part of it.
@@ -287,13 +292,14 @@ today.
 - You lose what changed since the upgrade: settings, alert history, and
   everything else in the database that a poll can't rebuild.
 - You go back to the release that you came from. After 1.3 → 1.6, that's 1.3.
-- patchbay keeps the last three pre-upgrade backups, and patch upgrades count.
-  After a patch upgrade, the command first restores the state from before the
-  patch. Run it again, and it prints how to restore the one before that. After
-  three patch upgrades of a minor, the backup from before that minor is gone,
-  so keep a copy of your own if you might need it.
-- The engines don't go back: their data stays with the newer release. patchbay
-  doesn't promise that an earlier release works with newer engines. CI still
+- After a patch upgrade, the command restores the state from before the patch,
+  which an earlier minor still refuses. Restore the backup from before the
+  minor upgrade by its name. patchbay keeps the last three pre-upgrade
+  backups, and also the newest one from before a minor upgrade, however many
+  patch releases follow (#715).
+- The engines' data isn't in the backup, so it stays as the newer release left
+  it. Rule 6 of the stack amendment keeps the monitoring database at a version
+  that the earlier engine reads. patchbay doesn't promise that an earlier release works with newer engines. CI still
   runs the restore steps on Podman after an upgrade from the previous release
   (#504).
 

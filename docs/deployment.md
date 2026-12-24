@@ -1976,9 +1976,12 @@ and exit with status 1, for example:
 Install the release that the message names, or a later one (set the image tag
 to it). Or [restore](#restore) the database with `patchbay restore
 --pre-upgrade`, and the env file that you kept, and lose what changed since the
-upgrade. The pre-upgrade backup is from the release before your last upgrade.
+upgrade. `--pre-upgrade` restores the database from before your last upgrade.
 If that was a patch upgrade, such as 1.6.0 to 1.6.1, and you want an earlier
-minor, run the command again: it prints how to restore the backup before. If
+minor, [restore](#restore) the backup from before the minor upgrade by its name
+instead, such as `pre-upgrade-1.5.2-to-1.6.0-<time>.db` in `data/backups/`.
+patchbay keeps the newest one from before a minor upgrade, however many patch
+releases follow it. If
 Compose restarts the service, the line repeats; `docker compose logs patchbay
 poller` shows the line.
 

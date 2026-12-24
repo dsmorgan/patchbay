@@ -323,8 +323,9 @@ with the newer release's engines: only `patchbay`, `patchbay-poller`, and
 
 1. Restore the newest backup that an upgrade took, with the image that the
    last command printed. To restore a backup of your own, name its path as the
-   container sees it (`patchbay restore /data/backups/NAME.db`). See
-   [Restore](deployment.md#restore).
+   container sees it (`patchbay restore /data/backups/NAME.db`). After patch
+   upgrades, name the backup from before the minor upgrade that way to go back
+   past it. See [Restore](deployment.md#restore).
 
    ```sh
    podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:X.Y.Z patchbay restore --pre-upgrade
