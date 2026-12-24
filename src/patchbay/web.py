@@ -2465,6 +2465,11 @@ BACKUP_NOTES = {
 }
 
 
+def _password_in_backup(conn: sqlite3.Connection, env) -> bool:
+    """Whether a backup has the password that signs you in: not one from the env file."""
+    return access.env_lock(env) is None and access.read(conn).has_password
+
+
 def _backup_now_view(conn: sqlite3.Connection, settings, env, asked: str | None) -> dict:
     """**Back up now** on Ops and on setup's last screen (#698): the newest
     backup, what it holds of the changes so far, and how the last try went."""
@@ -2474,7 +2479,9 @@ def _backup_now_view(conn: sqlite3.Connection, settings, env, asked: str | None)
         newest.update(kind_text=BACKUP_KINDS[newest["kind"]], when=local_time(newest["mtime"]),
                       ago=human_age(max(0, round((time.time() - newest["mtime"]) / 60))),
                       holds=scheduled_backup.holds(conn, folder, newest["name"]))
+    password = _password_in_backup(conn, env)
     return {"signed_in": sources.signed_in(env), "newest": newest, "dir": folder,
+            "password": password, "env_password": settings.auth_mode == "password" and not password,
             "mode": scheduled_backup.mode(conn, settings), "problem": BACKUP_NOTES.get(asked or ""),
             "made": asked == "done" and bool(newest) and newest["kind"] == "on-demand"}
 
@@ -3023,14 +3030,16 @@ def backups_page(request: Request, _: None = Depends(_backup_download_gate)):
     settings = load_settings(read_db=False)
     folder = premigrate.backup_dir(settings.db_path)
     found = scheduled_backup.downloadable(folder)
+    password = False
     with contextlib.suppress(sqlite3.Error), db.connect(settings.db_path) as conn:
+        password = _password_in_backup(conn, environment())
         for b in found[:1]:
             b["early"] = scheduled_backup.holds(conn, folder, b["name"]) == "none"
     secure = auth.served_over_https(request, settings)
     response = templates.TemplateResponse(request, "backups.html", {
         "backups": [{**b, "when": local_time(b["mtime"]),
                      "kind_text": BACKUP_KINDS[b["kind"]]} for b in found],
-        "secure": secure, "key_file": key_file(environment())})
+        "password": password, "secure": secure, "key_file": key_file(environment())})
     response.headers["Cache-Control"] = "no-store"
     return response
 

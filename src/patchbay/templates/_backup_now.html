@@ -19,8 +19,8 @@
 {% else %}
 <p class="help">Newest backup: made {{ newest.when }}, {{ newest.ago }} ago ({{ newest.kind_text }},
   {{ newest.size | size }}).
-  {% if newest.holds == "all" %}It has your latest settings, devices, and password. Later changes to alerts or the map may not be in it.
-  {% elif newest.holds == "some" %}<strong>It doesn't have your latest settings, devices, or password.</strong>
+  {% if newest.holds == "all" %}It has your latest settings{{ ', devices, and password' if b.password else ' and devices' }}. Later changes to alerts or the map may not be in it.
+  {% elif newest.holds == "some" %}<strong>It doesn't have your latest settings{{ ', devices, or password' if b.password else ' or devices' }}.</strong>
   {% elif newest.holds == "none" %}<strong>It's from before you set anything up.</strong>{% endif %}
   <a href="/backups">Download a backup</a></p>
 {% endif %}
@@ -28,8 +28,9 @@
   {% if in_setup %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
   <button type="submit" class="go">Back up now</button>
 </form>
-<p class="help muted">A backup holds your password, settings, devices, and history, and your saved
+<p class="help muted">A backup holds your {{ 'password, ' if b.password }}settings, devices, and history, and your saved
   credentials, encrypted. It doesn't hold the key file that decrypts them, or the engines' graphs and
-  config repository.{% if b.mode == "off" and not in_setup %} Scheduled backups are off, so patchbay makes one only when you
+  config repository.{% if b.env_password %} The password in your env file isn't in it either.{% endif %}
+  {%- if b.mode == "off" and not in_setup %} Scheduled backups are off, so patchbay makes one only when you
   ask. <a href="{{ settings_url('backups') }}">Turn them on in Settings</a>.{% endif %}</p>
 {% endif %}
