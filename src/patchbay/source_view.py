@@ -50,7 +50,8 @@ HINTS = {
     "oxidized": "Oxidized has no sign-in of its own. If a proxy in front of it asks for one, "
                 "enter it here.",
     "phpipam": "The address ends in /api. The app needs only read permission.",
-    "unifi": "A local account on a self-hosted controller. A read-only one is enough.",
+    "unifi": "The Network application, on your own server or on a UniFi OS console or gateway. Use a "
+             "local, view-only account without two-step sign-in.",
     "opnsense": "Use the key of a user with only the privileges that patchbay reads with.",
     "pfsense": "Needs the pfSense REST API package.",
     "vsphere": "A vCenter or an ESXi host. A read-only account is enough.",
@@ -232,6 +233,12 @@ def read_source(name: str, typed: Any, old: Mapping[str, Any] | None,
                 old is None or entry["app_id"] != old.get("app_id")):
             errors.setdefault("app_id", "Enter the app ID, such as patchbay."
                               if entry["app_id"] else "Fill this in.")
+    if name == "unifi" and (site := text.get("site", "").strip()):
+        entry["site"] = site
+        try:
+            src.check_site(site)
+        except ValueError:
+            errors.setdefault("site", "Enter the site's ID, such as default, not its name.")
     _shared(text, old, entry, errors)
     for part in PARTS[name]:
         if text.get(part, ""):
@@ -417,7 +424,8 @@ def _plugin_inputs(fields: Iterable[declared.Field],
 def _inputs(entry: Mapping[str, Any]) -> dict[str, str]:
     """What an editor starts with. Never any part of a credential."""
     verify = entry.get("verify_certificate")
-    own = ({"address": entry["address"], "app_id": entry.get("app_id", "")}
+    own = ({"address": entry["address"], "app_id": entry.get("app_id", ""),
+            "site": entry.get("site", "")}
            if "settings" not in entry else
            _plugin_inputs(src.plugin_fields(entry["source"]) or (), entry["settings"]))
     return {**own, "verify": "" if verify is None else "on" if verify is True
@@ -528,6 +536,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                  "saved" if name in stored.credentials or in_env.get(name) else "none")
         rows.append({"name": name, "title": SOURCES[name].title, "id": source_id(
             e, stored.credentials), "address": e["address"], "app_id": e.get("app_id"),
+            "site": e.get("site"),
             "state": state, "check": check_text(e.get("verify_certificate"), settings.tls_verify),
             "unchecked": settings.check_for(name) is False,
             "note": e.get("note", ""), "text": store.describe(

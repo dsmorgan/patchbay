@@ -556,7 +556,8 @@ def _show_verify(e: Mapping[str, Any]) -> str:
 
 def _show_source(e: Mapping[str, Any]) -> str:
     return (f"{SOURCES[e['source']].title} at {e['address']}"
-            + (f", app ID {e['app_id']}" if "app_id" in e else "") + _show_verify(e))
+            + (f", app ID {e['app_id']}" if "app_id" in e else "")
+            + (f", site {e['site']}" if "site" in e else "") + _show_verify(e))
 
 
 def _show_plugin(e: Mapping[str, Any]) -> str:
@@ -617,9 +618,10 @@ SETTINGS: dict[str, Value | Rows] = {
     "backup_keep": Value("", _whole, _number),
     "sources": Rows(
         (), {"source": src.check_source, "address": src.check_address,
-             "app_id": src.check_app_id, "verify_certificate": src.check_verify},
+             "app_id": src.check_app_id, "site": src.check_site,
+             "verify_certificate": src.check_verify},
         _by("source"), lambda e: _show_source(e),
-        optional=("app_id", "verify_certificate"), unique=True),
+        optional=("app_id", "site", "verify_certificate"), unique=True),
     # what someone set for a plugin that declares settings (#644). `secret_env`
     # names the environment variable that an import reads each secret from
     "plugins": Rows(
@@ -738,6 +740,8 @@ def _check_entry(spec: Rows, raw: Any) -> dict:
         raise ValueError("names the same device twice")
     if "app_id" in out and out.get("source") != "phpipam":
         raise ValueError("has an app_id, which only phpipam uses")
+    if spec is SETTINGS["sources"] and "site" in out and out["source"] != "unifi":
+        raise ValueError("has a site, which only unifi uses")
     if spec is SETTINGS["snmp_credentials"]:
         _check_snmp(out)
     if spec is SETTINGS["plugins"]:

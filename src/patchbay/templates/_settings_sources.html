@@ -120,6 +120,7 @@
           {% if r.editable %}data-inputs='{{ r.inputs | tojson }}'{% endif %}>
         <td data-l="Source">{{ r.title }}</td>
         <td class="wrap" data-l="Address"><span class="mono">{{ r.address }}</span>{% if r.app_id %} <span class="muted">app {{ r.app_id }}</span>{% endif %}
+          {%- if r.site %} <span class="muted">site {{ r.site }}</span>{% endif %}
           {%- if r.others %} <span class="muted">{{ r.others | join(", ") }}</span>{% endif %}
           {%- if r.unused %} <span class="muted">Not in use by this version of the plugin: {{ r.unused | join(", ") }}</span>{% endif %}</td>
         <td class="wrap" data-l="Credential">{% if r.state == "saved" or r.state == "unused" and r.saved %}{{ "saved" if sources.owned or r.plugin else "in your env file" }}{% elif r.state in ("none", "unused") %}<span class="muted">none</span>
@@ -189,7 +190,10 @@
       <fieldset class="f"><legend>Connection</legend><div class="ins">
         {{ entry(scope, "address", "Address", placeholder=k.example) }}
         {% if k.name == "phpipam" %}{{ entry(scope, "app_id", "App ID", cls="short") }}{% endif %}
-      </div></fieldset>
+        {% if k.name == "unifi" %}{{ entry(scope, "site", "Site (optional)", cls="short", placeholder="default") }}{% endif %}
+      </div>
+      {% if k.name == "unifi" %}<p class="hint">Only for a controller with more than one site: the ID in the address of the
+        application's pages, after /network/ or /site/.</p>{% endif %}</fieldset>
       <fieldset class="f"><legend>Credential</legend><div class="ins">
         {% for part, (label, hidden) in k.parts.items() %}
         {% set id = "i-" ~ scope ~ "-" ~ part %}

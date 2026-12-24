@@ -1582,18 +1582,19 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
                           "source": "tunnel",   # its own port's VLANs, as "wan"
                           "vlans": sorted(port_vids(tkey) or ()) or no_vlans(tkey)})
 
-    # named wired hosts on switch ports (behind the 'wired hosts' toggle).
+    # named wired hosts on the ports of switches, routers, and firewalls (behind the 'wired hosts' toggle).
     # A host is keyed by canonical short hostname — aliases fold interface
     # hostnames (e.g. nas1ten24 -> nas1) into one box, and every distinct
     # switch port it's seen on becomes its own edge (multi-homed NAS etc.)
     switch_names = {d["name"] for d in devs if d["role"] in ("switch",)}
+    gateway_names = {d["name"] for d in devs if d["role"] in ("firewall", "router")}
     dev_names = {n["name"] for n in nodes}
     hosts: dict[str, dict] = {}
 
     def host_port(short: str, dev: str, iface: str) -> dict:
         h = hosts.setdefault(short, {"ips": [], "ports": {}, "direct": False,
                                      "live": False, "seen": None})
-        if dev in switch_names:
+        if dev in switch_names or dev in gateway_names:
             h["direct"] = True  # vs. only reachable via an unmanaged switch
         # who reported the cable: a MAC table, unless the operator
         # declared it (the declared pass below upgrades it)
@@ -1640,8 +1641,10 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     for r in conn.execute(
             "SELECT hostname, ip, device, interface, source, last_seen FROM endpoints "
             "WHERE hostname IS NOT NULL ORDER BY hostname"):
-        on_switch = (r["device"] in switch_names
-                     and r["interface"] and r["interface"] != "?")
+        # a gateway can have a switch in it. Its Wi-Fi's names are no ports (#686)
+        on_switch = (r["interface"] and r["interface"] != "?"
+                     and (r["device"] in switch_names or r["device"] in gateway_names
+                          and (r["device"], r["interface"]) in port_oper))
         # named devices behind an unmanaged switch hang off its box
         # (their port there is unknowable — it's unmanaged)
         behind_unmanaged = r["device"] in unmanaged_names
@@ -1668,7 +1671,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     for r in conn.execute("SELECT * FROM links WHERE source = 'declared'"):
         for dv, di, hv, hi in ((r["a_device"], r["a_interface"], r["b_device"], r["b_interface"]),
                                (r["b_device"], r["b_interface"], r["a_device"], r["a_interface"])):
-            if dv in switch_names and hv not in dev_names:
+            if (dv in switch_names or dv in gateway_names) and hv not in dev_names:
                 short = aliases.target(hv) or hv
                 if short in dev_names:
                     continue  # a cable between two devices, drawn above
@@ -5902,12 +5905,15 @@ def all_clients(request: Request, state: str | None = None):
         ap_names = [r["name"] for r in conn.execute(
             "SELECT name FROM devices WHERE role = 'ap' ORDER BY name")]
         rows, n_total, n_active = [], 0, 0
-        if ap_names:
+        others = db.wifi_off_aps(conn)      # a gateway with Wi-Fi in it (#686)
+        if ap_names or others:
             marks = ",".join("?" * len(ap_names))
+            marks_other = ",".join("?" * len(others))
             now = db.now()
             for e in conn.execute(
                     f"SELECT * FROM endpoints WHERE device IN ({marks}) "
-                    "ORDER BY device, hostname", ap_names):
+                    f"OR mac IN ({marks_other}) ORDER BY device, hostname",
+                    (*ap_names, *others)):
                 n_total += 1
                 # active = seen within the same freshness window the top bar
                 # applies to sources; a departed client's row lingers with an

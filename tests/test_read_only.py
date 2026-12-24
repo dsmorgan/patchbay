@@ -55,7 +55,9 @@ PATHS = {
                 r"|dhcpv4/leases/searchLease|core/backup/download/this)",
     "pfsense": r"/api/v2/(status/(system|interfaces|gateways|openvpn|ipsec)"
                r"|interfaces|services/dhcp_servers)",
-    "unifi": r"/api/(login|s/default/stat/(device|sta))",
+    # the first three find out which kind of controller it is (#686)
+    "unifi": r"/|/api/login|/api/auth/login"
+             r"|(/proxy/network)?/api/(self/sites|s/default/stat/(device|sta))",
     "librenms": r"/api/v0/(devices|devices/\d+/ports|ports/\d+"
                 r"|resources/(links|vlans|fdb))",
     "phpipam": r"/api/app/(vlan/|subnets/|subnets/\d+/addresses/)",
@@ -64,7 +66,7 @@ PATHS = {
 
 # the only request that isn't a GET: a session login changes nothing on
 # the controller, and the reads after it need its cookie
-NOT_GET = {("unifi", "POST", "/api/login")}
+NOT_GET = {("unifi", "POST", "/api/login"), ("unifi", "POST", "/api/auth/login")}
 
 ENV = {
     "opnsense": {"OPNSENSE_HOST": "https://fw1.example.net",
@@ -199,6 +201,24 @@ def test_collectors_send_only_reads(conn, clean_env, monkeypatch, name):
     sent = [f"{r.method} {r.url.path}?{r.url.query.decode()}" for r in seen]
     assert DEEPEST[name] in sent, sent
     _assert_reads(name, seen)
+
+
+def test_unifi_sends_a_console_only_reads(conn, clean_env, monkeypatch):
+    """UniFi OS (#686): one sign-in, then reads below /proxy/network. What a
+    refusal adds is in test_unifi_os.py."""
+    def console(name, request):
+        path = request.url.path
+        if path == "/":
+            return httpx.Response(200, text="<title>UniFi OS</title>")
+        if request.method == "POST" or path.startswith("/proxy/network/"):
+            return httpx.Response(200, json={"meta": {"rc": "ok"}, "data": []})
+        return httpx.Response(401, json={})
+
+    monkeypatch.setitem(globals(), "_answer", console)
+    seen = _poll("unifi", conn, clean_env, monkeypatch)
+    assert seen[-1].url.path == "/proxy/network/api/s/default/stat/sta"
+    assert [r.url.path for r in seen if r.method != "GET"] == ["/api/auth/login"]
+    _assert_reads("unifi", seen)
 
 
 @pytest.mark.parametrize("status", [403, 404])

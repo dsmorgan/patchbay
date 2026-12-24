@@ -1472,6 +1472,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                           "WHERE kind = 'arp' GROUP BY mac"):
         arp_seen[canon_mac(r["mac"])] = r["at"]
     aps = {r[0] for r in conn.execute("SELECT name FROM devices WHERE role = 'ap'")}
+    on_wifi = db.wifi_off_aps(conn)     # a gateway's own (#686)
 
     def place(mac: str, port: tuple[str, str], device: str, interface: str) -> None:
         """Place a MAC that `port` learned. While the switch still reports
@@ -1495,7 +1496,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
             db.upsert_endpoint(conn, mac=mac, source="fdb", device=device,
                                interface=interface)
             return
-        if at is not None and at[0] in aps:
+        if at is not None and at[0] and (at[0] in aps or on_wifi.get(mac.lower()) == at[0]):
             return
         db.upsert_endpoint(conn, mac=mac, source="fdb", device=device,
                            interface=interface)
@@ -1562,7 +1563,8 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
             row = conn.execute("SELECT device, interface FROM endpoints WHERE mac = ?",
                                (mac.lower(),)).fetchone()
             # an AP behind the far end: its wireless clients stay on it
-            if row and row["device"] in aps \
+            if row and row["device"] \
+                    and (row["device"] in aps or on_wifi.get(mac.lower()) == row["device"]) \
                     and (row["device"], row["interface"]) != through[port]:
                 continue
             place(mac, port, *through[port])

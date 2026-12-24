@@ -3083,6 +3083,19 @@ def _wired(conn: sqlite3.Connection, mac: str, device: str, interface: str | Non
         (device, interface, mac, device, interface)).fetchone() is not None
 
 
+def wifi_off_aps(conn: sqlite3.Connection) -> dict[str, str]:
+    """The wireless clients whose Wi-Fi is in a device that isn't an access
+    point, such as a router with Wi-Fi: each MAC as `endpoints` has it, and
+    the device. The controllers' latest lists say that they are wireless,
+    because the device's role doesn't."""
+    listed = {m for r in _wifi_records(conn).values() for m, place in r["on"].items() if place}
+    return {r["mac"]: r["device"] for r in conn.execute(
+                "SELECT e.mac, e.device, e.interface FROM endpoints e JOIN devices d "
+                "ON d.name = e.device WHERE COALESCE(d.role, '') != 'ap'").fetchall()
+            if (mac := _padded_mac(r["mac"])) in listed
+            and not _wired(conn, mac, r["device"], r["interface"])} if listed else {}
+
+
 def retire_clients(conn: sqlite3.Connection, *, source: str,
                    keep: Iterable[str] | None) -> int:
     """Take each wireless client that left off its access point. `keep` is the
@@ -3281,7 +3294,8 @@ def drop_devices(conn: sqlite3.Connection, *, source: str, known: Iterable[str],
     if others:
         names = functools.cache(_namer(conn))
         for record in _wifi_records(conn).values():
-            for mac, place in {**record["left"], **record["on"]}.items():
+            # a client can be in both: listed now with no place, and where it was
+            for mac, place in (*record["left"].items(), *record["on"].items()):
                 if place:
                     wireless += [(mac, d, place[1]) for d in others & names(place[0])]
     with _whole(conn):

@@ -119,10 +119,10 @@ def _phpipam(client: httpx.Client, s: Settings) -> None:
         raise _Wrong("phpIPAM answered, and refused the request. Check the app ID and the token.")
 
 
-def _unifi(client: httpx.Client, s: Settings) -> None:
-    unifi.sign_in(client, s)
-    body = _json(client.get(f"{s.unifi_url.rstrip('/')}/api/s/default/stat/device"))
+def _unifi(client: httpx.Client, s: Settings) -> str:
+    body, site = unifi.read_devices(client, unifi.sign_in(client, s), s)
     _need(isinstance(body, dict) and isinstance(body.get("data"), list))
+    return f" for the site {site}" if site != "default" else ""
 
 
 def _opnsense(client: httpx.Client, s: Settings) -> None:
@@ -159,7 +159,8 @@ def _vsphere(s: Settings) -> None:
     sessions.Logout()
 
 
-def _probe(name: str, settings: Settings) -> None:
+def _probe(name: str, settings: Settings) -> str | None:
+    """Raises unless the source answers. Returns what to add to "answered"."""
     if name == "vsphere":
         return _vsphere(settings)
 
@@ -171,7 +172,7 @@ def _probe(name: str, settings: Settings) -> None:
     with httpx.Client(verify=settings.verify_for(name), timeout=LIMIT_S,
                       headers={"Accept-Encoding": "identity"},
                       follow_redirects=False, event_hooks={"response": [bound]}) as client:
-        PROBES[name](client, settings)
+        return PROBES[name](client, settings)
 
 
 # --- what happened, in words ---------------------------------------------------------
@@ -191,9 +192,9 @@ def explain(name: str, e: BaseException, title: str) -> str:
     chain = list(_causes(e))
     # pyVmomi's are called vim.fault.InvalidLogin and so on
     kinds = {k.__name__.rpartition(".")[2] for c in chain for k in type(c).__mro__}
-    ours = next((c for c in chain if isinstance(c, (_Wrong, limits.TooLarge, limits.Compressed,
-                                                     BadCA))), None)
-    if isinstance(ours, _Wrong) and name in SOURCES:    # a plugin's could say anything
+    ours = next((c for c in chain if isinstance(c, (_Wrong, unifi.Refused, limits.TooLarge,
+                                                     limits.Compressed, BadCA))), None)
+    if isinstance(ours, (_Wrong, unifi.Refused)) and name in SOURCES:    # a plugin's could say anything
         return str(ours)
     if isinstance(ours, limits.TooLarge):
         return TOO_MUCH
@@ -245,15 +246,16 @@ def check(name: str, settings: Settings, entry_point: str = "",
     """Whether the source answers, and a sentence about it. No limit on time.
     A plugin has an entry point, to load it alone, and its title comes along."""
     title = title or SOURCES[name].title
+    what = None
     try:
         if name in SOURCES:
-            _probe(name, settings)
+            what = _probe(name, settings)
         else:
             limits.for_a_test(LIMIT_S, BODY_MAX)
             load_one(entry_point, name).test_connection(settings)
     except PLUGIN_ERRORS as e:      # every failure is an answer, none is a crash
         return False, explain(name, e, title)
-    return True, f"Connected. {title} answered."
+    return True, f"Connected. {title} answered{what or ''}."
 
 
 # --- its own process --------------------------------------------------------------------
@@ -268,7 +270,8 @@ def _asked(name: str, settings: Settings) -> tuple[dict, dict[str, str], str]:
     """What the test's process gets: the source's own settings, its
     environment, and a plugin's entry point."""
     if name in SOURCES:
-        return {f: vars(settings)[f] for f in SOURCES[name].vars}, dict(os.environ), ""
+        fields = (*SOURCES[name].vars, *SOURCES[name].extra)
+        return {f: vars(settings)[f] for f in fields}, dict(os.environ), ""
     mine = settings.plugins[name]
     return ({"plugins": {name: {"values": dict(mine.values), "secrets": mine.secrets}}},
             {k: v for k, v in os.environ.items() if _ENV.fullmatch(k)}

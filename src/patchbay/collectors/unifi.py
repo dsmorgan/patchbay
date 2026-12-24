@@ -1,21 +1,29 @@
-"""UniFi collector for the self-hosted Network application.
+"""UniFi collector for the Network application, self-hosted or on a UniFi OS
+console or gateway (#686).
 
-Auth: local admin + cookie login (POST /api/login). Self-hosted controllers
-do not support API keys — that is a UniFi OS feature. APs become devices
-(role=ap); wireless clients become endpoints attached to their AP.
+Auth: local admin + cookie login. The self-hosted application signs in at
+/api/login; UniFi OS signs in at /api/auth/login, and has the application's
+API under /proxy/network. `on_unifi_os` finds out which one answers. patchbay
+doesn't support API keys.
+
+APs become devices (role=ap), and so do switches and gateways (role=firewall).
+Wireless clients become endpoints attached to their AP, or to the gateway that
+has the Wi-Fi.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 from ..config import Settings
 from .. import db, limits, source_kinds
-from ..sources import SOURCES
+from ..sources import SOURCES, check_site
 from ..words import counted
 from . import register
 
@@ -37,15 +45,30 @@ MODEL_NAMES: dict[str, str] = {
     "USPM16P": "USW-Pro-Max-16-PoE",
     "US8P150": "US-8-150W",
     "US8P60":  "US-8-60W",
+    "UGW3":     "USG",
+    "UGW4":     "USG-Pro-4",
+    "UGWXG":    "USG-XG-8",
+    "UDM":      "Dream Machine",
+    "UDMPRO":   "Dream Machine Pro",
+    "UDMPROSE": "Dream Machine SE",
 }
+
+# a gateway's `type`: ugw is the USG, udm a console with a gateway in it
+# (Dream Machines, and Cloud Gateways), and uxg a gateway without a console.
+# The other two are names that other projects list for the API (unpoller,
+# aiounifi). A console without a gateway, such as a Cloud Key, isn't listed.
+GATEWAYS = frozenset({"ugw", "usg", "udm", "ucg", "uxg"})
 
 
 def _bps(entry: dict, key: str, live: bool) -> int | None:
     """A UniFi `*-r` figure (bytes/s, rolling) as bits/s. Rates are
     liveness like speed and status: from a non-up device the controller's
-    cached figure is not an observation, so it is omitted (#53)."""
-    v = entry.get(key)
-    return int(v * 8) if live and v is not None else None
+    cached figure is not an observation, so it is omitted (#53). One that
+    can't be read is no rate."""
+    try:
+        return int(float(entry[key]) * 8) if live else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
 
 
 ERR_STATE_KEY = "unifi_port_error_counters"
@@ -147,11 +170,199 @@ def _temperature(d: dict) -> float | None:
         return None
 
 
-def sign_in(client: httpx.Client, settings: Settings) -> None:
-    """Open a session: the one POST a source needs before it answers reads."""
-    r = client.post(f"{settings.unifi_url.rstrip('/')}/api/login",
+# --- the session ------------------------------------------------------------------
+
+class Refused(RuntimeError):
+    """The controller said no. The text is patchbay's own, for the operator,
+    and quotes nothing from the answer."""
+
+
+TWO_STEP = ("The account needs a two-step code, which patchbay can't enter. Make a local, "
+            "view-only account for patchbay, without two-step sign-in.")
+TOO_OFTEN = ("The server refuses sign-ins for now (HTTP 429), because there were too many. Wait "
+             "a few minutes, then try again.")
+NO_APP = "patchbay signed in, but the console doesn't answer for the Network application (HTTP 404)."
+HTTP_TWO_STEP = 499         # what UniFi OS answers when an account has two-step sign-in
+# the self-hosted application serves its pages, and the one it shows while it
+# starts, below /manage
+_SELF_HOSTED_PAGE = re.compile(rb"""<base\s+href=["']/manage/""", re.I)
+
+
+def _body(r: httpx.Response) -> dict:
+    try:
+        body = r.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _error(body: Any) -> str:
+    """The application's own error code, such as api.err.NoPermission."""
+    meta = body.get("meta") if isinstance(body, dict) else None
+    return str(meta.get("msg") or "?") if isinstance(meta, dict) and meta.get("rc") == "error" else ""
+
+
+def on_unifi_os(client: httpx.Client, base: str) -> bool:
+    """Whether a UniFi OS console answers there, not a self-hosted application.
+    It asks without the credential, and only a console's own answers count:
+    whatever else a server says, patchbay signs in as it always has."""
+    try:
+        login = client.get(f"{base}/api/login")
+        # the application answers in its own envelope, or refuses the GET with
+        # a 400. A console's web server answers 401 or 404
+        body = _body(login)
+        if login.status_code == 400 or isinstance(body.get("meta"), dict) \
+                or body and login.status_code == 200:
+            return False
+        home = client.get(f"{base}/")
+        if "/manage" in home.headers.get("location", "") or _SELF_HOSTED_PAGE.search(home.content):
+            return False
+        console = client.get(f"{base}/api/auth/login").status_code
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        raise                   # nothing answers, so there is nothing to sign in to
+    except httpx.HTTPError:
+        return False
+    # some versions of the application answer 401 there too, so that alone
+    # says nothing
+    return console != 404 and (home.status_code == 200
+                               or login.status_code == console == 401)
+
+
+def sign_in(client: httpx.Client, settings: Settings) -> str:
+    """Open a session: the one POST a source needs before it answers reads.
+    Returns the address of the Network application's API."""
+    base = settings.unifi_url.rstrip("/")
+    console = on_unifi_os(client, base)
+    if console:
+        client.cookies.clear()      # the session's own are the only ones to send
+    r = client.post(f"{base}/api/auth/login" if console else f"{base}/api/login",
                     json={"username": settings.unifi_user, "password": settings.unifi_pass})
+    if r.status_code == HTTP_TWO_STEP or "2fatoken" in _error(_body(r)).lower():
+        raise Refused(TWO_STEP)
+    if r.status_code == 429:
+        raise Refused(TOO_OFTEN)
+    if console and r.status_code in (401, 403):
+        raise Refused(f"The console answered, and refused the credential (HTTP {r.status_code}). "
+                      "Check it, and use a local account of the console, not a ui.com one.")
     r.raise_for_status()
+    if not console:
+        return f"{base}/api"
+    # a read isn't said to need it, but a client that left it out got a 401
+    if token := r.headers.get("x-updated-csrf-token") or r.headers.get("x-csrf-token"):
+        client.headers["X-CSRF-Token"] = token
+    return f"{base}/proxy/network/api"
+
+
+def _sites(client: httpx.Client, api: str) -> set | None:
+    """The IDs of the sites that the account can see, None if the application
+    doesn't say."""
+    try:
+        r = client.get(f"{api}/self/sites")
+    except httpx.HTTPError:
+        return None
+    sites = _body(r).get("data")
+    if r.status_code != 200 or not isinstance(sites, list) or not sites:
+        return None
+    return {s["name"] for s in sites if isinstance(s, dict) and isinstance(s.get("name"), str)}
+
+
+def read(client: httpx.Client, api: str, site: str, what: str) -> Any:
+    """What the application answers for the site, or why it doesn't. An error
+    must fail loudly, never read as "0 APs"."""
+    r = client.get(f"{api}/s/{quote(site, safe='')}/stat/{what}")
+    if r.status_code in (400, 401, 403, 404):
+        if _error(_body(r)) == "api.err.NoSiteContext" \
+                or (sites := _sites(client, api)) is not None and site not in sites:
+            raise Refused(f"patchbay signed in, but this account can't see a site with the ID "
+                          f"{site}. The ID is in the address of the application's pages, after "
+                          "/network/ or /site/. It isn't the site's name.")
+        if r.status_code == 404 and "/proxy/network/" in api:
+            raise Refused(NO_APP)
+        if r.status_code in (401, 403):
+            raise Refused(f"patchbay signed in, but the account can't read the Network "
+                          f"application (HTTP {r.status_code}). Give it view-only access to "
+                          "Network.")
+    r.raise_for_status()
+    body = r.json()
+    if _error(body):
+        raise Refused("The Network application answered with an error in place of its list.")
+    return body
+
+
+def read_devices(client: httpx.Client, api: str, settings: Settings) -> tuple[Any, str]:
+    """The answer for the devices, and the ID of the site it's for. The only
+    site can have a random ID in place of `default`, as after a restore or on
+    UniFi OS Server. patchbay asks about that only after `default` is refused."""
+    site = settings.unifi_site or "default"
+    try:
+        return read(client, api, site, "device"), site
+    except Refused:
+        sites = set() if settings.unifi_site else _sites(client, api) or set()
+        if len(sites) != 1 or site in sites:
+            raise
+        only = sites.pop()
+        try:
+            check_site(only)
+        except ValueError:
+            only = None
+        if only is None:
+            raise
+    return read(client, api, only, "device"), only
+
+
+# --- a gateway ----------------------------------------------------------------------
+
+def _number(v: Any) -> int:
+    """A count or a speed: some models send one as text."""
+    try:
+        return int(float(v or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _wans(d: dict) -> list[dict]:
+    """A gateway's internet connections: its uplink, and wan1, wan2, ..."""
+    return [v for k, v in d.items()
+            if (k == "uplink" or re.fullmatch(r"wan\d*", k)) and isinstance(v, dict)]
+
+
+def _is_wan(port: dict, wan: dict) -> bool:
+    """Whether the connection is on the port. An uplink's `name` is the port's
+    `ifname`."""
+    index, name = port.get("port_idx"), port.get("ifname")
+    return (index is not None and index == wan.get("port_idx")
+            or bool(name) and name in (wan.get("ifname"), wan.get("name")))
+
+
+def _wan_ports(d: dict) -> set[int]:
+    """Where a gateway's internet ports are in its port_table. Models say it in
+    different ways, and nothing that patchbay hears there is a cable of this
+    network. A port that is set to a LAN isn't one, though a wan2 from before
+    can still name it, unless the uplink is on it."""
+    groups = {o.get("ifname"): str(o.get("networkgroup") or "").upper()
+              for o in d.get("ethernet_overrides") or []}
+    uplink = d.get("uplink") or {}
+
+    def internet(p: dict) -> bool:
+        if p.get("is_uplink") or _is_wan(p, uplink):
+            return True
+        group = groups.get(p.get("ifname") or "", "")
+        if group.startswith("LAN"):
+            return False
+        return (group.startswith("WAN") or any(_is_wan(p, w) for w in _wans(d))
+                or bool(re.fullmatch(r"wan ?\d*", str(p.get("name") or ""), re.I)))
+
+    return {i for i, p in enumerate(d.get("port_table") or []) if internet(p)}
+
+
+def _lan_address(d: dict) -> str | None:
+    """The address that a gateway has on the inside. Its `ip` can be the one on
+    the internet."""
+    outside = {w.get("ip") for w in _wans(d)} | {d.get("last_wan_ip")}
+    own = [n.get("ip") for n in d.get("network_table") or []
+           if n.get("purpose") == "corporate" and not n.get("vlan_enabled")]
+    return next((str(a).split("/")[0] for a in (d.get("lan_ip"), *own, d.get("connect_request_ip"),
+                                                 d.get("ip")) if a and a not in outside), None)
 
 
 class UnifiCollector:
@@ -163,21 +374,14 @@ class UnifiCollector:
         return bool(settings.unifi_url and settings.unifi_user and settings.unifi_pass)
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
-        base = settings.unifi_url.rstrip("/")
-        site = "default"
         n_aps = n_clients = 0
         # every request first, then the writes: the caller's transaction
         # holds SQLite's write lock from the first write on (#109)
         with limits.poll_client(settings, NAME, timeout=20) as client:
-            sign_in(client, settings)
-            # raise_for_status: a controller error envelope (LoginRequired…)
-            # must fail loudly, not read as "0 APs"
-            dr = client.get(f"{base}/api/s/{site}/stat/device")
-            dr.raise_for_status()
-            devices = dr.json().get("data", [])
-            cr = client.get(f"{base}/api/s/{site}/stat/sta")
-            cr.raise_for_status()
-            clients = cr.json().get("data", [])
+            api = sign_in(client, settings)
+            body, site = read_devices(client, api, settings)
+            devices = body.get("data", [])
+            clients = read(client, api, site, "sta").get("data", [])
 
         # the write phase: no network I/O from here on
         db.save_raw(conn, source=NAME, endpoint="stat/device", payload=devices)
@@ -197,13 +401,21 @@ class UnifiCollector:
             prev_sampled = {}
         seen_sampled: dict[str, float] = {}
         err_ts = db.now()
-        ap_by_mac: dict[str, str] = {}
-        sw_mac_to_name: dict[str, str] = {}        # switch chassis MAC → device name
+        ap_by_mac: dict[str, str] = {}             # and each gateway: one can have Wi-Fi
+        sw_mac_to_name: dict[str, str] = {}        # switch or gateway chassis MAC → device name
         sw_port_names: dict[str, dict[int, str]] = {}  # device name → {port_idx: port_name}
         # uplinks buffered until every switch's port names are known:
         # (device, local port name, upstream device, remote port index)
         pending_links: list[tuple[str, str, str, int]] = []
-        n_switches = 0
+        # uplinks that don't name a device and a port: (device, port, uplink).
+        # Only one to a gateway is used, because a USG's ports have no numbers
+        to_gateway: list[tuple[str, str, dict]] = []
+        # (device, port index) of each gateway's internet ports
+        wan_idx: set[tuple[str, int]] = set()
+        # gateway → its port that a cable without a port number ends on: the
+        # only one of its LAN ports that is up, else "?"
+        lan_port: dict[str, str] = {}
+        n_switches = n_gateways = 0
         for d in devices:
             dev_type = d.get("type")
             dev_name = d.get("name") or d.get("mac")
@@ -215,37 +427,61 @@ class UnifiCollector:
             # already had). Port names are identity and still land.
             live = status == "up"
 
-            if dev_type == "usw":
+            gateway = dev_type in GATEWAYS
+            if gateway and not dev_name:
+                continue
+            if dev_type == "usw" or gateway:
                 sw_id = db.upsert_device(
                     conn, name=dev_name, source=NAME,
-                    mgmt_ip=d.get("ip"), vendor="Ubiquiti",
+                    mgmt_ip=_lan_address(d) if gateway else d.get("ip"), vendor="Ubiquiti",
                     model=MODEL_NAMES.get(d.get("model"), d.get("model")),
-                    os=f"unifi {d.get('version', '')}".strip(), role="switch",
+                    os=f"unifi {d.get('version', '')}".strip(),
+                    role="firewall" if gateway else "switch",
                     status=status,
                     temperature=_temperature(d) if live else None,
                 )
                 if d.get("mac"):
                     sw_mac_to_name[d["mac"].lower()] = dev_name
                 port_idx_map: dict[int, str] = {}
-                for port in (d.get("port_table") or []):
+                table = d.get("port_table") or []
+                wan = _wan_ports(d) if gateway else set()
+                # a MAC that several ports share names none of them
+                macs = [str(p.get("mac") or "").lower() for p in table] if gateway else []
+                lan_up: list[str] = []
+                for at, port in enumerate(table):
                     idx = port.get("port_idx")
-                    port_name = port.get("name") or (f"Port {idx}" if idx else None)
+                    port_name = port.get("name") or (f"Port {idx}" if idx else None) \
+                        or (port.get("ifname") if gateway else None)
                     if not port_name:
                         continue
+                    if at in wan:
+                        wan_idx.add((dev_name, idx))
+                    elif gateway and port.get("up"):
+                        lan_up.append(port_name)
                     if idx is not None:
                         port_idx_map[idx] = port_name
-                    speed = port.get("speed") or 0
-                    in_bps = _bps(port, "rx_bytes-r", live)
-                    out_bps = _bps(port, "tx_bytes-r", live)
+                    speed = _number(port.get("speed"))
+                    # a gateway can leave out what a switch always says
+                    says = live and not gateway
+                    rates = port
+                    if at in wan and "rx_bytes-r" not in port:
+                        # a USG has the rates of its internet ports elsewhere,
+                        # and none for its other ports
+                        rates = next((w for w in _wans(d) if _is_wan(port, w)
+                                      and "rx_bytes-r" in w), port)
+                    in_bps = _bps(rates, "rx_bytes-r", live)
+                    out_bps = _bps(rates, "tx_bytes-r", live)
                     db.upsert_interface(
                         conn, device_id=sw_id, name=port_name, reports_rates=True,
                         oper_status=("up" if port.get("up") else "down")
-                                    if live else None,
+                                    if says or live and "up" in port else None,
                         admin_status=("up" if port.get("enable") else "down")
-                                     if live else None,
+                                     if says or live and "enable" in port else None,
                         speed_bps=(speed * 1_000_000 or None) if live else None,
                         in_bps=in_bps,
                         out_bps=out_bps,
+                        mac=macs[at] if gateway and macs.count(macs[at]) == 1 and macs[at]
+                            else None,
                     )
                     key = json.dumps([dev_name, port_name])
                     if live and not _due(prev_sampled, err_ts, key, seen_sampled):
@@ -265,6 +501,13 @@ class UnifiCollector:
                             in_err, out_err, in_drop, out_drop,
                             speed_bps=speed * 1_000_000)
                 sw_port_names[dev_name] = port_idx_map
+                if gateway:
+                    # its uplink is the internet, so it is no cable to draw
+                    if d.get("mac"):
+                        ap_by_mac[d["mac"].lower()] = dev_name
+                    lan_port[dev_name] = lan_up[0] if len(lan_up) == 1 else "?"
+                    n_gateways += 1
+                    continue
                 # Switch-to-switch uplink (same LLDP data as APs). The
                 # remote port name isn't knowable yet — the upstream
                 # switch may come later in the device list — so buffer
@@ -277,6 +520,9 @@ class UnifiCollector:
                     local_port = port_idx_map.get(local_idx, f"Port {local_idx}")
                     pending_links.append(
                         (dev_name, local_port, upstream, upstream_port))
+                elif local_idx is not None:
+                    to_gateway.append(
+                        (dev_name, port_idx_map.get(local_idx, f"Port {local_idx}"), uplink))
                 n_switches += 1
                 continue
 
@@ -324,13 +570,15 @@ class UnifiCollector:
             if upstream and upstream_port is not None:
                 pending_links.append(
                     (dev_name, iface_name, upstream, upstream_port))
+            elif uplink:
+                to_gateway.append((dev_name, iface_name, uplink))
             n_aps += 1
 
         db.set_state(conn, ERR_STATE_KEY, json.dumps(seen_err))
         db.set_state(conn, DROP_STATE_KEY, json.dumps(seen_drop))
         db.set_state(conn, SAMPLED_STATE_KEY, json.dumps(seen_sampled))
 
-        # Retire APs/switches forgotten by the controller — a device
+        # Retire APs/switches/gateways forgotten by the controller — a device
         # removed there stayed on every page with frozen status forever.
         # Scoped to rows this collector owns (a merged record whose
         # primary source is librenms is that collector's to retire), and
@@ -339,21 +587,33 @@ class UnifiCollector:
             seen: set[str] = set()
             for d in devices:
                 n = d.get("name") or d.get("mac")
-                if n and d.get("type") in ("usw", "uap"):
+                # an entry without a type is still listed
+                if n and (not d.get("type") or d["type"] in ("usw", "uap", *GATEWAYS)):
                     seen.add(n)
             # before the uplinks below, which bring back any link that a device
             # still reports
-            db.retire_devices(conn, source=NAME, keep=seen, roles=("ap", "switch"))
+            db.retire_devices(conn, source=NAME, keep=seen, roles=("ap", "switch", "firewall"))
 
         # uplink_remote_port is a port index; resolve it through the
         # upstream switch's port_table so a renamed port still matches
         # the stored interface. "Port N" is the unmodified-USW fallback.
         for a_dev, a_if, upstream, remote_idx in pending_links:
+            # a USG's ports have no numbers, whatever the other end says
             remote_port = sw_port_names.get(upstream, {}).get(
-                remote_idx, f"Port {remote_idx}")
+                remote_idx, lan_port.get(upstream, f"Port {remote_idx}"))
             db.upsert_link(conn, a_device=a_dev, a_interface=a_if,
                            b_device=upstream, b_interface=remote_port,
                            source=NAME)
+        for a_dev, a_if, uplink in to_gateway:
+            gw = uplink.get("uplink_device_name")
+            if gw not in lan_port:
+                gw = sw_mac_to_name.get(str(uplink.get("uplink_mac") or "").lower())
+            # a mesh uplink is no cable
+            if gw not in lan_port or uplink.get("type") == "wireless":
+                continue
+            remote_port = sw_port_names[gw].get(uplink.get("uplink_remote_port"), lan_port[gw])
+            db.upsert_link(conn, a_device=a_dev, a_interface=a_if,
+                           b_device=gw, b_interface=remote_port, source=NAME)
 
         db.save_raw(conn, source=NAME, endpoint="stat/sta", payload=clients)
         fdb_rows: list[dict] = []
@@ -394,7 +654,7 @@ class UnifiCollector:
                 if sw_mac and sw_port_idx is not None:
                     sw_name = sw_mac_to_name.get(sw_mac)
                     port_name = sw_port_names.get(sw_name or "", {}).get(sw_port_idx)
-                    if sw_name and port_name:
+                    if sw_name and port_name and (sw_name, sw_port_idx) not in wan_idx:
                         fdb_rows.append({"device": sw_name, "interface": port_name,
                                          "mac": mac})
         # the controller's address for a client is snooped: drift ranks it
@@ -414,9 +674,13 @@ class UnifiCollector:
             db.retire_clients(conn, source=NAME, keep=[
                 c["mac"] for c in clients if c.get("mac") and not c.get("is_wired")])
         parts = []
+        if n_gateways:
+            parts.append(counted(n_gateways, "gateway"))
         if n_switches:
             parts.append(counted(n_switches, "switch", "switches"))
         parts.append(f"{counted(n_aps, 'AP')}, {counted(n_clients, 'client')}, {len(fdb_rows)} fdb")
+        if site != "default":
+            parts.append(f"site {site}")
         return ", ".join(parts)
 
 
