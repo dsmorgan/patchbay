@@ -28,10 +28,17 @@ that the web service's next start removes (`sweep`). The key file stays in
 memory until it is written to the install's key file, and no other copy is
 kept. Nothing here logs either one.
 
+The page asks for the setup code first, in a small form of its own, so that a
+mistyped code is answered before anything is uploaded; the upload's form then
+carries the code along. That step changes nothing and saves nothing: the
+upload is checked as if it hadn't been there.
+
 The upload holds nothing until its code is right. The code is the form's
 first part and is checked as soon as it ends, behind the setup page's brake;
 anything else first, a wrong code, or no code within CODE_WAIT is a wrong
-code, and the route stops reading and ends the connection. Only then does
+code, and the route keeps no more of it and ends the connection. It first
+throws away a bounded part of the rest (auth.Refusal): a connection that
+closes with bytes unread is reset, which can cut off the answer. Only then does
 the page check the data directory's room (whose numbers a caller without the
 code never sees) and take the rest, within READ_WAIT and IDLE. BUSY, one
 swap at a time, is taken around `run` alone.
@@ -75,11 +82,13 @@ from typing import Callable
 
 from python_multipart.multipart import MultipartParseError, MultipartParser, parse_options_header
 
-from . import access, config_backup, db, premigrate, readonly, release, settings_store, sources, vault, wizard
+from . import (access, config_backup, db, managed, premigrate, readonly, release, settings_store, sources,
+               vault, wizard)
 
 BACKUP_MAX = 4 * 1024 ** 3          # the largest backup the page takes
 KEY_MAX = 1000                      # vault reads no more of a key file
 CODE_MAX = 64
+CODE_FORM_MAX = 4096                # the form that asks for the code alone
 HEADER_MAX = 1024                   # a part header's name, and its value
 HEADERS_MAX = 16                    # headers in one part
 PRE_CODE_MAX = 8 * 1024             # all that is read before the code is right
@@ -93,6 +102,13 @@ LEASE_WAIT = 120.0                  # seconds to wait for a running poll
 CODE_WAIT = 30.0
 READ_WAIT = 2 * 3600.0
 IDLE = 60.0
+# What a refused upload may still send, for its answer to arrive (auth.Refusal),
+# without a right code: bytes, seconds in all, seconds without a byte, and how
+# many uploads at once. One with a right code keeps the limits above.
+DISCARD_MAX = 64 * 1024 ** 2
+DISCARD_WAIT = 10.0
+DISCARD_IDLE = 2.0
+DISCARD_ATONCE = 8
 PREFIX = ".setup-restore-"          # the upload's name in the data directory
 SUFFIXES = ("", "-journal", "-wal", "-shm")
 SQLITE_MAGIC = b"SQLite format 3\x00"
@@ -395,7 +411,10 @@ class Done:
     monitor: str | None         # managed, waiting (for the stack's link), yours, or None
     devices: int                # devices on Settings with an SNMP credential
     config: config_backup.Status | None
-    missing: tuple[str, ...] = ()   # sources that the backup's env file had and this install lacks
+    # what the backup's install polled and this one doesn't, by where it had it:
+    missing: tuple[str, ...] = ()   # its env file, or its services' environment
+    engines: tuple[str, ...] = ()   # its stack, which ran the engine itself
+    unsure: tuple[str, ...] = ()    # one of those two: its services didn't note which
 
 
 def _claim(db_path: str, owner: str, wait: float) -> None:
@@ -414,14 +433,13 @@ def _release(db_path: str, owner: str) -> None:
 
 
 def _stage(path: str, owner: str, live_code: str,
-           env_lists: dict[str, dict[str, bool]] | None = None) -> tuple[bool, set[str]]:
+           env_lists: dict[str, dict[str, bool]] | None = None) -> tuple[bool, dict[str, str]]:
     """Make the upload the database to copy in: migrated to this release, with
     this restore's poll lease, none of the old engine's restore state, and a
     pending setup code when it has no password. `env_lists` is what this
     install's services have in their environments: the poller keeps running, so
     it doesn't start again to say so (#672). Returns whether setup stays, and
-    the sources that the backup's install had in its environments or polled
-    from there: a backup has no env file, so they aren't in it."""
+    `_had`: a backup has no env file and no engine, so those aren't in it."""
     with contextlib.closing(sqlite3.connect(path, timeout=10)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA trusted_schema = OFF")     # before db.init reads or migrates it
@@ -432,9 +450,8 @@ def _stage(path: str, owner: str, live_code: str,
         db.set_state(conn, db.POLL_LEASE, json.dumps(
             {"owner": owner, "until": db.now() + db.POLL_LEASE_TTL}))
         db.set_state(conn, MARK_KEY, owner)
-        had = settings_store.sources_in_use(conn)
-        for service, names in (env_lists or {}).items():
-            db.set_state(conn, settings_store.ENV_SOURCES + service, json.dumps(names))
+        had = _had(conn)
+        _own_env_lists(conn, env_lists or {})
         has_password = bool((conn.execute("SELECT value FROM app_state WHERE key = ?",
                                           (access.HASH_KEY,)).fetchone() or [""])[0])
         if has_password:
@@ -445,6 +462,49 @@ def _stage(path: str, owner: str, live_code: str,
             db.set_state(conn, access.CODE_KEY, live_code)
         conn.commit()
     return not has_password, had
+
+
+ENV, ENGINE, UNSURE = "env", "engine", "unsure"
+
+
+def _had(conn: sqlite3.Connection) -> dict[str, str]:
+    """The sources that the backup's install polled and that its database
+    doesn't hold, each with where that install had them. A service never notes
+    an engine that the stack runs (settings_store.note_env_sources), so one
+    that was polled and that neither service noted was the stack's own. While
+    a service hasn't noted anything, that can't be told."""
+    lists = settings_store.env_lists(conn)
+    noted = {n for who, names in lists.items() if who != settings_store.EARLIER for n in names}
+    engines = {source for source, _ in managed.ROLES.values()}
+    try:
+        engines -= {e["source"] for e in settings_store.read(conn).doc.get("sources", ())}
+    except settings_store.DeclarationReadError:
+        engines = set()     # can't tell; Settings says what is wrong
+    owned = db.get_state(conn, settings_store.SOURCES_MOVED)
+    known = owned or {settings_store.WEB, settings_store.POLLER} <= set(lists)
+    out = {n: ENV for n in settings_store.sources_in_use(conn)}
+    for n in engines & (set(out) | set(db.saved_configured_sources(conn) or ())):
+        if n not in noted:
+            out[n] = ENGINE if known else UNSURE
+    return out
+
+
+def _own_env_lists(conn: sqlite3.Connection, lists: dict[str, dict[str, bool]]) -> None:
+    """Replace what the backup says about its host's environments with `lists`,
+    this host's own. What a `patchbay poll` had there says nothing about this
+    host, and would hold the sources back until someone goes on without them.
+
+    While this host's poller hasn't noted anything, what the backup says about
+    the services stays, or the web service could move the sources before the
+    poller says which ones it has. The poller's first note replaces it."""
+    keep = () if settings_store.POLLER in lists else (settings_store.POLLER,
+                                                       settings_store.EARLIER)
+    for who in settings_store.env_lists(conn):
+        if who not in keep:
+            conn.execute("DELETE FROM app_state WHERE key = ?",
+                         (settings_store.ENV_SOURCES + who,))
+    for who, names in lists.items():
+        db.set_state(conn, settings_store.ENV_SOURCES + who, json.dumps(names))
 
 
 def _put_key(key_path: str, key: bytes) -> bytes | None:
@@ -507,7 +567,8 @@ def run(settings, upload: Upload, env) -> Done:
             missing = _missing(had, lists)
     finally:
         _release(db_path, owner)
-    return Done(start.recorded, setup_kept, opened, total, monitor, devices, config, missing)
+    return Done(start.recorded, setup_kept, opened, total, monitor, devices, config,
+                *(tuple(n for n in missing if had[n] == where) for where in (ENV, ENGINE, UNSURE)))
 
 
 def _copied(db_path: str, owner: str) -> bool:
@@ -564,14 +625,14 @@ def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner:
         os.remove(premigrate._restored_path(db_path))
 
 
-def _missing(had: set[str], lists: dict[str, dict[str, bool]]) -> tuple[str, ...]:
+def _missing(had: dict[str, str], lists: dict[str, dict[str, bool]]) -> tuple[str, ...]:
     """Which of `had` no service of this install has, nor the stack's engines."""
     from .config import load_settings
     settings = load_settings()
     if not settings.declarations_readable:
         return ()       # can't tell
     here = {n for names in lists.values() for n in names} | {m.source for m in settings.managed}
-    return tuple(sorted(n for n in had - here if not sources.complete(n, vars(settings))))
+    return tuple(sorted(n for n in had.keys() - here if not sources.complete(n, vars(settings))))
 
 
 def _after(db_path: str, env) -> tuple[str | None, int, config_backup.Status | None]:

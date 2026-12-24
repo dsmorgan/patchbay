@@ -1629,8 +1629,8 @@ rebuild.
 ### Restore on a new host from the setup page
 
 A new install from the stack file starts in setup mode, and its setup page
-offers **Restore from a backup**: enter the setup code from the log, choose
-the backup, and choose the key file. patchbay doesn't need the services
+offers **Restore from a backup**: enter the setup code from the log and select
+**Continue**, and then choose the backup and the key file. patchbay doesn't need the services
 stopped for this. A backup that `patchbay backup` or a scheduled backup wrote
 works, from this release or an earlier one back to 0.49.0, up to 4 GiB.
 
@@ -1642,10 +1642,13 @@ Before it replaces anything, patchbay checks both files:
 - The key file is a patchbay key file and opens the credentials that the
   backup holds. A backup with no saved credentials needs no key file.
 
-A wrong setup code has the same brake as sign-in. The code is the form's
-first part: patchbay checks it before it reads any further, keeps no byte of
-the backup and says nothing about the install until it is right, and ends the
-connection after a wrong one. It waits at most 30 seconds for the code, and
+A wrong setup code has the same brake as sign-in. patchbay checks the code
+before you choose the files, and again as the first part of the upload, for
+example because a restart made a new code in the meantime. It keeps no byte of
+the backup and says nothing about the install until the code is right. After a
+wrong one, or for an upload that is too large, it sends the page that says so,
+throws away at most the next 64 MiB for at most 10 seconds, so that the page
+arrives, and ends the connection. It waits at most 30 seconds for the code, and
 an upload that sends nothing for a minute stops. The upload goes to a private file
 (mode 600) in the data directory, never to `/tmp`, and patchbay removes it
 when it is done, whatever the outcome. The key file isn't written anywhere but
@@ -1665,6 +1668,14 @@ runs up to date: it writes the config backup engine's device list at once,
 and the next poll adds each device on **Settings** to the monitoring engine.
 **Ops** shows that poll, and its **Poll** button starts one now. An engine
 that you run yourself is left as it is.
+
+The page also names each source that the old install polled and this one
+doesn't, and says where the old install had it: in its env file or its
+services' environment, which you add on **Settings**, or as an engine of its
+own stack, which this install's stack doesn't have. What the old host's
+services and `patchbay poll` commands noted about [their
+environments](configuration.md#who-can-edit-data-sources) isn't kept: this
+host's own count.
 
 A backup doesn't hold the engines' own history: the monitoring engine's
 graphs, port history, event log, and alert history, and the config history in

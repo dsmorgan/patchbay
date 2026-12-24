@@ -267,7 +267,7 @@ ALLOWED_WRITE_CALLS = Counter({
     ("devices.py", "client.patch"): 1,
     # reads the setup page's upload of a backup (#360): the request's own
     # body, which sends nothing
-    ("auth.py", "request.stream"): 1,
+    ("auth.py", "request.stream"): 2,             # the setup page's upload, and its code form (#684)
 })
 
 

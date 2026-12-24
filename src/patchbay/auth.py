@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -428,13 +429,14 @@ def same_site(request: Request) -> bool:
 
 SETUP_PATH = "/setup"
 SETUP_RESTORE_PATH = "/setup/restore"   # restore from a backup instead (#360)
+SETUP_CODE_PATH = "/setup/restore/code"     # its first step: the setup code alone (#684)
 
 
 def setup_gate(request: Request, path: str) -> Response | None:
     """Setup mode serves the setup page, its restore, its assets, and
     /healthz, and nothing else: every other page leads to the setup page, and
     /mcp doesn't answer."""
-    if path in (SETUP_PATH, SETUP_RESTORE_PATH, "/healthz") or path.startswith("/static/"):
+    if path in (SETUP_PATH, SETUP_RESTORE_PATH, SETUP_CODE_PATH, "/healthz") or path.startswith("/static/"):
         request.state.auth = None
         return None
     if is_mcp(path):
@@ -618,7 +620,7 @@ async def _read_upload(request: Request, upload) -> None:
     """Feed the request's body to `upload` as it arrives, within the waits of
     setup_restore: the code part within CODE_WAIT, then the rest within
     READ_WAIT, and never IDLE seconds without a byte. Raises Refused (and
-    WrongCode) at the first problem, and reads no further."""
+    WrongCode) at the first problem, and feeds it no more."""
     def too_slow() -> setup_restore.Refused:
         # without a right code, a stall is a wrong code: the same answer, as late
         return (setup_restore.Refused("The upload stalled or took too long. Try again.")
@@ -638,6 +640,70 @@ async def _read_upload(request: Request, upload) -> None:
             raise too_slow() from None
         if chunk:
             await run_in_threadpool(upload.feed, chunk)
+
+
+async def _read_code_form(request: Request) -> str:
+    """The setup code from the restore's first form, or WrongCode for a form
+    that is too large or too slow."""
+    body = bytearray()
+
+    async def read() -> None:
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > setup_restore.CODE_FORM_MAX:
+                raise setup_restore.WrongCode()
+    try:
+        await asyncio.wait_for(read(), setup_restore.CODE_WAIT)
+    except asyncio.TimeoutError:
+        raise setup_restore.WrongCode() from None
+    return parse_qs(body.decode("utf-8", "replace")).get("code", [""])[0]
+
+
+class Refusal(Response):
+    """A page that refuses an upload before it has arrived, and ends the
+    connection. Closing a connection with bytes unread resets it, and a reset
+    throws away what the browser hasn't received yet (#684). So this sends the
+    whole page, then reads the upload and throws it away, and only then ends
+    the response. It holds a connection, and no thread, lock, or file.
+
+    The limits are setup_restore's: DISCARD_* without a right code, and with
+    one (`verified`), those of the upload itself."""
+    reading = 0     # refusals without a right code that read now, in this process
+
+    def __init__(self, page: Response, verified: bool) -> None:
+        super().__init__(page.body, page.status_code, dict(page.headers))
+        self.headers["Connection"] = "close"
+        self.verified = verified
+
+    async def __call__(self, scope, receive, send) -> None:
+        async def unfinished(message) -> None:
+            if message["type"] == "http.response.body":
+                message = {**message, "more_body": True}
+            await send(message)
+        await super().__call__(scope, receive, unfinished)
+        if self.verified:
+            await self._discard(receive, setup_restore.BODY_MAX, setup_restore.READ_WAIT,
+                                setup_restore.IDLE)
+        elif Refusal.reading < setup_restore.DISCARD_ATONCE:
+            Refusal.reading += 1
+            try:
+                await self._discard(receive, setup_restore.DISCARD_MAX, setup_restore.DISCARD_WAIT,
+                                    setup_restore.DISCARD_IDLE)
+            finally:
+                Refusal.reading -= 1
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    @staticmethod
+    async def _discard(receive, size: int, wait: float, idle: float) -> None:
+        until = time.monotonic() + wait
+        while size > 0 and (left := until - time.monotonic()) > 0:
+            try:
+                message = await asyncio.wait_for(receive(), min(idle, left))
+            except asyncio.TimeoutError:
+                return
+            size -= len(message.get("body", b""))
+            if message["type"] != "http.request" or not message.get("more_body"):
+                return
 
 
 def _setup_redirect(error: str) -> Response:
@@ -666,6 +732,29 @@ def build_router(templates, get_settings) -> APIRouter:
             return RedirectResponse("/", status_code=303)
         return setup_response(request, error=SETUP_ERRORS.get(error or ""))
 
+    @router.post(SETUP_CODE_PATH)
+    async def setup_restore_code(request: Request):
+        """The restore's first step (#684): whether the setup code is right,
+        before anything is uploaded. The answer has the form for the files,
+        which sends the code again. Nothing is saved, and the brake is the
+        same as for the upload and the password."""
+        settings = await run_in_threadpool(get_settings)
+        if not settings.setup:
+            return Response("setup is already done", status_code=403)
+        if not same_site(request):
+            return Response("The request doesn't say where it came from.", status_code=403)
+        code = None
+        with contextlib.suppress(setup_restore.WrongCode):
+            code = await _read_code_form(request)
+        if not await login_slot():
+            page = setup_response(request, 429, restore_error=SETUP_ERRORS["busy"])
+        elif code and await run_in_threadpool(setup_restore.code_ok, settings.db_path, code):
+            return setup_response(request, restore_code=code)
+        else:
+            await asyncio.sleep(LOGIN_DELAY)
+            page = setup_response(request, 403, restore_error=SETUP_ERRORS["code"])
+        return page if code is not None else Refusal(page, False)
+
     @router.post(SETUP_RESTORE_PATH)
     async def setup_restore_submit(request: Request):
         """Restore from a backup instead of a first password (#360): the code,
@@ -676,11 +765,14 @@ def build_router(templates, get_settings) -> APIRouter:
         if not same_site(request):
             return Response("The request doesn't say where it came from.", status_code=403)
 
+        upload = None
+
         def refused(status: int, text: str, close: bool = False) -> Response:
-            resp = setup_response(request, status, restore_error=text)
-            if close:       # the rest of the body stays unread: end the connection
-                resp.headers["Connection"] = "close"
-            return resp
+            verified = upload is not None and upload.verified
+            resp = setup_response(request, status, restore_error=text,
+                                  restore_code=upload.code if verified else None)
+            # with `close`, the upload may still be on its way
+            return Refusal(resp, verified) if close else resp
         try:
             length = int(request.headers.get("content-length", ""))
         except ValueError:
@@ -693,7 +785,6 @@ def build_router(templates, get_settings) -> APIRouter:
         # wrong code answers late
         if not await login_slot():
             return refused(429, SETUP_ERRORS["busy"], True)
-        upload = None
         try:
             try:
                 upload = setup_restore.Upload(
