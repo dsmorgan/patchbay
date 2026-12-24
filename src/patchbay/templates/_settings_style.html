@@ -228,4 +228,6 @@
     .rows .acts { margin-left: auto; width: auto; }
     .rows:not(.all) .over, .rows tr.editing, .rows .row[hidden] { display: none; }
   }
+  .namehint { display: none; }
+  .devform:has(input[name=name]:not([type=hidden])) .namehint { display: block; }
 </style>

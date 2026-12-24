@@ -6,7 +6,7 @@
 {% if shown %}
 <ul class="help" aria-label="Config backups">
   {% for name, b in shown %}
-  <li><b>{{ name }}</b>: {{ b.label }}.{% if b.state.text %} <span class="{{ 'warn' if b.state.bad }}">{{ b.state.text }}</span>{% endif %}
+  <li><b>{{ name }}</b>: {{ b.label }}{% if b.state.state == "ok" and b.state.end and not b.paused %} {{ b.state.end | ago }} ago{% endif %}.{% if b.state.text %} <span class="{{ 'warn' if b.state.bad }}">{{ b.state.text }}</span>{% endif %}
     {% set why = b.state.why %}
     {% if name in (older or []) %}{% elif why and logins.editable and why.kind == "enable" %}Correct the enable password below, under <b>Edit the login {{ b.login }}</b>, or change the model.
     {% elif why and logins.editable and why.fix == "login" %}Correct it below, under <b>Edit the login {{ b.login }}</b>.

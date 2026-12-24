@@ -193,7 +193,8 @@ def test_the_right_code_sets_the_password_once(client, stack):
     assert client.get("/setup").headers["location"] == "/"
     # the code is spent: it opens nothing, even for a second browser
     with TestClient(_web().app, follow_redirects=False) as other:
-        assert _setup(other, code, "another password").status_code == 401
+        second = _setup(other, code, "another password")        # on to the sign-in (#724)
+        assert second.headers["location"] == "/" and not second.cookies
         assert other.get("/").headers["location"].startswith("/login")
         login = other.post("/login", headers=SAME, data={"password": "correct horse"})
         assert login.headers["location"] == "/" and other.get("/").status_code == 200

@@ -133,7 +133,7 @@ def _base(settings: Any) -> str:
 
 
 FOUND = ("hostname", "sysName", "os", "hardware", "version", "device_id", "sysDescr",
-         "sysObjectID")
+         "sysObjectID", "type")
 
 
 def gave_nothing(row: Mapping[str, Any]) -> bool:

@@ -3938,6 +3938,15 @@ def test_oxidized_records_when_each_config_was_backed_up(conn, clean_env, monkey
     assert _ox_backups(conn) == [] and _port_vlans(conn) == []
 
 
+def test_oxidized_doesnt_call_a_good_backup_unparseable(conn, clean_env, monkeypatch):
+    """#724: patchbay reads VLANs from some models only."""
+    from patchbay.collectors import oxidized
+
+    monkeypatch.setattr(oxidized, "PARSERS", {})
+    said = _ox_timed_poll(conn, clean_env, monkeypatch, ("sw1", "hostname sw1\n", _ox_ok(_OX_D1)))
+    assert said == "1 config backed up, with no VLANs that patchbay reads"
+
+
 def _ox_unread(conn):
     from patchbay import config_view
     return [(u["node"], u["device"], u["why"], u["at"])

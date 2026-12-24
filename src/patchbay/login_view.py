@@ -597,7 +597,7 @@ def devices_column(conn: sqlite3.Connection, doc: Mapping[str, Any],
     last backup as the last poll stored it, why the engine leaves it out,
     what its SSH host key waits for, and how its backups stand (#682):
     `state` is a backup_state.State, or None when patchbay can't tell, and
-    `label` never says "backing up" before a backup succeeded. Names no
+    `label` never says "backed up" before a backup succeeded. Names no
     password."""
     held = {d.name: d for d in getattr(keys, "devices", ()) if d.state in KEY_SAYS}
     since = store.paused_since(conn)
@@ -611,8 +611,10 @@ def devices_column(conn: sqlite3.Connection, doc: Mapping[str, Any],
         name = e["device"]
         state, why = (states or {}).get(name), engine.left_out.get(name)
         seen = last.get(name.lower())
+        if state is not None and state.state == backup_state.OK and state.end is not None:
+            seen = max(seen or 0, state.end)    # newer than the last poll, for one
         label = (state.label if state else "not backing up" if why
-                 else "backing up" if seen else "on")
+                 else "backed up" if seen else "on")
         out[name] = {"state": state, "label": "paused" if e.get("paused") else label,
                      "login": e["login"], "model": e["model"], "paused": bool(e.get("paused")),
                      "since": since.get(("device_logins", name)) if e.get("paused") else None,

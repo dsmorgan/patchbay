@@ -201,11 +201,12 @@ def test_settings_and_ops_show_the_wait_with_a_link(client, conn, engines):
 
 def test_the_start_log_uses_the_words_of_settings(conn, engines, capsys):
     conn.execute("DELETE FROM app_state WHERE key LIKE ?", (st.ENV_SOURCES + "%",))
-    db.save_configured_sources(conn, ["librenms"])      # by a release that noted nothing
+    # the poller has a LibreNMS of its own, and this service doesn't
+    db.set_state(conn, st.ENV_SOURCES + st.POLLER, '{"librenms": true}')
     conn.commit()
     cli._start_settings()
     err = capsys.readouterr().err
-    assert "[warn] Your built-in sources are still in your env file. patchbay has polled" in err
+    assert "[warn] Your built-in sources are still in your env file. The poller has" in err
     assert "go on with the managed engine" in err
 
 

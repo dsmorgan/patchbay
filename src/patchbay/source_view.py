@@ -507,6 +507,11 @@ def controller_saved_as(stored: store.Stored) -> str:
     return saved_as(stored).get(SETUP_SOURCE, "")
 
 
+def controller_saved(rows: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether setup's controller is saved, read or not, from page()'s `rows`."""
+    return any(r["name"] == SETUP_SOURCE for r in rows)
+
+
 def controller_read(rows: Iterable[Mapping[str, Any]]) -> bool:
     """Whether patchbay has read setup's controller, from page()'s `rows`."""
     return any(r["name"] == SETUP_SOURCE and r["read_as_saved"]

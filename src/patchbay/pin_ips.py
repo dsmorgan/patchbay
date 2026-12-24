@@ -523,7 +523,7 @@ def poll_step(conn: sqlite3.Connection, settings: Any, since: float) -> Step:
     wrote = sum(r.ok for r in results)
     fix = pins.fix_list(r.state() for r in rows)
     lines.insert(0, f"[ok]   pin: {counted(len(rows), 'LibreNMS device')}, {wrote} pinned now, "
-                    f"{len(fix)} to fix (see Drift)")
+                    f"{len(fix)} to fix (see Ops > LibreNMS pins)")
     refusals = sorted({r.why for r in results if not r.ok and r.why})
     lines += [f"[warn] pin: {why}" + ("; patchbay tries again in a day (see Ops)"
                                       if why.startswith("LibreNMS refused") else "")

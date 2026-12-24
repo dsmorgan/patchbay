@@ -42,7 +42,7 @@ RUN_LIMIT_S = 300
 
 OK, FIRST, AGAIN, WAITING, FAILED = "ok", "first", "again", "waiting", "failed"
 
-LABELS = {OK: "backing up", FIRST: "waiting for its first backup",
+LABELS = {OK: "backed up", FIRST: "waiting for its first backup",
           AGAIN: "waiting for its next try", WAITING: "not backing up",
           FAILED: "last backup failed"}
 
@@ -162,7 +162,7 @@ class State:
         """One or two sentences, without the device's name."""
         if self.why is None:
             return {FIRST: "The engine hasn't tried it yet.",
-                    AGAIN: "Something changed since its last try, which failed. The engine "
+                    AGAIN: "Something changed since its last try. The engine "
                            "tries it again soon."}.get(self.state, "")
         s = self.why.short
         return f"{s[:1].upper()}{s[1:]}." + (f" {self.why.more}" if self.why.more else "")
@@ -225,7 +225,15 @@ def one(name: str, run: config_repo.Run | None, key: host_keys.Device | None = N
                 "The engine's log may say why."))
         return pending(FIRST)
     if run.status == "success":
-        return State(name, OK, end=end)
+        # one from before the engine got a changed login, model, or address says
+        # nothing about what the device has now
+        if listed is None or end is None or end >= listed:
+            return State(name, OK, end=end)
+        if now - listed < GRACE_S:
+            return pending(AGAIN)
+        return told(WAITING, Reason(
+            "unknown", "the engine hasn't tried it in over an hour, since it last changed",
+            "The engine's log may say why."))
     if key is not None and key.state == "forgetting":    # then the engine tries it again
         return State(name, AGAIN, end=end)
     # the engine put a changed login, model, or address in Oxidized's list

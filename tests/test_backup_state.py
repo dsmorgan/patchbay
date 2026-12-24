@@ -69,7 +69,7 @@ def test_a_refused_login_shows_on_every_page_with_a_link_to_fix_it(client, conn,
         assert "no_connection" not in page and SECRET not in page
     devices = client.get("/settings/devices").text
     assert [re.search(rf'id="device-{n}".*?data-l="Config backup".*?class="lbl">([^<]*)<', devices,
-                      re.S).group(1) for n in ("sw1", "sw2")] == ["last backup failed", "backing up"]
+                      re.S).group(1) for n in ("sw1", "sw2")] == ["last backup failed", "backed up"]
     ops = client.get("/ops/stack-health").text
     assert 'data-state="warn"' in ops and "1 of 2 devices has no good backup" in ops
     assert 'id="login-1"' in client.get("/settings/logins").text
@@ -355,7 +355,9 @@ def test_slow_devices_that_finish_one_by_one_arent_doubted(conn, env, engine, re
 def test_a_corrected_device_is_left_alone_when_the_old_try_ends(conn, env, engine, requests_dir):
     _written(conn, env, engine)
     now = time.time()
-    _engine(engine, listed=now - 150)
+    # sw2 hasn't changed since its success
+    _engine(engine, listed=now - 150, sw2={"address": "2001:db8::2", "state": "recorded",
+                                          "since": 5, "listed": int(now - 500)})
     os.utime(engine.configs / "router.db", (now - 150,) * 2)
     _run(engine, "sw2", "success", now - 400)
     # the old try may still hold the engine: the words allow for it
