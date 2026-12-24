@@ -2820,6 +2820,23 @@ def _wizard_backup(request: Request, settings, env) -> dict | None:
     return None
 
 
+# how long after an add the neighbors screen polls by itself, and the pause between its polls
+LOOK_S, LOOK_EVERY_S = 600, 30
+
+
+def _looking(settings) -> dict[str, int] | None:
+    """Whether the neighbors screen still polls by itself (#727), and in how
+    many seconds it starts and stops. The server says so, because each poll
+    reloads the page: `left` runs from the newest add, and `wait` from the last
+    poll's end, whoever asked for it."""
+    with contextlib.suppress(sqlite3.Error), db.connect(settings.db_path) as conn:
+        added, polled = managed_devices.last_added(conn), db.last_poll_ts(conn)
+        if added is not None and (left := int(added + LOOK_S - db.now())) > 0:
+            wait = 0 if polled is None else int(polled + LOOK_EVERY_S - db.now()) + 1
+            return {"left": left, "wait": min(max(wait, 0), LOOK_EVERY_S)}
+    return None
+
+
 def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Response:
     """A setup screen. `extra` says what a form on it came to (#677): `part`,
     the step that it belongs to ("snmp", "switch", or "login"), `error` or
@@ -2834,6 +2851,7 @@ def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Res
         _read_settings_page(view)
     if step == "neighbors":
         _look_up_neighbors(view)
+        view["looking"] = _looking(settings)
     if step == "controller" and view["readable"]:
         view["controller"] = source_view.controller(view["sources"], view["poll_lines"],
                                                     state.unread)

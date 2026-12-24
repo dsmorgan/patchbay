@@ -193,7 +193,7 @@ here, and everything on these screens is on Settings too.</p>
 <p class="help">patchbay lists these once the monitoring engine has read your device and patchbay has
   polled it: usually within a few minutes of the add. You don't have to wait for the list:
   go on, and come back to it from Settings.</p>
-<p class="help" role="status" id="looking" hidden>patchbay is looking for neighbors, and shows them here by itself.</p>
+{% if looking %}<p class="help" role="status" id="looking" hidden>patchbay is looking for neighbors, and shows them here by itself.</p>{% endif %}
 {% elif not dv.devices %}
 <p class="help">You haven't added a switch yet. patchbay lists the devices that your switches hear:
   <a href="{{ wizard_base }}/device">add your first switch</a>, or go on.</p>
@@ -212,19 +212,24 @@ here, and everything on these screens is on Settings too.</p>
   {% if again %}{% set adder_open = again.add_first %}{% include "_snmp_credential_form.html" %}{% endif %}{% endif %}
 </section>
 {% endif %}
+{# while the page looks by itself, what to do next is only for a browser without a script #}
+{% set own = awaited and looking %}
 {% if poll_result == "done" %}
-<p class="help" role="status">patchbay polled just now.{% if not neighbor_list.shown and dv.devices %} The list fills in once the
+<p class="help" role="status">patchbay polled just now.{% if not neighbor_list.shown and dv.devices %}{% if own %}<noscript>{% endif %} The list fills in once the
   monitoring engine has read your device and a poll has seen it: if it is still empty, try <b>Poll now</b>
-  again in a few minutes.{% endif %}</p>
+  again in a few minutes.{% if own %}</noscript>{% endif %}{% endif %}</p>
 {% elif poll_result == "busy" %}
-<p class="help" role="status">A poll is already running, or the database is busy. The list fills in once the poll finishes:
-  reload this page in a minute.</p>
+<p class="help" role="status">A poll is already running, or the database is busy.{% if own %}<noscript>{% endif %} The list fills in once the poll finishes:
+  reload this page in a minute.{% if own %}</noscript>{% endif %}</p>
 {% endif %}
 <form method="post" action="{{ wizard_base }}/poll" class="wpoll">
   <button type="submit" class="go">Poll now</button>
   <span class="muted">Runs the poll that <a href="/ops">Ops</a> runs; it can take a minute.</span>
 </form>
-{% set in_setup_wait = true %}{% include "_neighbor_suggestions.html" %}
+{% set in_setup_wait = true %}
+{% set engine_unread = sources is defined and sources.managed
+   | selectattr("role", "equalto", "monitor") | selectattr("poll") | selectattr("poll.state", "equalto", "failed") | list %}
+{% include "_neighbor_suggestions.html" %}
 
 {% elif step == "controller" %}
 {% include "_wizard_controller.html" %}
@@ -390,39 +395,28 @@ here, and everything on these screens is on Settings too.</p>
 })();
 </script>
 {% endif %}
-{% if step == "neighbors" and awaited %}
+{% if step == "neighbors" and awaited and looking %}
 <script>
-// Poll now, by itself, until the list has something or it has tried for about 10 minutes (#727). It
-// is the button's POST, one at a time: a plain GET never polls
+// Poll now, by itself, until a while after the newest add (#727): the button's POST, never a GET.
+// base.html reloads the page when a poll lands, so the server says how long is left of both waits
 (() => {
-  const form = document.querySelector("form.wpoll"), button = form.querySelector("button");
-  const line = document.getElementById("looking");
-  let left = 20;
+  const line = document.getElementById("looking"), end = Date.now() + {{ looking.left }} * 1000;
+  const say = text => { line.textContent = text; };
   line.hidden = false;
   async function look() {
-    if (document.hidden) return setTimeout(look, 30000);
-    left--;
-    button.disabled = true;
-    let got;
-    try {
-      const r = await fetch(form.action, {method: "POST", cache: "no-store"});
-      if (r.ok) got = new DOMParser().parseFromString(await r.text(), "text/html");
+    if (Date.now() >= end) return say("patchbay stopped looking by itself. Select Poll now to look again.");
+    if (!document.hidden) try {
+      const r = await fetch("{{ wizard_base }}/poll", {method: "POST", cache: "no-store"});
+      if (r.status === 401) return say("You're signed out. Reload this page to sign in again.");
+      // for a page that base.html doesn't reload: the answer to a form, or auto-refresh off
+      if (r.ok && new DOMParser().parseFromString(await r.text(), "text/html").querySelector("#neighbors .nbs")) {
+        say("patchbay found neighbors. ");
+        return line.append(Object.assign(document.createElement("a"), {href: "{{ next }}", textContent: "Show them"}));
+      }
     } catch (e) { /* the next one tries again */ }
-    button.disabled = false;
-    // another page: setup is finished, or you are signed out
-    if (got && !got.querySelector("#neighbors")) { line.hidden = true; return; }
-    if (got?.querySelector("#neighbors .nbs")) {
-      const query = new URLSearchParams(location.pathname === "{{ next }}" ? location.search : "");
-      query.delete("poll");
-      const url = "{{ next }}" + (query.size ? "?" + query : "");
-      // never over a form that someone may be typing in
-      if (!document.getElementById("adding")) return location.replace(url);
-      line.innerHTML = 'patchbay found neighbors. <a>Show them</a>.';
-      line.querySelector("a").href = url;
-    } else if (left) setTimeout(look, 30000);
-    else line.textContent = "patchbay stopped looking by itself. Select Poll now to look again.";
+    setTimeout(look, 30000);
   }
-  look();
+  setTimeout(look, {{ looking.wait }} * 1000);
 })();
 </script>
 {% endif %}
