@@ -8,19 +8,25 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import faulthandler
 import json
+import logging
+import os
 import sqlite3
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Mapping
+from typing import Callable, Iterator, Mapping
 
-from . import alerting, chosen_roles, db, dns_fallback, managed, settings_store, source_kinds
+from . import (alerting, chosen_roles, db, dns_fallback, limits, managed, settings_store,
+               source_kinds)
 from .collectors import PLUGIN_ERRORS, log_plugin_error, poll_mode
 from .config import Settings, environment, load_settings
 from .sources import hide, masker
 from .vault import KeyProblem, protect_webhooks
 
+log = logging.getLogger(__name__)
 
 # How long the poll's own connection waits on another connection's lock.
 # SQLite's 5 s default made a commit that met a long reader (a backup on
@@ -30,6 +36,15 @@ from .vault import KeyProblem, protect_webhooks
 # only that source until the next poll, so this stays short. run_cycle
 # restores the connection's own value when it returns.
 POLL_BUSY_TIMEOUT = 15.0
+
+# How long one source's collect() may run in `patchbay poll` (#718).
+# limits.poll_client ends all of a source's requests after POLL_S, so a source
+# that is only slow has as long again for its own work and for what it writes.
+SOURCE_LIMIT = 2 * limits.POLL_S
+OUT_OF_TIME = 124       # the exit status of a poll that ended for this, as timeout(1)'s
+RETRY_AFTER = 3600.0    # then the source isn't polled for this long
+COLLECTING = "collecting"           # app_state: the source that a poll collects now
+TIMEOUTS = "source_timeouts"        # app_state: {source: when a poll found that it ran out}
 
 
 class Report:
@@ -49,8 +64,13 @@ class Report:
 
 
 def print_line(line: str, err: bool) -> None:
-    """The CLI's echo: errors to stderr, the rest to stdout."""
-    print(line, file=sys.stderr if err else sys.stdout, flush=True)
+    """The CLI's echo: errors to stderr, the rest to stdout. A character that
+    the terminal's encoding lacks must not end the poll."""
+    out = sys.stderr if err else sys.stdout
+    try:
+        print(line, file=out, flush=True)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", "backslashreplace").decode(), file=out, flush=True)
 
 
 @dataclass
@@ -114,11 +134,13 @@ def _commit(conn: sqlite3.Connection, report: Report, what: str) -> bool:
 
 def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, object],
               report: Report, *, configured: list[str], full: bool,
-              service: str = settings_store.COMMAND) -> Cycle:
+              service: str = settings_store.COMMAND, limit: float | None = None) -> Cycle:
     """Collect from each of `collectors`, normalize, and run alerting, all on
     `conn`, which the caller has leased. `configured` names every configured
     source, whichever ran (db.CONFIGURED_SOURCES). `full` is a poll of every
     configured source; only a full, failure-free cycle records its start.
+    `limit` ends the whole process when a collect() runs for longer, so only a
+    process that does nothing but this poll may pass one.
     Commits its own work and raises only on a non-database error outside a
     collector, as before. Runs nothing when the settings couldn't be read:
     normalizing without them would retire aliases and draw a map without
@@ -133,7 +155,8 @@ def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, objec
     prior = conn.execute("PRAGMA busy_timeout").fetchone()[0]
     conn.execute(f"PRAGMA busy_timeout = {int(POLL_BUSY_TIMEOUT * 1000)}")
     try:
-        return _run(conn, settings, collectors, report, configured, full, normalize, service)
+        return _run(conn, settings, collectors, report, configured, full, normalize, service,
+                    limit)
     finally:
         with contextlib.suppress(sqlite3.Error):
             conn.execute(f"PRAGMA busy_timeout = {int(prior)}")
@@ -344,7 +367,131 @@ def _saved_as(conn: sqlite3.Connection) -> dict[str, str]:
         return {}
 
 
-def _run(conn, settings, collectors, report, configured, full, normalize, service) -> Cycle:
+# --- a source that never finishes (#718) ------------------------------------------
+#
+# Python can't stop a thread, and SQLite isn't safe to clean up from another one
+# while it runs. So the process ends: the system releases its locks, and SQLite
+# undoes what the source wrote when the next connection opens. The next poll says
+# which source it was, and leaves it out for a while.
+
+def _marker(path: str) -> str:
+    """The file that says that a poll ended because its source ran out of time. A
+    poll that was stopped or killed leaves only the COLLECTING record."""
+    return f"{path}.out-of-time"
+
+
+def _read_marker(path: str) -> str:
+    try:
+        with open(_marker(path), encoding="utf-8") as f:
+            return f.read()
+    except (OSError, ValueError):
+        return ""
+
+
+@contextlib.contextmanager
+def _time_limit(limit: float | None, path: str, name: str, record: str) -> Iterator[None]:
+    """End the process if the body runs for longer than `limit` seconds. Uses no
+    SQLite, and no lock of Python's own that the body could hold."""
+    if limit is None:
+        yield
+        return
+
+    def end() -> None:
+        try:
+            with contextlib.suppress(OSError):      # another user's, which can't be written
+                os.unlink(_marker(path))
+            with contextlib.suppress(OSError), open(_marker(path), "w", encoding="utf-8") as f:
+                f.write(record)
+            with contextlib.suppress(OSError):
+                os.write(2, f"[fail] {name}: didn't finish within {limit / 60:g} minutes, so "
+                            "this poll ends here. It is at:\n".encode())
+                faulthandler.dump_traceback(2)
+        finally:
+            os._exit(OUT_OF_TIME)
+
+    timer = threading.Timer(limit, end)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+
+
+def release_dead_lease(conn: sqlite3.Connection, path: str) -> None:
+    """Give back the lease of a poll that ended itself, so that the next one
+    doesn't wait until it lapses."""
+    with contextlib.suppress(ValueError, TypeError, KeyError):
+        db.release_poll_lease(conn, json.loads(_read_marker(path))["owner"])
+
+
+def _timeouts(conn: sqlite3.Connection) -> dict[str, float]:
+    try:
+        return {n: float(at) for n, at in json.loads(db.get_state(conn, TIMEOUTS) or "{}").items()}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _find_timeout(conn: sqlite3.Connection, path: str) -> dict[str, float]:
+    """The sources not to poll now, with one that ended the last poll added."""
+    late, marker = _timeouts(conn), _read_marker(path)
+    try:
+        if marker and marker == db.get_state(conn, COLLECTING):
+            name = json.loads(marker)["source"]
+            # from now, not from when it ended: a poll without this source comes
+            # first, also where cron polls once a day
+            late[name] = db.now()
+            db.set_state(conn, TIMEOUTS, json.dumps(late))
+            db.record_poll_time(conn, name, SOURCE_LIMIT, ok=False)
+            conn.execute("DELETE FROM app_state WHERE key = ?", (COLLECTING,))
+            conn.commit()
+        with contextlib.suppress(FileNotFoundError):    # also one that can't be read
+            os.unlink(_marker(path))
+    except (sqlite3.Error, OSError) as e:
+        _rollback(conn)
+        log.warning("the source that ended the last poll wasn't noted: %s", e)
+    return {n: at for n, at in late.items() if 0 <= db.now() - at < RETRY_AFTER}
+
+
+def _begin(conn: sqlite3.Connection, name: str) -> str:
+    """Record which source is collected from now on. Committed on its own."""
+    held = db.poll_lease_owner(conn)
+    record = json.dumps({"source": name, "at": db.now(), "owner": held})
+    try:
+        db.set_state(conn, COLLECTING, record)
+        late = _timeouts(conn)
+        if late.pop(name, None) is not None:
+            db.set_state(conn, TIMEOUTS, json.dumps(late))
+        conn.commit()
+    except sqlite3.Error as e:      # then nobody knows which source it was
+        _rollback(conn)
+        log.warning("couldn't record that %s is collected: %s", name, e)
+    return record
+
+
+def _in_order(collectors: Mapping[str, object]) -> list[tuple]:
+    """The sources in the order to poll them (#718). Where two give a device the
+    same name, the later one's fields win, so `monitoring` sources go first: a
+    source that knows the hardware wins whatever its name. The rest go by name."""
+    built_in = source_kinds.built_in()
+
+    def key(item):
+        name, collector = item
+        kind = built_in[name].kind if name in built_in else source_kinds.kind_of(collector)
+        return kind != source_kinds.MONITORING, name
+    return sorted(collectors.items(), key=key)
+
+
+def _text(value: object) -> str:
+    """str() of what a plugin returned or raised, whose own __str__ can fail."""
+    try:
+        return str(value)
+    except Exception:
+        return type(value).__name__
+
+
+def _run(conn, settings, collectors, report, configured, full, normalize, service,
+         limit) -> Cycle:
     ok = True
     landed: set[str] = set()
     # every row this poll refreshes has a last_seen at or after this, so a
@@ -360,19 +507,38 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
 
     def record_failure(name: str, collector, started: float) -> None:
         # committed at once: the next collector fetches before it writes,
-        # and must not fetch holding this write's lock (#109). Never raises
-        # (db.record_poll_time logs its own database errors).
-        db.record_poll_time(conn, name, time.monotonic() - started,
-                            ok=False, mode=poll_mode(collector, settings))
-        _commit(conn, report, name)
+        # and must not fetch holding this write's lock (#109). Never raises:
+        # the record of one source must not cost the others their poll
+        try:
+            db.record_poll_time(conn, name, time.monotonic() - started,
+                                ok=False, mode=poll_mode(collector, settings))
+            _commit(conn, report, name)
+        except Exception as e:
+            _rollback(conn)
+            report.say(f"[warn] {name}: its failure wasn't recorded: {type(e).__name__}", err=True)
 
-    for name, collector in sorted(collectors.items()):
+    late = _find_timeout(conn, settings.db_path)
+    for name, collector in _in_order(collectors):
+        # someone who polls it alone doesn't wait, except in the web app: there,
+        # nothing would end it if it hangs again
+        if name in late and (full or limit is None):
+            left = max(1, round((late[name] + RETRY_AFTER - db.now()) / 60))
+            report.say(f"[fail] {name}: ran out of time, so patchbay doesn't poll it for "
+                       f"{left} more minute{'' if left == 1 else 's'}. To try it now, run "
+                       f"`patchbay poll --source {name}`", err=True)
+            ok = False
+            continue
+        record = _begin(conn, name)
         started, began = time.monotonic(), db.now()
         try:
             # a server can echo what it was sent (#644)
             mask = masker(settings, name) if name in settings.plugins else None
-            with db.writing_as(name, mask, present=configured):
-                summary = collector.collect(settings, conn)
+            try:
+                with (db.writing_as(name, mask, present=configured),
+                      _time_limit(limit, settings.db_path, name, record)):
+                    summary = collector.collect(settings, conn)
+            finally:
+                conn.row_factory = sqlite3.Row      # a plugin can have changed it
             if mask:
                 db.mask_raw(conn, name, began, mask)
             # with its rows, and before the normalize pass that ranks them
@@ -397,7 +563,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
                 log_plugin_error("collector %r: collect() called sys.exit()", name, e)
                 why = "the plugin called sys.exit() (the server log has more)"
             else:   # error text can echo a source URL with its credentials
-                why = hide(str(e), settings, name)
+                why = hide(_text(e), settings, name)
             report.say(f"[fail] {name}: {why}", err=True)
             ok = False
             record_failure(name, collector, started)
@@ -437,7 +603,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
             report.say(f"[warn] normalize after {name}: {e}", err=True)
         if _commit(conn, report, name):   # each source lands atomically
             landed.add(name)
-            report.say(f"[ok]   {name}: {hide(str(summary), settings, name)}")
+            report.say(f"[ok]   {name}: {hide(_text(summary), settings, name)}")
         else:
             # no failed-run record: its commit would wait out the same lock
             ok = False
@@ -484,6 +650,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
         # found the database too busy at its start hasn't noted this (#672)
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM app_state WHERE key = ?", (COLLECTING,))
         settings_store.write_env_sources(conn, environment(), service)
         db.save_configured_sources(conn, configured, _broken(conn))
         # a source that this poll didn't run keeps what the last one said
@@ -516,6 +683,11 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
         # leave, or the next cycle raises and sends them again
         _rollback(conn)
         report.say(f"[fail] poll record: commit: {e}", err=True)
+        ok, notes = False, []
+    except Exception as e:      # what each source collected has landed already
+        _rollback(conn)
+        log.warning("the poll record wasn't saved", exc_info=True)
+        report.say(f"[fail] poll record: {type(e).__name__}", err=True)
         ok, notes = False, []
     return Cycle(ok=ok, started=poll_started if full and ok else None, notes=notes)
 

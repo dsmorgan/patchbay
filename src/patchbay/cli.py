@@ -67,6 +67,7 @@ def _poll_lease(conn: sqlite3.Connection, path: str, owner: str) -> Iterator[str
     if handles_stop:
         signal.signal(STOP_WAITING, lambda signum, frame: stopped.set())
     try:
+        poll.release_dead_lease(conn, path)
         deadline = time.monotonic() + POLL_LEASE_WAIT
         waiting = False
         while db.claim_poll_lease(conn, owner) != db.LEASE_CLAIMED:
@@ -142,7 +143,8 @@ def cmd_poll(args: argparse.Namespace) -> int:
         # one cycle, shared with the web app's Poll button (#206)
         cycle = poll.run_cycle(conn, settings, collectors, report,
                                configured=list(available(settings)),
-                               full=not args.source, service=service)
+                               full=not args.source, service=service,
+                               limit=poll.SOURCE_LIMIT)      # not in the web app's process
         if not cycle.ran:
             return 1
         rc = 0 if cycle.ok else 1
@@ -462,7 +464,12 @@ def cmd_poller(args: argparse.Namespace) -> int:
             child = subprocess.Popen(
                 [sys.executable, "-m", "patchbay", "poll", "--service", settings_store.POLLER],
                 start_new_session=True)  # a terminal's ^C is ours to handle
-            child.wait()
+            if child.wait() == poll.OUT_OF_TIME:
+                # the next poll leaves that source out: the others and alerting
+                # have waited long enough (#718)
+                print("[warn] poller: a source ran out of time and ended the poll; polling "
+                      "again without it", file=sys.stderr, flush=True)
+                continue
         except OSError as e:
             print(f"[fail] poller: could not start a poll: {e}", file=sys.stderr,
                   flush=True)

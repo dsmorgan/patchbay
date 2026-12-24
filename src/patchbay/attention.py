@@ -172,13 +172,16 @@ def source_freshness(conn: sqlite3.Connection, settings=None, *,
     the newest raw payload when that is newer: a database from before the
     record has only payloads, and they cover a source until its first poll
     on this version records it."""
+    from .collectors import all_collectors
+
     now = db.now() if now is None else now
     recorded = db.source_successes(conn)
     raw = {r["source"]: r["at"] for r in conn.execute(
         "SELECT source, MAX(fetched_at) AS at FROM raw_payloads GROUP BY source")}
     names = configured_sources(settings) if settings is not None else []
-    if not names:
-        names = db.saved_configured_sources(conn) or sorted(set(recorded) | set(raw))
+    if set(names) <= set(getattr(settings, "incomplete", ())) - set(all_collectors()):
+        # none, or only sources whose plugins this process doesn't have (#718)
+        names = db.saved_configured_sources(conn) or names or sorted(set(recorded) | set(raw))
     # one that waits for something on Settings and has never had data isn't
     # stale (#672). One that did have data stays, so its age still shows
     waiting = db.waiting_sources(conn)

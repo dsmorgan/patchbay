@@ -1649,6 +1649,11 @@ def _lease_holder(conn: sqlite3.Connection) -> dict | None:
     return None
 
 
+def poll_lease_owner(conn: sqlite3.Connection) -> str | None:
+    held = _lease_holder(conn)
+    return held["owner"] if held else None
+
+
 # claim_poll_lease's answers: the lease is ours; another poll holds it; or
 # the database stayed locked past the busy timeout, so nobody can say
 LEASE_CLAIMED, LEASE_HELD, LEASE_BUSY = "claimed", "held", "busy"

@@ -319,8 +319,8 @@ INCOMPLETE = "{why} Until then, patchbay doesn't connect to it."
 
 class Unusable:
     """Stands in for a source whose saved credential can't be read
-    (Settings.unusable), or a plugin whose saved settings aren't enough for
-    this version of it (Settings.incomplete). It fails its poll, with no
+    (Settings.unusable), or a plugin that isn't installed or whose saved settings
+    aren't enough for this version of it (Settings.incomplete). It fails its poll, with no
     request sent, so the source goes stale. Leaving it out would say that
     someone removed it."""
 
