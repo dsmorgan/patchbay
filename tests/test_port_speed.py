@@ -225,20 +225,6 @@ def _conn():
     return c
 
 
-def test_init_adds_the_speed_columns_to_an_older_database():
-    c = sqlite3.connect(":memory:")
-    c.execute("CREATE TABLE interfaces (id INTEGER PRIMARY KEY, device_id INTEGER "
-              "NOT NULL, name TEXT NOT NULL, ifindex INTEGER, admin_status TEXT, "
-              "oper_status TEXT, speed_bps INTEGER, mac TEXT, description TEXT, "
-              "last_seen REAL, UNIQUE (device_id, name))")
-    c.execute("INSERT INTO interfaces (device_id, name, speed_bps) VALUES (1, '1/0/1', 0)")
-    pdb.init(c)
-    cols = {r[1] for r in c.execute("PRAGMA table_info(interfaces)")}
-    assert {"last_speed_bps", "rated_speed_bps", "last_speed_at"} <= cols
-    assert c.execute("SELECT last_speed_bps, rated_speed_bps, last_speed_at "
-                     "FROM interfaces").fetchone() == (None, None, None)
-
-
 def _port(c, name="1/0/1"):
     return c.execute("SELECT * FROM interfaces WHERE name = ?", (name,)).fetchone()
 

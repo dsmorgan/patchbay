@@ -11,9 +11,11 @@ further is the pre-upgrade backup.
 `FLOOR` is the oldest release whose database this one upgrades (#441). An
 older database is refused, and so is one that holds data and no record: the
 releases before 0.35.0 wrote none. A record that can't be parsed says nothing
-about its database, so it locks nobody out: it counts as this release's,
+about its database, so the columns decide (`db.missing_columns`). With every
+column that FLOOR's have, it locks nobody out: it counts as this release's,
 `premigrate.prepare` takes a backup first in case it was older, and `db.init`
-warns and writes it again (`upgrade_notes.on_migrated`).
+warns and writes it again (`upgrade_notes.on_migrated`). Without them, it is
+from before FLOOR, and refused as such: nothing here can add them.
 
 This module is the API for the other upgrade steps (a backup before a
 migration, the notes for each release crossed, the model diff after an
@@ -74,6 +76,11 @@ Kind = Literal["new", "same", "upgrade", "back", "refused"]
 
 class TooOld(sqlite3.DatabaseError):
     """The database is from before FLOOR: `db.init` changed nothing."""
+
+
+class Incomplete(sqlite3.DatabaseError):
+    """The database lacks columns that no migration adds, whatever its record
+    says: `db.init` doesn't record this release in it."""
 
 
 @dataclass(frozen=True)
@@ -159,7 +166,10 @@ def why_too_old(recorded: str | None, running: str | None = None) -> str:
     its name. The caller adds what to do."""
     v = parse(recorded or "")       # never the stored text itself
     was = (f"was last migrated by patchbay {_text(v)}" if v else
-           "has no record of the release that last migrated it, as before 0.35.0")
+           "has no record of the release that last migrated it, as before 0.35.0"
+           if recorded is None else
+           "has a damaged record of the release that last migrated it and lacks columns that "
+           f"every database from {_text(FLOOR)} on has")
     return (f"{was}, and patchbay {running or __version__} upgrades only a database "
             f"that {_text(FLOOR)} or later has run on")
 
@@ -222,6 +232,9 @@ def judge(conn: sqlite3.Connection, running: str | None = None) -> Start:
             return Start("refused", running, None, _start_first(None, running), too_old=True)
     rec, own = parse(text), parse(running)
     if rec is None or own is None:  # a damaged record can't be judged; don't lock out
+        from . import db            # it imports this module
+        if rec is None and db.missing_columns(conn, db.ADDED_SINCE_FLOOR):
+            return Start("refused", running, text, _start_first(text, running), too_old=True)
         return Start("same", running, text)
     kind, why = move(rec, own)
     return Start(kind, running, text, why, too_old=rec < FLOOR and rec <= own)
@@ -239,18 +252,22 @@ def refuse_too_old(conn: sqlite3.Connection) -> str | None:
     return start.recorded
 
 
+def will_record(recorded: str | None, running: str | None = None) -> bool:
+    """Whether `record` writes the running release over `recorded`: not over a
+    later or equal one."""
+    new, old = parse(running or __version__), parse(recorded or "")
+    return new is not None and (old is None or new > old)
+
+
 def record(conn: sqlite3.Connection, running: str | None = None) -> None:
     """Record the running release unless the database already records a later
-    or equal one. Called by `db.init`, after the migrations."""
+    or equal one. Called by `db.init`, after the migrations and the check that
+    every column is there (`db.missing_columns`)."""
     running = running or __version__
-    new = parse(running)
-    if new is None:
-        return
-    old = parse(recorded_release(conn) or "")
-    if old is None or new > old:
+    if will_record(recorded_release(conn), running):
         conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) "
                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                     (STATE_KEY, _text(new)))
+                     (STATE_KEY, _text(parse(running))))
         conn.commit()   # as db.init's executescript does: leave no transaction open
 
 

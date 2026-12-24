@@ -348,20 +348,6 @@ def test_latest_sample_reads_the_ts_index(conn):
 
 # --- schema, catalog, Rules tab ----------------------------------------------
 
-def test_migration_adds_counter_columns_to_an_old_rate_history():
-    c = sqlite3.connect(":memory:")
-    c.row_factory = sqlite3.Row
-    c.execute("CREATE TABLE rate_history (device TEXT NOT NULL, interface TEXT "
-              "NOT NULL, ts REAL NOT NULL, in_bps INTEGER, out_bps INTEGER)")
-    c.execute("INSERT INTO rate_history VALUES ('sw1', '1/0/1', 1.0, 8, 16)")
-    pdb.init(c)
-    pdb.init(c)                                   # idempotent
-    cols = [r[1] for r in c.execute("PRAGMA table_info(rate_history)")]
-    assert cols[-4:] == list(pdb.RATE_COUNTERS)
-    row = c.execute("SELECT * FROM rate_history").fetchone()
-    assert (row["in_bps"], row["out_errors"]) == (8, None)
-
-
 def test_catalog_row_and_category(conn):
     alerting.seed_rules(conn)
     params = json.loads(conn.execute(

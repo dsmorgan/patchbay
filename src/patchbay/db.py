@@ -1084,6 +1084,77 @@ def port_counters(conn: sqlite3.Connection, device: str, iface: str, *,
     return out
 
 
+# The columns that a database from release.FLOOR on can lack, by table: a
+# migration in `init` adds each. A new column in SCHEMA goes here with its
+# migration, or the databases of every earlier release are refused.
+ADDED_SINCE_FLOOR = frozenset({
+    ("devices", "role_guess"), ("ipam_addresses", "source"), ("config_revisions", "source")})
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')}
+
+
+@functools.lru_cache(maxsize=1)
+def _schema_columns() -> dict[str, set[str]]:
+    """Each table of SCHEMA with its columns."""
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(SCHEMA)
+        return {t: _columns(conn, t) for (t,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+    finally:
+        conn.close()
+
+
+def missing_columns(conn: sqlite3.Connection,
+                    besides: Iterable[tuple[str, str]] = ()) -> dict[str, list[str]]:
+    """The columns of SCHEMA that this database's tables lack, by table, but
+    not those in `besides`. A table that isn't there lacks none: SCHEMA makes
+    it whole. Only reads."""
+    out = {}
+    for table, columns in _schema_columns().items():
+        have = _columns(conn, table)
+        lacks = sorted(c for c in columns - have if (table, c) not in besides)
+        if have and lacks:
+            out[table] = lacks
+    return out
+
+
+def _refuse_incomplete(lacks: dict[str, list[str]], came_from: str | None) -> None:
+    if not lacks:
+        return
+    v = release.parse(came_from or "")
+    was = f"records release {'.'.join(map(str, v))}" if v else "records no release"
+    names = ", ".join(f"{t}.{c}" for t, columns in lacks.items() for c in columns)
+    raise release.Incomplete(
+        f"the database {was}, but it lacks columns that patchbay {release.__version__} needs and "
+        f"no upgrade adds: {names}. It's damaged, or something else changed it. Restore a backup "
+        f"from before that with `patchbay restore`")
+
+
+def _drop_unfinished(conn: sqlite3.Connection) -> None:
+    """A first start of an earlier release that was cut off left tables without
+    the columns that its migrations added next (SCHEMA lacked some until
+    0.51.0). Drop those, so that SCHEMA makes them again. The database counts as
+    new, so they are empty; one that isn't is never dropped."""
+    if not missing_columns(conn, ADDED_SINCE_FLOOR):
+        return
+    if conn.in_transaction:   # as executescript would: never nest
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        lacks = missing_columns(conn, ADDED_SINCE_FLOOR)    # a peer may have finished it
+        _refuse_incomplete({t: c for t, c in lacks.items() if conn.execute(
+            f'SELECT 1 FROM "{t}" LIMIT 1').fetchone()}, None)
+        for table in lacks:
+            conn.execute(f'DROP TABLE "{table}"')
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def init(conn: sqlite3.Connection) -> None:
     # what this start came from, before the migrations and the record change it
     # (#326): None for a new database. One from before the floor raises (#441)
@@ -1091,6 +1162,13 @@ def init(conn: sqlite3.Connection) -> None:
     # a file that lost its tables is a missing database too (#716)
     if _started and not conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
         raise Missing(conn.execute("PRAGMA database_list").fetchone()[2])
+    # Only a complete database gets the record (#441). First what no migration
+    # below adds, before anything is written; then, before the record, everything
+    records = release.will_record(came_from)
+    if came_from is None:
+        _drop_unfinished(conn)
+    elif records:
+        _refuse_incomplete(missing_columns(conn, ADDED_SINCE_FLOOR), came_from)
     # device_boot (#468) holds only derived data and was reshaped before its
     # release: a development database's earlier shape is dropped, and the
     # schema below recreates it
@@ -1197,6 +1275,8 @@ def init(conn: sqlite3.Connection) -> None:
     _name_row_sources(conn, came_from)
     _repair_once(conn)
     _reredact_config_revisions(conn)
+    if records:
+        _refuse_incomplete(missing_columns(conn), came_from)
     upgrade_notes.on_migrated(conn, came_from)
     release.record(conn)   # last: only a database that migrated has a record (#324)
 
