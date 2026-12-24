@@ -511,6 +511,8 @@ class _Ep:
 
 
 class _Coll:
+    contract_version, settings_fields = 4, ()
+
     def __init__(self, name, on):
         self.name, self._on = name, on
 
@@ -529,6 +531,7 @@ def plugins(monkeypatch):
 
     def install(*eps):
         monkeypatch.setattr(collectors, "_REGISTRY", dict(collectors._REGISTRY))
+        monkeypatch.setattr(collectors, "_DECLARED", {})
         monkeypatch.setattr(collectors, "_PLUGINS", [])
         monkeypatch.setattr(collectors, "_discovered", False)
         monkeypatch.setattr(metadata, "entry_points", lambda group: list(eps))

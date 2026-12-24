@@ -59,8 +59,9 @@ def test_counters_above_the_line_frame_rate_are_dropped(conn):
 
 @pytest.mark.parametrize("speed", [None, 0, 4_294_967_295, "10G"])
 def test_a_speed_that_is_no_link_rate_bounds_nothing(conn, speed):
-    pdb.record_rates(conn, "sw1", "1/0/1", in_bps=11_400_000_000,
-                     in_errors=5e9, speed_bps=speed)
+    with pdb.writing_as("librenms"):    # from a plugin, "10G" raises (#717)
+        pdb.record_rates(conn, "sw1", "1/0/1", in_bps=11_400_000_000,
+                         in_errors=5e9, speed_bps=speed)
     row = conn.execute("SELECT in_bps, in_errors FROM rate_history").fetchone()
     assert tuple(row) == (11_400_000_000, 5e9)
 
