@@ -451,7 +451,11 @@ connection could read again. Never delete a `-journal` file.
   stored: `device_view.virtualized_links` derives it. The topology legend
   maps color = reporter, dash = stated vs inferred; the load view strips both.
   A flood guard drops discovery neighbors on ports that already have a discovery
-  link to a managed switch (M4300 ISDP floods received CDP).
+  link to a managed switch (M4300 ISDP floods received CDP). `passed_on.py` (#678)
+  does it by protocol for neighbors that patchbay doesn't have: where LLDP names a
+  switch on a port, one heard there only over CDP is behind it. Devices that it has are
+  the flood guard's: other sources place those. `links` has no protocol,
+  `neighbor_reports` does: never test one in a page or an alert rule.
 - **Graph proxy** (`/graph` in `web.py`): LibreNMS API token stays server-side;
   SVGs are recolored in transit (`GRAPH_RECOLOR`) because LibreNMS ignores theme
   params for series/grid; health graphs are gated on the sensor endpoints since

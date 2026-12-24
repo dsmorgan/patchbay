@@ -24,7 +24,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime
 
-from . import alerting, db, known_cables, link_sources, passthroughs, source_kinds
+from . import alerting, db, known_cables, link_sources, passed_on, passthroughs, source_kinds
 from .words import counted
 from .link_sources import DEVICE, INFERRED, LinkSources, marks
 
@@ -157,6 +157,7 @@ def retire_name(conn: sqlite3.Connection, old: str, heir: str | None) -> None:
         expected_tunnels.rename(conn, old, heir)
         return
     passthroughs.forget(conn, [old])
+    passed_on.forget(conn, old)
     for table, col in _NAME_KEYED:
         conn.execute(f"DELETE FROM {table} WHERE {col} = ?", (old,))
     conn.execute("DELETE FROM links WHERE a_device = ? OR b_device = ?", (old, old))
@@ -177,6 +178,7 @@ def forget_links(conn: sqlite3.Connection, names: Iterable[str]) -> None:
         conn.execute("DELETE FROM links WHERE source != 'declared' "
                      "AND (a_device = ? OR b_device = ?)", (name, name))
         passthroughs.forget(conn, [name])
+        passed_on.forget(conn, name)
 
 
 def retire_source_names(conn: sqlite3.Connection, source: str,
@@ -810,6 +812,7 @@ def _rename_refs(conn: sqlite3.Connection) -> None:
         return canon if name not in devices and canon in devices else name
 
     passthroughs.rename(conn, renamed)
+    passed_on.rename(conn, renamed)
     # known cables are name-keyed too: a rename that missed them would hold
     # a link-down alert on a name no port answers to, until it aged out
     known_cables.rename(conn, lambda n: alias_map.get(n, n))
@@ -2667,6 +2670,9 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     # them like discovered names, now that the aliases table is final
     declared_unmanaged, declared_links, vlan_filters = resolve_declarations(
         conn, declared_unmanaged, declared_links, vlan_filters)
+    # before anything reads the cables: a declaration check or link-down must
+    # not see one to a neighbor that is behind another (#678)
+    passed_on.apply(conn, EVIDENCE_TTL, declared_links or ())
     # Declarations are applied FIRST, because everything downstream reasons
     # about which ports are already claimed. Run afterwards, they arrived too
     # late for the first poll of a fresh database: an fdb-uplink duplicating a

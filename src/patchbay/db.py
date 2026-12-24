@@ -131,6 +131,19 @@ CREATE TABLE IF NOT EXISTS passthrough_hosts (
     switch TEXT NOT NULL,
     port TEXT NOT NULL
 );
+-- what each port heard over LLDP or CDP (passed_on.py, #678): links has no
+-- protocol. via is normalize's: the switch on this port that a neighbor that
+-- nothing monitors is behind, or NULL
+CREATE TABLE IF NOT EXISTS neighbor_reports (
+    device TEXT NOT NULL,
+    interface TEXT NOT NULL,
+    neighbor TEXT NOT NULL,
+    neighbor_interface TEXT NOT NULL,
+    protocol TEXT NOT NULL,     -- lldp | cdp (and its relatives) | '' unknown
+    via TEXT,
+    last_seen REAL NOT NULL,
+    UNIQUE (device, interface, neighbor, neighbor_interface, protocol)
+);
 -- what each source says it is, stored by each of its polls that lands
 -- (#641, source_kinds.py): a page or a snapshot of this database goes by a
 -- plugin's kind and title without the plugin. `title` is null when it has

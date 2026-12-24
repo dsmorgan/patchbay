@@ -1142,6 +1142,15 @@ ports don't differ. A phone and a device behind it don't count. If they are one
 device, add only one. patchbay merges nothing on that guess. For a VMware ESXi
 host, the row also suggests the [vSphere data source](#data-sources).
 
+Some switches pass CDP on instead of stopping it, so the next switch hears devices
+that aren't plugged into it. LLDP isn't passed on that way. Where LLDP names a switch
+on a port, a device heard there only over CDP shows as **behind** that switch, and
+patchbay draws no cable for it on that port. A port that hears only CDP stays as it is,
+because nothing says which device is direct.
+
+This is only for neighbors that nothing monitors. If patchbay is wrong about one, add its
+cable on **Settings**.
+
 The Topology map draws each neighbor in the list as a dotted "not monitored" node,
 with the cable that the switch reports. Its status is `unmonitored`, never up or down,
 because nothing polls it. Click it for the panel, which links to its row here. A
