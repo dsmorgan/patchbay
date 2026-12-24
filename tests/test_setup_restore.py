@@ -463,6 +463,7 @@ def _unchanged(new, key_before, db_before):
     (lambda b: b[:100], "is not a SQLite database that can be read"),
     (lambda b: "foreign", "not a patchbay one"),
     (lambda b: "newer", "can't open this backup"),
+    (lambda b: "newer", "choose a backup made before that upgrade"),
     (lambda b: "0.48.0", "was last migrated by patchbay 0.48.0"),
     (lambda b: "0.48.0", "make a new install of patchbay 0.49.x"),
     (lambda b: "no record", "has no record of the release"),

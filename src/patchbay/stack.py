@@ -125,8 +125,8 @@ def view(env: Mapping[str, str]) -> dict | None:
     """What Ops shows, or None for an install without the stack file (a
     checkout, the demo, or a compose file of the operator's own).
     `behind`: the file is an older revision than this release ships, so the
-    `commands` refresh it. `newer`: the file is a later revision, as after
-    PATCHBAY_VERSION goes back a minor; that is supported. `unknown`: the
+    `commands` refresh it. `newer`: the file is a later revision, as when
+    PATCHBAY_VERSION names an earlier release than the file's. `unknown`: the
     value isn't a revision number."""
     found = revision(env)
     if found is None:
@@ -159,7 +159,7 @@ def run_earlier(env: Mapping[str, str], tag: str, first: str = "") -> str:
     command to run on the earlier image before its services start. The steps
     depend on how this container was started, and the log line has to be enough
     by itself: a refused container restarts in a loop, so nothing can be run in
-    it. The engines keep their version, as when you go back a release."""
+    it. The engines keep their version."""
     if under_podman(env):
         image = f"ghcr.io/dsmorgan/patchbay:{tag}"
         run = (f"`systemctl --user stop patchbay`, `podman run --rm -v patchbay-data:/data {image} "

@@ -1035,21 +1035,17 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
         </div>
       </div>
     </figure>
-    <div class="split three">
+    <div class="split even">
       <div>
         <h3>Hold a version</h3>
         <p>Set <code>PATCHBAY_VERSION</code> in <code>.env</code>. <strong>Ops</strong> shows when a newer release exists and the line to run, and a setting turns that check off.</p>
-      </div>
-      <div>
-        <h3>Go back, from 1.0</h3>
-        <p>Going back one minor keeps your data (ADR-0006). Set <code>PATCHBAY_VERSION</code> to the previous minor, and run <code>docker compose up -d</code>. The engines stay on the newer version, which the previous minor supports.</p>
       </div>
       <div>
         <h3>Back up and move hosts</h3>
         <p>Today, four places need a backup: the database, the key file, the env file, and the config backup repository. In the target, a scheduled backup runs by default, and you save the key file once at setup. To move hosts, run the quick start and select <strong>Restore from a backup</strong> on the setup page.</p>
       </div>
     </div>
-    <h3 class="gap" style="margin-bottom:8px">Go back, before 1.0</h3>
+    <h3 class="gap" style="margin-bottom:8px">Go back</h3>
     <p>The way back is the backup that the upgrade took, so one always exists. Set <code>PATCHBAY_VERSION</code> to the release you had, and then run three commands. Today's restore is six commands, with <code>sudo</code>.</p>
 <pre class="term" style="max-width:720px"><span class="p">$ </span>docker compose stop patchbay poller
 <span class="p">$ </span>docker compose run --rm patchbay patchbay restore --pre-upgrade

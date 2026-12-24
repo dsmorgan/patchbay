@@ -43,9 +43,10 @@ def make(path, recorded=None):
     ("1.4.0", "1.4.3", "upgrade"),
     ("1.4.3", "1.4.0", "back"),
     ("1.4.3", "1.4.3", "same"),
-    # any later minor, back one minor
+    # any later minor, never back one
     ("1.3.0", "1.6.0", "upgrade"),
-    ("1.6.2", "1.5.9", "back"),
+    ("1.6.2", "1.5.9", "refused"),
+    ("1.1.0", "1.0.5", "refused"),
     ("1.6.0", "1.4.0", "refused"),
     ("1.6.0", "1.0.0", "refused"),
     # 0.x to 1.0
@@ -72,8 +73,10 @@ def test_the_next_major_starts_only_from_the_last_minor(monkeypatch):
 def test_a_refusal_names_the_release_to_install():
     kind, why = move((0, 36, 0), (0, 34, 0))
     assert kind == "refused" and "0.36.0 or a later release" in why
-    kind, why = move((1, 6, 0), (1, 4, 0))
-    assert "1.6.0 or a later release" in why and "restore a backup" in why
+    for back in ((1, 5, 9), (1, 4, 0)):
+        kind, why = move((1, 6, 0), back)
+        assert kind == "refused" and "1.6.0 or a later release" in why
+        assert "restore the backup" in why and "`patchbay restore --pre-upgrade`" in why
 
 
 def test_a_database_from_before_the_floor_names_the_release_to_run_first():
@@ -174,14 +177,16 @@ def test_the_record_comes_from_an_earlier_release(tmp_path):
         assert release.recorded_release(conn) == "0.50.0"
 
 
-def test_going_back_keeps_the_later_record(tmp_path):
+def test_going_back_a_patch_keeps_the_later_record(tmp_path):
     path = str(tmp_path / "back.db")
-    make(path, "1.6.0")
+    make(path, "1.6.2")
     with db.connect(path) as conn:
-        release.record(conn, "1.5.2")
-        assert release.recorded_release(conn) == "1.6.0"
-    assert assess(path, "1.5.2").kind == "back"
-    assert assess(path, "1.4.0").kind == "refused"  # two back is still refused
+        release.record(conn, "1.6.0")
+        assert release.recorded_release(conn) == "1.6.2"
+    assert assess(path, "1.6.0").kind == "back"
+    before = fingerprint(path)
+    assert assess(path, "1.5.2").kind == "refused"  # one minor back
+    assert fingerprint(path) == before
 
 
 def test_a_record_equal_to_this_release_is_not_rewritten(tmp_path):

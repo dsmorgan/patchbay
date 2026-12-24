@@ -162,8 +162,8 @@ owner, so it must be writable by uid 10001, as
 existing install uses these keys to keep its data where it is.
 
 `PATCHBAY_VERSION` and `PATCHBAY_ENGINES` are separate on purpose: going
-back one minor sets `PATCHBAY_VERSION` alone, and the engines stay on the
-newer release, which the earlier one supports.
+back to an earlier release sets `PATCHBAY_VERSION` alone, after you
+[restore](#restore) the database, and the engines stay on the newer release.
 
 ### patchbay's env file: data/.env
 
@@ -1622,11 +1622,14 @@ plain text. Delete them when you no longer need them, or replace the URLs.
 
 ### Restore
 
-`patchbay restore` replaces the database with a backup. To go back after an
-upgrade, pin the earlier image tag (`PATCHBAY_VERSION` in `.env`), then run
-these three commands. To go back to 0.35.0 or earlier, run the
+`patchbay restore` replaces the database with a backup. It's the way back after
+an upgrade: an older release doesn't run on a database that a newer one has
+migrated ([Supported moves](#supported-moves)), and you lose what changed since
+the upgrade. To go back, pin the earlier image tag (`PATCHBAY_VERSION` in
+`.env`), then run these three commands. To go back to 0.35.0 or earlier, run the
 restore with the newer image instead, so that it keeps the live sign-in state,
-as shown below.
+as shown below. The engines stay on the newer release, and their data doesn't
+go back.
 
 ```sh
 docker compose stop patchbay poller
@@ -1866,8 +1869,8 @@ backup with the method of `patchbay backup` (SQLite's backup API, mode 600),
 before it changes anything. That is the first start of a release on a database
 that an earlier release migrated, by the web service, the poller, or a command that migrates the
 database (`poll`, `show`, `snapshot`, `pin-ips`, `settings import`). A new
-database, a restart of the same release, a step back that the table below
-allows, and `settings import --dry-run` take no backup.
+database, a restart of the same release, a step back to an earlier patch
+release, and `settings import --dry-run` take no backup.
 
 The backup lands in `data/backups/` (`/data/backups` in the container), named
 for the releases it spans and the UTC time:
@@ -1948,9 +1951,8 @@ every command that can migrate the database, and in a backup that you restore.
 | A release before 0.49.0 to this one | no: [run 0.49.x first](#a-database-from-before-0490) |
 | An earlier release to a later one: a patch, or any later minor, from 1.0 | yes |
 | Back to an earlier patch release of the same minor, from 1.0 | yes |
-| Back to the previous minor, from 1.0 | yes: after 1.3 to 1.6, that's 1.5 |
+| Back to an earlier minor, or across a major | no: restore your backup |
 | Back to an earlier release, before 1.0 | no: restore your backup |
-| Back two or more minors, or across a major | no: restore your backup |
 | To the next major | yes, from the last minor of the current major only |
 
 A database from before 0.35.0 has no record, so patchbay refuses it as one
@@ -1968,12 +1970,17 @@ A refused move changes nothing in the database. Both services log one line
 and exit with status 1, for example:
 
 ```
-[fail] web: the database was last migrated by patchbay NEWER, and this release (OLDER) can't go back to it. Install patchbay NEWER or a later release, or restore a backup of the database made before that upgrade.
+[fail] web: the database was last migrated by patchbay NEWER, and this release (OLDER) can't go back to it. Install patchbay NEWER or a later release, or restore the backup made before that upgrade with `patchbay restore --pre-upgrade`.
 ```
 
-Install the release the message names (set the image tag back to it), or
-[restore](#restore) the database with `patchbay restore --pre-upgrade`, and the env file that you kept. If Compose restarts the service, the line repeats; `docker compose logs
-patchbay poller` shows the line.
+Install the release that the message names, or a later one (set the image tag
+to it). Or [restore](#restore) the database with `patchbay restore
+--pre-upgrade`, and the env file that you kept, and lose what changed since the
+upgrade. The pre-upgrade backup is from the release before your last upgrade.
+If that was a patch upgrade, such as 1.6.0 to 1.6.1, and you want an earlier
+minor, run the command again: it prints how to restore the backup before. If
+Compose restarts the service, the line repeats; `docker compose logs patchbay
+poller` shows the line.
 
 ### A database from before 0.49.0
 

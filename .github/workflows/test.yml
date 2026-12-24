@@ -45,11 +45,9 @@ jobs:
   # Upgrade a database that the oldest supported release wrote (ADR-0006 rule 6,
   # #324), which crosses every migration since, and refuse one from the release
   # before it (#441). Each release's own code builds its database; this checkout
-  # then starts on it. PREVIOUS is release.FLOOR, and moves only with it. From 1.1 this job grows into the full rule 6: the previous
-  # minor's code (PREVIOUS below becomes the previous minor's tag) also gets
-  # this release's database back, and then upgrades it again; and a matrix runs
-  # it for the first and the last release of each earlier minor of the major.
-  # scripts/check_upgrade.py holds the upgrade side; the way back goes there too.
+  # then starts on it. PREVIOUS is release.FLOOR, and moves only with it. From
+  # 1.1 this job grows into the full rule 6: a matrix runs it for the first and
+  # the last release of each earlier minor of the major.
   upgrade:
     runs-on: ubuntu-latest
     timeout-minutes: 10
