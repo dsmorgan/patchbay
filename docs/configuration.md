@@ -11,9 +11,10 @@ patchbay's configuration lives in two places:
   the **Settings** page, and patchbay uses the change from the next poll, with no
   restart.
 
-While sign-in is off, your data sources stay in the env file instead, because
-anyone who can open patchbay could change them. See
-[Who can edit data sources](#who-can-edit-data-sources).
+Until you first turn on sign-in, your data sources stay in the env file instead,
+because anyone who can open patchbay could change them. After that, the database
+owns them, also if you turn sign-in off again. See [Who can edit data
+sources](#who-can-edit-data-sources).
 
 Real values never live in this repo. Everything is optional unless its section
 says otherwise; a feature you don't configure stays off.
@@ -56,42 +57,48 @@ links, and neither do the pages while patchbay can't read its settings or
 If **Settings** says "A link filled this in", you didn't come straight from one of
 these pages. For example, you had to sign in first, or someone sent you the link. Check what it filled in before you save. A link can't fill in a data source.
 
-Before 0.30.0, these settings were variables in the env file. The table gives each
-setting's name on the page, in [the settings file](#the-settings-file), and as a
-variable. [Data sources](#data-sources) has the variables of each source:
+The table gives each setting's name on the page and in [the settings
+file](#the-settings-file), with the fields of an entry. [Data sources](#data-sources) has
+the variables of each source. For the other settings, patchbay still reads these
+variables, once, at the first start: `PATCHBAY_LINKS`, `PATCHBAY_ALIASES`,
+`PATCHBAY_UNMANAGED`, `PATCHBAY_RELATED`, `PATCHBAY_WAN_NAME`, `PATCHBAY_WAN_PORT`,
+`PATCHBAY_CAPACITY`, `PATCHBAY_VLAN_FILTER`, `PATCHBAY_PANELS`, `PATCHBAY_ROUTED_ORDER`,
+`PATCHBAY_POLL_INTERVAL`, `PATCHBAY_LIBRENMS_DISCARDS`, `PATCHBAY_SNAPSHOT_AT`,
+`PATCHBAY_SNAPSHOT_KEEP`, `PATCHBAY_ALERT_SNAPSHOT`, `PATCHBAY_ALERT_SNAPSHOT_COOLDOWN`,
+`PATCHBAY_ALERT_SNAPSHOT_KEEP`, and `PATCHBAY_CONFIG_KEEP`.
 
-| On **Settings** | In the settings file | Fields of an entry | Variable before 0.30.0 |
+| On **Settings** | In the settings file | Fields of an entry | More |
 |---|---|---|---|
 | Data sources | `[[sources]]` | `source`, `address`, `app_id` (phpIPAM only), optional `site` (UniFi only), optional `verify_certificate` (`true`, `false`, or the path of a CA file) | See [Data sources](#data-sources) |
-| Data sources, for a plugin | `[[plugins]]` | `source`, optional `verify_certificate` (as above), and the tables `[plugins.settings]` and `[plugins.secret_env]` | None. See [Plugins in the settings file](#plugins-in-the-settings-file) |
-| Devices | `[[devices]]` | `name`, `address` (an IP address), `snmp` (an SNMP credential's name), optional `polling = "paused"` | None. See [Devices](#devices) |
-| SNMP credentials | `[[snmp_credentials]]` | `name`, `version` (`"v2c"` or `"v3"`), and for v3 `user`, `level`, `auth_protocol`, `privacy_protocol`; optional `community_env`, `auth_password_env`, `privacy_password_env` | None. See [Devices](#devices) |
-| Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) and `enable_env` (the variable an import reads the enable password from, under the same rule) | None. See [Config backup logins](#config-backup-logins) |
-| The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`), optional `paused = true` | None. See [Config backup logins](#config-backup-logins) |
-| Device roles | `[[device_roles]]` | `device`, `role` (`"switch"`, `"router"`, `"firewall"`, `"ap"`, or `"hypervisor"`) | None. See [Device roles](#device-roles) |
-| Cables | `[[cables]]` | `from`, `to` | `PATCHBAY_LINKS` |
-| Same device, different name | `[[aliases]]` | `name`, `device` | `PATCHBAY_ALIASES` |
-| Unmanaged switches | `[[unmanaged_switches]]` | `port`, optional `name` | `PATCHBAY_UNMANAGED` |
-| Management controllers | `[[components]]` | `component`, `part_of` | `PATCHBAY_RELATED` |
-| Internet connections | `[[internet]]`, one entry for each line | `provider`, optional `port` | `PATCHBAY_WAN_NAME`, `PATCHBAY_WAN_PORT` |
-| Lines slower than their port | `[[capacities]]` | `port`, `capacity` (such as `"3G"` or `"500M"`) | `PATCHBAY_CAPACITY` |
-| Trunks that carry only some VLANs | `[[vlan_filters]]` | `port`, `vlans` (a list, such as `[1, 24, "30-39"]`) | `PATCHBAY_VLAN_FILTER` |
-| Patch panels | `[[patch_panels]]` | `name`, `size`, `pattern` (a regular expression) | `PATCHBAY_PANELS` |
-| Order on the Routed map | `[[routed_order]]` | `network` | `PATCHBAY_ROUTED_ORDER` |
-| Time between polls | `poll_interval` | a number of seconds | `PATCHBAY_POLL_INTERVAL` |
-| Collect discard rates from LibreNMS | `librenms_discards` | `true` or `false` | `PATCHBAY_LIBRENMS_DISCARDS` |
-| Pin LibreNMS devices to their DNS addresses | `librenms_pin_ips` | `"once"` (the default), `"follow"`, or `"off"` | None. See [Keep monitoring through a DNS outage](deployment.md#keep-monitoring-through-a-dns-outage) |
-| Check for new releases | `update_check` | `true` (the default) or `false` | None. See [Update check](#update-check) |
-| Back up the database every day | `backup_schedule` | `true` (the default) or `false` | None. See [Scheduled backups](#scheduled-backups) |
-| Daily backup at | `backup_at` | `"03:00"` (the default) | None |
-| Scheduled backups to keep | `backup_keep` | a whole number, 7 by default; 0 keeps all | None |
-| Daily snapshot at | `snapshot_at` | `"03:30"` | `PATCHBAY_SNAPSHOT_AT` |
-| Snapshots to keep | `snapshot_keep` | `"30,12m,3y,first"` | `PATCHBAY_SNAPSHOT_KEEP` |
-| Deliver snapshot copies to the share | `snapshot_share` | `true` or `false` (the default) | None. `PATCHBAY_SNAPSHOT_DELIVER_DIR` still works and wins. See [Snapshots](#snapshots) |
-| Take a snapshot on a critical alert | `alert_snapshot` | `true` or `false` | `PATCHBAY_ALERT_SNAPSHOT` |
-| Wait between alert snapshots | `alert_snapshot_cooldown` | a number of minutes | `PATCHBAY_ALERT_SNAPSHOT_COOLDOWN` |
-| Alert snapshots to keep | `alert_snapshot_keep` | a whole number | `PATCHBAY_ALERT_SNAPSHOT_KEEP` |
-| Config versions to keep | `config_keep` | a whole number | `PATCHBAY_CONFIG_KEEP` |
+| Data sources, for a plugin | `[[plugins]]` | `source`, optional `verify_certificate` (as above), and the tables `[plugins.settings]` and `[plugins.secret_env]` | See [Plugins in the settings file](#plugins-in-the-settings-file) |
+| Devices | `[[devices]]` | `name`, `address` (an IP address), `snmp` (an SNMP credential's name), optional `polling = "paused"` | See [Devices](#devices) |
+| SNMP credentials | `[[snmp_credentials]]` | `name`, `version` (`"v2c"` or `"v3"`), and for v3 `user`, `level`, `auth_protocol`, `privacy_protocol`; optional `community_env`, `auth_password_env`, `privacy_password_env` | See [Devices](#devices) |
+| Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) and `enable_env` (the variable an import reads the enable password from, under the same rule) | See [Config backup logins](#config-backup-logins) |
+| The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`), optional `paused = true` | See [Config backup logins](#config-backup-logins) |
+| Device roles | `[[device_roles]]` | `device`, `role` (`"switch"`, `"router"`, `"firewall"`, `"ap"`, or `"hypervisor"`) | See [Device roles](#device-roles) |
+| Cables | `[[cables]]` | `from`, `to` | |
+| Same device, different name | `[[aliases]]` | `name`, `device` | |
+| Unmanaged switches | `[[unmanaged_switches]]` | `port`, optional `name` | |
+| Management controllers | `[[components]]` | `component`, `part_of` | |
+| Internet connections | `[[internet]]`, one entry for each line | `provider`, optional `port` | |
+| Lines slower than their port | `[[capacities]]` | `port`, `capacity` (such as `"3G"` or `"500M"`) | |
+| Trunks that carry only some VLANs | `[[vlan_filters]]` | `port`, `vlans` (a list, such as `[1, 24, "30-39"]`) | |
+| Patch panels | `[[patch_panels]]` | `name`, `size`, `pattern` (a regular expression) | |
+| Order on the Routed map | `[[routed_order]]` | `network` | |
+| Time between polls | `poll_interval` | a number of seconds | |
+| Collect discard rates from LibreNMS | `librenms_discards` | `true` or `false` | |
+| Pin LibreNMS devices to their DNS addresses | `librenms_pin_ips` | `"once"` (the default), `"follow"`, or `"off"` | See [Keep monitoring through a DNS outage](deployment.md#keep-monitoring-through-a-dns-outage) |
+| Check for new releases | `update_check` | `true` (the default) or `false` | See [Update check](#update-check) |
+| Back up the database every day | `backup_schedule` | `true` (the default) or `false` | See [Scheduled backups](#scheduled-backups) |
+| Daily backup at | `backup_at` | `"03:00"` (the default) | |
+| Scheduled backups to keep | `backup_keep` | a whole number, 7 by default; 0 keeps all | |
+| Daily snapshot at | `snapshot_at` | `"03:30"` | |
+| Snapshots to keep | `snapshot_keep` | `"30,12m,3y,first"` | |
+| Deliver snapshot copies to the share | `snapshot_share` | `true` or `false` (the default) | `PATCHBAY_SNAPSHOT_DELIVER_DIR` still works and wins. See [Snapshots](#snapshots) |
+| Take a snapshot on a critical alert | `alert_snapshot` | `true` or `false` | |
+| Wait between alert snapshots | `alert_snapshot_cooldown` | a number of minutes | |
+| Alert snapshots to keep | `alert_snapshot_keep` | a whole number | |
+| Config versions to keep | `config_keep` | a whole number | |
 
 In the settings file, a port is `device:interface`, such as `core1:1/0/3`.
 [Operator declarations](#operator-declarations), [Snapshots](#snapshots), and
@@ -165,7 +172,7 @@ cables from the maps. **Settings** and the log say what's wrong.
 **After the first start**, editing the file or those variables changes nothing
 by itself:
 
-- **Settings file**, near the end of **Settings**, shows how the file differs from the settings in use.
+- **Settings file**, on the **File** tab of **Settings**, shows how the file differs from the settings in use.
   Select the entries to import. Deletions start unselected, because deleting a
   cable's entry takes the cable off the maps. An import here never brings a
   credential, so it can't change the address of a source that has one: make that
@@ -177,8 +184,9 @@ by itself:
 
 `patchbay settings import` makes the settings match the whole file. That
 includes removals: patchbay removes every entry and resets every setting that
-the file doesn't contain. Only data sources stay when the file doesn't mention
-them. To see what would change first, add `--dry-run`:
+the file doesn't contain. The exceptions are `sources`, `plugins`, `logins`,
+`device_logins`, `devices`, and `snmp_credentials`: a file that doesn't mention
+one of them leaves it as it is. To see what would change first, add `--dry-run`:
 
 ```sh
 patchbay settings import --dry-run
@@ -354,10 +362,7 @@ Stored times, exports, backup file names, and MCP answers stay in UTC.
 The poller backs up the database once a day, with the method of `patchbay backup`
 (SQLite's backup API, mode 600), into `backups/` in the data directory
 (`/data/backups` in the container). The file is named `scheduled-<UTC time>.db`,
-such as `scheduled-20261212T030000Z.db`. This is on unless you turn it off. An
-install that never answered "Turn on scheduled backups?" on **Ops**, which earlier
-releases asked, has it on after the upgrade, and the question is gone. An answer that
-you gave stays.
+such as `scheduled-20261212T030000Z.db`. This is on unless you turn it off.
 
 Three settings, under **Backups** on **Settings**:
 
@@ -417,12 +422,12 @@ sends the same request, at most once a minute: a second click within the minute
 shows the stored answer. While the check is off, the button is gone, and the
 line says so.
 
-The check is on by default. **Check for new releases** on **Settings**, under
-**Updates** (`update_check` in `settings.toml`), turns it off. When it is off,
+The check is on by default. **Check for new releases** on the **Polling** tab of
+**Settings** (`update_check` in `settings.toml`), turns it off. When it is off,
 patchbay sends no request, and **Ops** shows the version alone. The poller reads
-the setting again just before each request, so turning it off stops the next
-one at once. Turning it on again lets the next poll check, however long ago the
-last check ran. There is no environment variable.
+the setting again just before each request, so turning it off stops the next one
+at once. Turning it on again lets the next poll check, however long ago the last
+check ran. There is no environment variable.
 
 The check sends one request, and nothing else:
 
@@ -637,7 +642,7 @@ that had it off, and ends every session, because each session is bound to the
 password. It needs access to the container, which is access to the database
 anyway. It refuses, and says so, while the env file sets the password.
 
-A signed-in session changes the password on **Settings**, under **Sign-in**,
+A signed-in session changes the password on the **Sign-in** tab of **Settings**,
 by entering the current one. No page turns sign-in off: set
 `PATCHBAY_AUTH=none` in the env file for that.
 
@@ -1754,7 +1759,7 @@ its sources too.
 If you don't need the sources that **Settings** names anymore, select the **Go on without**
 button there. Meanwhile, you can still set up a plugin that declares its settings.
 
-After an upgrade from a release that didn't note this, what the last poll used counts until both
+After an upgrade from 0.50.0 or earlier, what the last poll used counts until both
 services have started. If you have no poller, as when cron runs `patchbay poll`, it counts for
 good, because patchbay can't tell that no poller is coming. If you removed one of those
 sources, select **Go on without**.
@@ -1987,8 +1992,7 @@ list for the page the logged endpoint path suggests.
   service's settings. OPNsense has no narrower privilege for these reads,
   so guard the key as you would an admin password.
 
-Don't grant these privileges. Earlier patchbay docs and poll notes named
-the last two; if you granted them, remove them.
+Don't grant these privileges, and remove any of them that you granted.
 
 - **System: Firmware**. It's the only privilege that unlocks the firmware
   version read, but it can install and upgrade packages, and OPNsense 26.7
@@ -2044,7 +2048,7 @@ import them from [a settings file](#the-settings-file).
 | On **Settings** | Meaning |
 |---|---|
 | Cables | A cable from a port to another device's port. If you don't know the port at the far end, leave it empty. If you delete the entry, the cable leaves the maps with the next poll |
-| Same device, different name | Maps a chassis serial or a full DNS name that some source uses onto the device's own name. The routed view fuses hostnames through these too: if an IPAM or ARP name such as `nas1ten24` is another name for `nas1`, it becomes another leg of nas1 instead of a host of its own. A name you enter with its domain, such as `nas1-st.example.net`, also covers `nas1-st`, unless that can be another host's name. It doesn't merge two devices that your sources both report |
+| Same device, different name | Maps a chassis serial or a full DNS name that some source uses onto the device's own name. The routed view fuses hostnames through these too: if an IPAM or ARP name such as `nas1-st` is another name for `nas1`, it becomes another leg of nas1 instead of a host of its own. A name you enter with its domain, such as `nas1-st.example.net`, also covers `nas1-st`, unless that can be another host's name. It doesn't merge two devices that your sources both report |
 | Unmanaged switches | Ports you know lead to an unmanaged switch, which patchbay shows even when too few MACs are live to infer one. A device that patchbay sees on the port is behind the switch, even if it's the only one. A name labels the switch |
 | Management controllers | A BMC, CIMC, or iDRAC, and the server it manages |
 | Internet connections | Your providers, and the port where each line arrives. See [More than one internet connection](#more-than-one-internet-connection) |
@@ -2062,9 +2066,9 @@ VLANs of both. The other settings need the device's own name, and the page says 
 when an entry uses another one.
 
 When you delete an entry from **Same device, different name**, the next poll removes
-its alias, and the old name stops resolving to the device. An entry that was removed
-before the release that added this keeps resolving: add it again, let one poll run,
-and then delete it.
+its alias, and the old name stops resolving to the device. If you removed an entry
+with a release before 0.24.0 and the old name still resolves, add the entry again,
+let one poll run, and then delete it.
 
 A cable you add replaces only the half-known (`?`-ended) evidence of the same
 cable, not a second cable between the same two devices. A cable without a far port
