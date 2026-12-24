@@ -2745,6 +2745,11 @@ def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Res
     if step == "controller" and view["readable"]:
         view["controller"] = source_view.controller(view["sources"], view["poll_lines"],
                                                     state.unread)
+        # whether what was typed there would be lost: it differs from what is saved (#700)
+        was = (view["controller"]["row"] or {}).get("inputs", {})
+        typed = extra.get("typed")
+        view["lost"] = bool(typed) and not extra.get("saved") and bool(
+            extra.get("retype") or any(v != was.get(k, "") for k, v in typed.items()))
     env = environment()
     backups_group = next((g for g in view.get("groups", ()) if g["anchor"] == "backups"), None)
     view.update(
@@ -4094,13 +4099,13 @@ SNMP_USES = {"v2c": (), "noAuthNoPriv": ("user", "level"),
 
 # what an add form keeps while you add a credential for it (#695): the device, and the
 # credential that it had, `again`. No secret
-AGAIN = ("again", "name", "address", "note", "login", "model", "login_name", "login_user", "snmp")
+AGAIN = ("again", "host", "name", "address", "note", "login", "model", "login_name", "login_user", "snmp")
 
 
 def _add_again(device: Mapping[str, str]) -> dict[str, str]:
     """The form that adds a device again, from what it was. Adding it is another
     request, through every check of an add."""
-    return device_form.settle({**device, "host": device["address"]}).form
+    return device_form.settle({**device, "host": device.get("host") or device["address"]}).form
 
 
 @app.post("/settings/devices/credential")

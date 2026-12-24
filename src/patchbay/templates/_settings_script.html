@@ -49,6 +49,7 @@
     : i.tagName === "SELECT" ? ![...i.options].find(o => o.selected).defaultSelected
     : i.value !== i.defaultValue);
   const dirty = form => inputs(form).some(changed);
+  window.patchbayDirty = dirty;       // setup asks before it drops an unsaved source (#700)
   const typed = form => Object.fromEntries(inputs(form).map(
     i => [i.dataset.f, i.type === "checkbox" ? (i.checked ? "on" : "") : i.value]));
   const fill = (form, values) => inputs(form).forEach(i => {

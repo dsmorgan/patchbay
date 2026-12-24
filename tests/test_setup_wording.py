@@ -26,7 +26,7 @@ SWITCH = wizard.path("device")
 
 def test_next_does_not_drop_a_controller_that_was_only_tested(client, stack, unifi):
     page = connect(client, unifi, go="test").text
-    assert "data-unsaved" in page
+    assert "data-was='{}'" in page and "Nothing is saved yet." in page
     nav = forms(page, CONTROLLER)[0]
     assert nav.fields["address"] == unifi.url and "password" not in nav.fields
     r = client.post(CONTROLLER, headers=SAME, data=nav.filled(("go", "next")))
@@ -49,6 +49,63 @@ def test_skip_and_a_saved_controller_go_on_without_asking(client, stack, unifi):
     send(client, client.get(CONTROLLER).text, address=unifi.url, user=USER, password=PASSWORD)
     nav = forms(client.get(CONTROLLER).text, CONTROLLER)[0]
     assert "unsaved" not in nav.fields
+
+
+def test_a_change_to_a_saved_controller_is_called_a_change(client, stack, unifi):
+    connect(client, unifi)
+    r = send(client, client.get(CONTROLLER).text, "test", site="other", user=USER,
+             password=PASSWORD)
+    assert "Your change isn't saved yet." in text(r.text)
+    nav = forms(r.text, CONTROLLER)[0]
+    r = client.post(CONTROLLER, headers=SAME, data=nav.filled(("go", "next")))
+    said = text(r.text)
+    assert "Your change to the controller isn't saved." in said
+    assert "Next without the change" in said and "without the controller" not in said
+    assert load_settings().unifi_site in (None, "", "default") and PASSWORD not in r.text
+
+
+def test_a_test_of_an_unchanged_controller_asks_nothing(client, stack, unifi):
+    connect(client, unifi)
+    r = send(client, client.get(CONTROLLER).text, "test")
+    assert "Connected." in r.text and "isn't saved" not in text(r.text)
+    assert "unsaved" not in forms(r.text, CONTROLLER)[0].fields
+
+
+def test_add_it_again_keeps_the_hostname_or_address_that_you_changed(client, stack, monkeypatch):
+    v3_credential(client, level="noAuthNoPriv")
+    says_nothing(monkeypatch, stack)
+    r = add(client, back="", **{**DEVICE, "snmp": "core"})
+    r = send_form(client, r.text, "/settings/devices/remove")
+    stack.nothing = False
+    r = send_form(client, r.text, "/settings/devices/remove")
+    kept = forms(r.text, "/settings/devices/credential")[0].fields
+    assert kept["add_host"] == DEVICE["address"]
+    # what the page's script puts there after you type another one in the add form
+    r = send_form(client, r.text, "/settings/devices/credential", add_host="192.0.2.77",
+                  name="better", version="v3", user="monitor", level="authPriv",
+                  auth_password="authCANARY1", privacy_password="privCANARY1")
+    again = forms(r.text, "/settings/devices/add")[0].fields
+    assert (again["host"], again["address"]) == ("192.0.2.77", DEVICE["address"])
+    sent = len(stack.posts())
+    r = send_form(client, r.text, "/settings/devices/add")      # two addresses: it asks
+    assert "Address says" in text(r.text) and len(stack.posts()) == sent
+
+
+def test_add_it_again_still_asks_before_credentials_go_to_the_internet(client, stack, monkeypatch):
+    v3_credential(client, level="noAuthNoPriv")
+    says_nothing(monkeypatch, stack)
+    r = add(client, back="", **{**DEVICE, "snmp": "core"})
+    r = send_form(client, r.text, "/settings/devices/remove")
+    stack.nothing = False
+    r = send_form(client, r.text, "/settings/devices/remove")
+    r = send_form(client, r.text, "/settings/devices/credential", add_host="8.8.8.8",
+                  add_address="", name="better", version="v3", user="monitor", level="authPriv",
+                  auth_password="authCANARY1", privacy_password="privCANARY1")
+    box = re.search(r'<input type="checkbox" name="confirm_public" value="8\.8\.8\.8"[^>]*>', r.text)
+    assert box and "checked" not in box[0] and not stack.devices
+    sent = len(stack.posts())
+    r = send_form(client, r.text, "/settings/devices/add")
+    assert len(stack.posts()) == sent and not stack.devices
 
 
 def test_last_poll_says_nothing_about_settings_that_it_never_read(client, stack, unifi):

@@ -17,7 +17,7 @@
   {% elif error %}
   <p role="alert" class="warn answer">{{ error }}</p>
   {% elif said %}
-  <p role="{{ 'status' if tested else 'alert' }}" class="{{ 'said' if tested else 'warn' }} answer">{{ said }}{% if tested %} {{ "Your change isn't saved yet." if row else "Nothing is saved yet." }}{% endif %}</p>
+  <p role="{{ 'status' if tested else 'alert' }}" class="{{ 'said' if tested else 'warn' }} answer">{{ said }}{% if tested and lost %} {{ "Your change isn't saved yet." if row else "Nothing is saved yet." }}{% endif %}</p>
   {% elif row and row.state == "unreadable" %}
   <p role="alert" class="warn answer">patchbay can't read the saved password. Enter it again.</p>
   {% elif c.state == "unread" %}
@@ -36,7 +36,7 @@
   {% else %}
   {% set good = c.state == "ok" and not c.nothing and not typed %}
   {% if good %}<details class="adder"><summary class="go">Edit the controller</summary>{% endif %}
-  <form method="post" action="/settings/source/controller" class="devform edbox" id="controller-form" autocomplete="off"{% if typed and not saved %} data-unsaved{% endif %}>
+  <form method="post" action="/settings/source/controller" class="devform edbox" id="controller-form" autocomplete="off" data-was='{{ (row.inputs if row else {}) | tojson }}'>
     <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="rid" value="{{ row.id if row else '' }}">
     {% if not row %}<p class="hint first">On the controller or console, make an account for patchbay: a local one, not a ui.com
       account, with <b>View Only</b> access to the Network application and without two-step sign-in.</p>{% endif %}
