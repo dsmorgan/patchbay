@@ -407,6 +407,40 @@ def test_a_stored_devices_own_name_wins_over_another_name(net, aliases, pick, ot
                                     else "Choose its role")
 
 
+def test_switches_behind_one_address_are_no_second_records(net):
+    """LibreNMS polls each through its own forwarded port: a choice for one says
+    nothing about the others."""
+    net.add("sw1", "ios", "network", ip="192.0.2.7")
+    net.add("sw2", "generic", "server", ip="192.0.2.7")
+    net.poll()
+    assert _role_links(net.conn)["sw2"]["text"] == "Choose its role"
+    choose(net.conn, ("sw2", "switch"))
+    known = settings_view.Known(net.conn)
+    for _ in range(3):
+        assert (net.role("sw1"), net.role("sw2")) == ("switch", "switch")
+        assert known.doubled("sw2") is None
+        net.poll()
+    # what a source states still wins over a guess at its address, as with no choice
+    db.upsert_device(net.conn, name="192.0.2.7", source="opnsense", role="firewall", status="up",
+                     mgmt_ip="192.0.2.7")
+    normalize.normalize(net.conn)
+    net.poll()
+    assert (net.role("sw1"), net.role("192.0.2.7")) == (None, "firewall")
+
+
+def test_an_entrys_own_device_is_discovered_whatever_its_name_also_means(pages, path):
+    with db.connect(path) as c:
+        c.execute("INSERT INTO aliases (alias, canonical, kind) VALUES ('mystery1', 'gone1', ?)",
+                  (db.ALIAS_MERGE,))
+        c.commit()
+        assert settings_view.Known(c).own_name("mystery1") is None      # as a cable's end
+        assert settings_view.Known(c).own_name("mystery1", role=True) == "mystery1"
+        entry = {"device_roles": [{"device": "mystery1", "role": "switch"}]}
+        table, = (t for t in settings_view.tables(entry, settings_view.Known(c))
+                  if t["name"] == "device_roles")
+    assert "tag" not in table["rows"][0]["cells"][0]
+
+
 # --- a choice that names no device -------------------------------------------
 
 def _lost(conn, settings):
@@ -468,6 +502,16 @@ def test_the_line_waits_for_a_source_that_no_poll_has_tried(renamed, monkeypatch
     monkeypatch.setattr(attention, "configured_sources", lambda settings: ["librenms", "unifi"])
     assert list(attention.source_freshness(renamed.conn, renamed.settings)) == ["librenms"]
     assert _lost(renamed.conn, renamed.settings)[0] == []
+
+
+def test_a_source_that_waits_for_settings_doesnt_hold_the_line(renamed, monkeypatch):
+    """Such as the stack's config backup engine, until a device has a login."""
+    _polled(renamed)
+    monkeypatch.setattr(attention, "configured_sources", lambda settings: ["librenms", "oxidized"])
+    db.save_configured_sources(renamed.conn, ["librenms", "oxidized"])
+    assert _lost(renamed.conn, renamed.settings)[0] == []
+    db.set_state(renamed.conn, db.WAITING_SOURCES, json.dumps({"oxidized": "a login"}))
+    assert _lost(renamed.conn, renamed.settings)[0]
 
 
 def test_the_line_waits_until_a_restored_engine_has_every_device(renamed, monkeypatch):

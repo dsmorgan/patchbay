@@ -3296,15 +3296,22 @@ def stated_at(conn: sqlite3.Connection, *, guessed: bool = False) -> dict[str, s
     stated, or with `guessed` also those that patchbay worked out. A VM's or
     an inferred switch's role doesn't count, nor does a record that nothing
     reports now: a firewall's stays after another make took its place and its
-    address."""
+    address. A role that someone chose counts as stated, but not for a record of
+    LibreNMS's: only LibreNMS's roles are worked out, and two of its devices at
+    one address are two boxes behind a port forward."""
     from .attention import DEVICE_STALE_S
 
+    chosen = set() if guessed else {
+        name for name, (role, guess) in chosen_devices(conn).items()
+        if role is None or guess or role in WEAK_ROLES}
     out: dict[str, set[str]] = {}
     for r in conn.execute(
-            f"SELECT name, mgmt_ip FROM devices WHERE role IS NOT NULL "
+            f"SELECT name, mgmt_ip, source FROM devices WHERE role IS NOT NULL "
             f"{'' if guessed else 'AND role_guess IS NULL '}"
             f"AND role NOT IN ({','.join('?' * len(WEAK_ROLES))}) "
             f"AND last_seen >= ?", (*WEAK_ROLES, now() - DEVICE_STALE_S)):
+        if r[2] == LIBRENMS and r[0] in chosen:
+            continue
         if address := _own_address(r[1]):
             out.setdefault(address, set()).add(r[0])
     return out
