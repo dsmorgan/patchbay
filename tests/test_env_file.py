@@ -26,10 +26,10 @@ SKIPPED = [
 COPIED = [
     "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "TZ", "LANG",
-    "LC_ALL", "FORWARDED_ALLOW_IPS", "PATCHBAY_ALLOWED_HOSTS"]
-# a plugin's, from before it had to declare its settings (#717), and any other
-IGNORED = ["EXAMPLE_PLAIN_URL", "GIT_TOKEN", "GIT_TEST_FSMONITOR", "PYTHONANYWHERE_TOKEN", "MY_PATH",
-           "ENVOY_URL"]
+    "FORWARDED_ALLOW_IPS",
+    # a plugin's own, one that starts like a skipped one included
+    "EXAMPLE_PLAIN_URL", "GIT_TOKEN", "GIT_URL", "PYTHONANYWHERE_TOKEN", "MY_PATH", "HOMELAB_URL",
+    "ENVOY_URL", "PATHFINDER_TOKEN"]
 
 
 @pytest.fixture()
@@ -41,7 +41,7 @@ def env_file(clean_env, tmp_path):
     def write(*names, value=CANARY):
         path.write_text("".join(f"{n}={value}\n" for n in names))
         return path
-    kept = {k: v for k, v in os.environ.items() if k not in SKIPPED + COPIED + IGNORED}
+    kept = {k: v for k, v in os.environ.items() if k not in SKIPPED + COPIED}
     clean_env.setattr(os, "environ", kept)
     kept["PATCHBAY_ENV"] = str(path)
     return write
@@ -55,17 +55,10 @@ def test_a_variable_that_changes_how_programs_run_isnt_copied(env_file, name):
 
 
 @pytest.mark.parametrize("name", COPIED)
-def test_a_variable_that_the_libraries_read_is_copied(env_file, name):
+def test_every_other_variable_is_copied(env_file, name):
     env_file(name)
     load_settings()
     assert os.environ[name] == CANARY and not_copied(environment()) == []
-
-
-@pytest.mark.parametrize("name", IGNORED)
-def test_no_other_variable_is_copied(env_file, name):
-    env_file(name)
-    load_settings()
-    assert name not in os.environ and not_copied(environment()) == []
 
 
 def test_what_the_container_sets_stays(env_file):
@@ -87,12 +80,12 @@ def test_a_child_process_runs_no_code_that_the_env_file_names(tmp_path):
     planted, ran = tmp_path / "planted", tmp_path / "ran"
     planted.mkdir()
     (planted / "sitecustomize.py").write_text(f"open({str(ran)!r}, 'w').close()\n")
-    (tmp_path / ".env").write_text(f"PYTHONPATH={planted}\nNO_PROXY=mine\n")
+    (tmp_path / ".env").write_text(f"PYTHONPATH={planted}\nEXAMPLE_PLAIN_URL=mine\n")
     code = (f"import subprocess, sys; sys.path.insert(0, {SRC!r})\n"
             "from patchbay.config import load_settings\n"
             "load_settings()\n"
             "subprocess.run([sys.executable, '-c', "
-            "'import os; print(os.environ[\"NO_PROXY\"])'], check=True)\n")
+            "'import os; print(os.environ[\"EXAMPLE_PLAIN_URL\"])'], check=True)\n")
     r = subprocess.run([sys.executable, "-c", code], env=_process_env(tmp_path),
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
@@ -100,7 +93,7 @@ def test_a_child_process_runs_no_code_that_the_env_file_names(tmp_path):
     assert not ran.exists()
 
 
-def test_the_build_labels_git_gets_none_of_the_environment(tmp_path):
+def test_the_build_labels_git_gets_none_of_the_env_file(tmp_path):
     """For real: git runs the command that GIT_TEST_FSMONITOR names."""
     repo, hook, ran = tmp_path / "repo", tmp_path / "hook", tmp_path / "ran"
     repo.mkdir()
@@ -119,11 +112,12 @@ def test_the_build_labels_git_gets_none_of_the_environment(tmp_path):
     git("status", GIT_TEST_FSMONITOR=str(hook))
     assert ran.exists()         # this git does run it, so the check below means something
     ran.unlink()
+    (tmp_path / ".env").write_text(f"GIT_TEST_FSMONITOR={hook}\n")
     code = ("import os\n"
             "from patchbay.config import load_settings\n"
             "load_settings()\n"
-            f"os.environ['GIT_TEST_FSMONITOR'] = {str(hook)!r}\n"
             "from patchbay import web\n"
+            "assert 'GIT_TEST_FSMONITOR' in os.environ\n"
             f"web.__file__ = {str(repo / 'web.py')!r}\n"
             "del os.environ['PATCHBAY_BUILD']\n"
             "print(web._build_version())\n")
@@ -136,10 +130,10 @@ def test_the_build_labels_git_gets_none_of_the_environment(tmp_path):
 
 
 def test_a_name_that_no_environment_can_hold_is_skipped(env_file):
-    env_file("'EXAMPLE=x'", "NO_PROXY")
+    env_file("'EXAMPLE=x'", "EXAMPLE_PLAIN_URL")
     load_settings()
     assert not_copied(environment()) == ["EXAMPLE=x"]
-    assert os.environ["NO_PROXY"] == CANARY and "EXAMPLE=x" not in os.environ
+    assert os.environ["EXAMPLE_PLAIN_URL"] == CANARY and "EXAMPLE=x" not in os.environ
 
 
 def test_a_skipped_name_cant_forge_a_log_line(env_file, capsys):

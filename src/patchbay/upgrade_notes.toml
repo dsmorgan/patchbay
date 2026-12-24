@@ -219,9 +219,10 @@ applies = "managed_monitor"
 id = "plugin-contract-4"
 release = "0.51.0"
 kind = "outside"
-title = "Collector plugins need a newer version"
-body = """This release changes the contract between patchbay and its collector plugins. A plugin \
-written for an earlier release doesn't load: its data stays, and **Settings > Sources** says \
-why. Install a newer version of each plugin. A plugin no longer reads variables from the env \
-file, so set it up on Settings, under Data sources (#717)."""
+title = "Install a new version of your collector plugins now"
+body = """A plugin written for an earlier release doesn't load on this one, and **Settings > \
+Sources** says so. Its data stays, but nothing refreshes it: after about 2 hours its links \
+expire, and alerts for its devices can open. Install each plugin's new version right after you \
+upgrade patchbay, and not before, because it doesn't load on 0.50.0. If the plugin read its \
+settings from the env file, set it up on Settings, under Data sources (#717)."""
 applies = "has_plugins"

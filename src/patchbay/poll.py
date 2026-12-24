@@ -534,7 +534,8 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
             # a server can echo what it was sent (#644)
             mask = masker(settings, name) if name in settings.plugins else None
             try:
-                with (db.writing_as(name, mask, present=configured),
+                with (db.writing_as(name, mask, present=configured,
+                                    kind=source_kinds.kind_of(collector)),
                       _time_limit(limit, settings.db_path, name, record)):
                     summary = collector.collect(settings, conn)
             finally:

@@ -19,7 +19,7 @@ import pytest
 from patchbay import attention, collectors, config, db as pdb, poll, settings_store, source_kinds
 from patchbay.config import load_settings
 from patchbay.settings_store import change_sources
-from tests.test_plugin_contract import install  # noqa: F401  (a fixture)
+from tests.test_plugin_contract import install, plugin  # noqa: F401  (a fixture)
 
 SRC = Path(__file__).parent.parent / "src"
 
@@ -147,6 +147,38 @@ def test_a_plugin_that_fails_to_load_isnt_called_missing_for_sure(gone, install)
     assert "or didn't load" in load_settings().incomplete["acme"]
 
 
+@pytest.mark.parametrize("attrs, why", [
+    ({"contract_version": 3}, "Install a newer version of the plugin"),
+    ({"contract_version": 99}, "Upgrade patchbay"), ({"kind": "x"}, "its kind isn't one")])
+def test_a_plugin_that_is_refused_says_why_in_the_poll(gone, install, attrs, why):  # noqa: F811
+    install(plugin(**{"name": "acme", **attrs}))
+    cycle, lines = run(gone, *collectors.available(load_settings()).values())
+    assert not cycle.ok and why in lines[0]
+    assert lines[0].startswith("[fail] acme: The plugin didn't load: ")
+    assert "Install it again" not in lines[0]
+
+
+def test_a_refused_plugin_with_a_name_that_raises_is_only_reported(gone, install):  # noqa: F811
+    bad = plugin(name=property(lambda self: 1 / 0), contract_version=3)
+    assert "written for version 3" in install(bad)[0]["error"]
+    assert "or didn't load" in load_settings().incomplete["acme"]
+
+
+def test_what_a_source_saved_goes_when_its_deleted(gone):
+    with pdb.connect(gone) as conn:
+        pdb.save_state(conn, source="acme", value=1)
+
+    def poll_all():
+        run(gone, *collectors.available(load_settings()).values())
+        with pdb.connect(gone) as conn:
+            return pdb.load_state(conn, source="acme")
+    assert poll_all() == 1      # its plugin isn't installed
+    with pdb.connect(gone) as conn:
+        change_sources(conn, config.environment(), "a test",
+                       lambda doc, _: ({**doc, "plugins": []}, {}))
+    assert poll_all() is None
+
+
 def test_a_deleted_source_doesnt_come_back(gone):
     with pdb.connect(gone) as conn:
         change_sources(conn, config.environment(), "a test",
@@ -174,6 +206,7 @@ update_check.run = lambda settings: None        # a test asks GitHub nothing
 scheduled_backup.run = lambda settings: []
 
 class Source:
+    contract_version, settings_fields = 4, ()
     def __init__(self, name): self.name = name
     def configured(self, settings): return True
     def collect(self, settings, conn):

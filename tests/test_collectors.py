@@ -964,6 +964,23 @@ def test_pfsense_poll_maps_the_model(conn, clean_env, monkeypatch):
     assert ep["ip"] == "192.0.2.40" and ep["hostname"] == "printer"
 
 
+@pytest.mark.parametrize("said, stored", [
+    ("up", "up"), ("active", "up"), ("Associated", "up"), ("running", "up"), ("no carrier", "down"),
+    ("down", "down"), ("wedged", "unknown"), ("", None)])
+def test_pfsense_status_words_become_ours(conn, clean_env, monkeypatch, said, stored):
+    from patchbay.collectors.pfsense import PfsenseCollector
+
+    class Client(PfClient):
+        def get(self, url, **kw):
+            if url.endswith("status/interfaces"):
+                return PfResponse([{"hwif": "igc0", "name": "wan", "status": said}])
+            return super().get(url, **kw)
+    monkeypatch.setattr(httpx, "Client", Client)
+    PfsenseCollector().collect(_pf_settings(clean_env), conn)
+    assert conn.execute("SELECT oper_status FROM interfaces WHERE name = 'igc0'"
+                        ).fetchone()[0] == stored
+
+
 def test_pfsense_retracts_a_removed_vlan_subinterface(conn, clean_env, monkeypatch):
     from patchbay.collectors.pfsense import PfsenseCollector
 

@@ -873,8 +873,6 @@ def run(conn: sqlite3.Connection, settings, *, now: float | None = None) -> list
     discarding the poll's data; the caller commits and then dispatches."""
     conn.execute("SAVEPOINT alerting")
     try:
-        # one bad figure would fail the rules for every source (#717)
-        db.repair_numbers(conn)
         items, _ = attention_items(conn, settings, now=now)
         notes = evaluate(conn, items, now=now)
         conn.execute("RELEASE alerting")

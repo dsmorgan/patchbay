@@ -274,6 +274,16 @@ def load_one(entry_point: str, name: str) -> Collector:
     raise raised
 
 
+def _refused_name(collector: object) -> str:
+    """The name of a plugin that patchbay refused, to say why its saved source
+    isn't polled. "" when it has none that a source can have."""
+    try:
+        name = getattr(collector, "name", None)
+    except PLUGIN_ERRORS:
+        return ""
+    return name if isinstance(name, str) and _NAME.fullmatch(name) else ""
+
+
 def _discover_entry_points() -> None:
     """Load third-party collectors from the 'patchbay.collectors' entry-point
     group. A broken plugin is reported and skipped — it must not take the
@@ -281,7 +291,7 @@ def _discover_entry_points() -> None:
     from importlib.metadata import entry_points
 
     for ep in entry_points(group="patchbay.collectors"):
-        had = set(_REGISTRY)
+        had, collector = set(_REGISTRY), None
         try:
             collector = _load(ep)
             # not register(): it takes an instance of a built-in's class as built in
@@ -290,7 +300,8 @@ def _discover_entry_points() -> None:
                              "collector": known.name})
         except Refused as e:
             _PLUGINS.append({"name": ep.name, "target": ep.value,
-                             "error": str(e), "collector": ""})
+                             "error": str(e), "collector": "",
+                             "refused": _refused_name(collector)})
             log.warning("collector plugin %r not loaded: %s", ep.name, e)
         except PLUGIN_ERRORS as e:
             _PLUGINS.append({"name": ep.name, "target": ep.value,

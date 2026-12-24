@@ -156,12 +156,17 @@ To move a plugin from version 3 or earlier to 4:
 
 1. Set `contract_version = 4`.
 1. Declare every setting in [`settings_fields`](#declare-your-settings), and read
-   it with `settings.values_for(self.name)`. patchbay no longer copies a plugin's
-   variables from the env file. If your plugin has no settings, set
-   `settings_fields = ()`.
+   it with `settings.values_for(self.name)`, and not from environment variables. If
+   your plugin has no settings, set `settings_fields = ()`.
 1. Map your source's statuses to the ones in [the fields](#the-fields), such as
    `online` to `up`, and `offline` to `down`. Any other word raises.
 1. Pass `None` for a number that you don't have. `""` and `"auto"` raise.
+1. Pass times in seconds. One in microseconds or nanoseconds raises, and so does a time
+   more than a day in the future in `db.record_rates` and `db.record_boot`.
+1. Tell your users to install the new version right after they upgrade patchbay.
+   patchbay 0.50.0 doesn't load a version 4 plugin, and 0.51.0 doesn't load an earlier one. Until
+   both are upgraded, your source isn't polled: after about 2 hours its links
+   expire, and alerts for its devices can open.
 
 Until patchbay 1.0, a minor release can change the contract, and the changelog
 says how. From 1.0, a minor release only adds to it.
@@ -260,7 +265,7 @@ text, and a text with a unit raise `TypeError`.
 | `admin_status` | `up`, `down`, `unknown`, or `testing` |
 | `speed_bps`, `last_speed_bps`, `rated_speed_bps` | number: bits per second |
 | `in_bps`, `out_bps` | number: the current rate, in bits per second |
-| `last_change` | number: epoch seconds |
+| `last_change` | number: epoch seconds. A time that is far out of range, such as one in nanoseconds, raises `ValueError` |
 | `ifindex` | number: SNMP's index of the port |
 | `mac`, `description` | text |
 | `ip`, `ip6` | an address, with or without a prefix |
@@ -358,10 +363,9 @@ raises, because it could mean no device or all of them.
 
 **When two sources report the same thing.** For a network or an address, the
 source whose [kind](#what-kind-of-source-it-is) ranks higher has the row, whichever
-came first. For an address, `ipam` ranks above every other kind. A network that two sources of one
-kind report goes to a built-in source, or else to the first by name. patchbay learns a new source's kind when its first poll ends, so this
-holds from the second one. Otherwise, the first one keeps the row until
-it drops it, and the next poll of the other one then writes it. A source that
+came first. For an address, `ipam` ranks above every other kind. A network that two
+sources of one kind report goes to a built-in source, or else to the first by name.
+Otherwise, the first one keeps the row until it drops it, and the next poll of the other one then writes it. A source that
 someone removed or renamed no longer holds its rows: the next source that
 reports one takes it over. So your poll never deletes or changes another
 source's row.
@@ -392,9 +396,11 @@ db.save_state(conn, source=self.name, value={"at": now, "received": totals})
 - The value is part of the poll. If `collect` raises, the earlier one stays.
 - A dict's keys must be text. A value of more than 1,000,000 characters of JSON raises
   `ValueError`.
-- `None` removes the value. It also goes at the first poll after your plugin is
-  removed or turned off, so don't count on it to be there. A plugin that only fails to
-  load keeps it.
+- `None` removes the value. It also goes at the first poll after someone deletes your
+  source on **Settings**, or after your `configured` returns `False`, so don't count on it
+  to be there. While your source is saved, the value stays, even if your plugin isn't
+  installed or doesn't load. If your plugin has no settings, there is no source to delete,
+  and the value goes at the first poll after someone removes the plugin.
 - Don't keep a password or a token in it: patchbay doesn't encrypt it.
 
 ### MAC tables
@@ -1015,8 +1021,8 @@ fields:
 | turns a `Text` into a `Secret` | patchbay encrypts the value, and removes it as text from the settings and their history |
 | turns a `Secret` into a `Text` | the field is empty. The old secret stays encrypted, and is never shown |
 
-Don't read settings from environment variables. patchbay doesn't pass the env file's to a
-plugin, and it can't show, encrypt, or mask a value that it doesn't know about.
+Don't read settings from environment variables. They aren't part of the contract, and
+patchbay can't show, encrypt, or mask a value that it doesn't know about.
 
 For an install that is managed from files, the operator names a variable for each secret
 under `secret_env` in [the settings file](configuration.md#plugins-in-the-settings-file).

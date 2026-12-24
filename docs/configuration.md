@@ -312,19 +312,12 @@ To replace an exported file with a newer export, add `--force`.
 
 ### Variables for libraries
 
-The env file can also set these variables, which the libraries that patchbay uses read:
+patchbay copies the env file's other variables into its own environment, for the libraries
+it uses: for example,
+`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`. A variable
+that patchbay's own environment already has keeps that value.
 
-- proxies: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, in capitals or not
-- certificates: `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`
-- time zone and language: `TZ`, `LANG`, `LANGUAGE`, `LC_...`
-- temporary files: `TMPDIR`, `TEMP`, `TMP`
-- the web server: `FORWARDED_ALLOW_IPS`
-
-A variable that patchbay's own environment already has keeps that value. patchbay ignores
-any other line that isn't one of its own variables. [Plugins](collectors.md#declare-your-settings)
-don't read the env file: you set them up on **Settings**.
-
-Some variables change how programs run, so patchbay never takes them from the env file:
+It doesn't copy a variable that changes how programs run:
 
 - Python: `PYTHON...`, such as `PYTHONPATH`
 - the system's loader and C library: `LD_...`, `DYLD_...`, `GLIBC_TUNABLES`, `GCONV_PATH`

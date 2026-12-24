@@ -809,9 +809,10 @@ def record_rates(conn: sqlite3.Connection, device: str, iface: str, *,
     nothing, when every figure is None. `ts` defaults to now. A figure that
     isn't a number raises TypeError. Never
     commits: the caller owns the transaction, like every collector write."""
-    lenient = _lenient(None)
+    lenient, by = _lenient(None), now() + 86400
     in_bps, out_bps, in_errors, out_errors, in_discards, out_discards, speed_bps, ts = (
-        _number(f"record_rates: {what}", v, lenient) for what, v in (
+        _number(f"record_rates: {what}", v, lenient, time=what == "ts",
+                by=by if what == "ts" else None) for what, v in (
             ("in_bps", in_bps), ("out_bps", out_bps), ("in_errors", in_errors),
             ("out_errors", out_errors), ("in_discards", in_discards),
             ("out_discards", out_discards), ("speed_bps", speed_bps), ("ts", ts)))
@@ -938,8 +939,10 @@ def record_boot(conn: sqlite3.Connection, device: str, source: str, *,
     TypeError. Never commits: the caller owns the transaction."""
     _own(source)
     if not _lenient(source):
+        by = now() + 86400
         uptime_s, booted_at, as_of, ts = (
-            _number(f"record_boot: {what}", v) for what, v in (
+            _number(f"record_boot: {what}", v, time=True,
+                    by=None if what == "uptime_s" else by) for what, v in (
                 ("uptime_s", uptime_s), ("booted_at", booted_at), ("as_of", as_of), ("ts", ts)))
     ts = now() if ts is None else ts
     ref = str(device if ref is None else ref)
@@ -947,6 +950,8 @@ def record_boot(conn: sqlite3.Connection, device: str, source: str, *,
         "SELECT uptime_s, as_of, booted_at FROM device_boot "
         "WHERE source = ? AND ref = ?", (source, ref)).fetchone()
     up = positive_seconds(uptime_s)
+    if up is not None and up > TIME_MAX:
+        up = None
     if booted_at is not None and (isinstance(booted_at, bool)
                                   or not isinstance(booted_at, (int, float))
                                   or not math.isfinite(booted_at)
@@ -1193,8 +1198,7 @@ def init(conn: sqlite3.Connection) -> None:
     _drop_removed_expect(conn)
     _drop_replaced_indexes(conn)
     _name_row_sources(conn, came_from)
-    if came_from not in (None, release.__version__):
-        _repair_at_upgrade(conn)
+    _repair_once(conn)
     _reredact_config_revisions(conn)
     upgrade_notes.on_migrated(conn, came_from)
     release.record(conn)   # last: only a database that migrated has a record (#324)
@@ -1259,9 +1263,20 @@ def _name_row_sources(conn: sqlite3.Connection, came_from: str | None) -> None:
         raise
 
 
-def _repair_at_upgrade(conn: sqlite3.Connection) -> None:
-    """repair_numbers in a transaction of its own, before the pages read. If
-    another process is writing, the next poll does it (alerting.run)."""
+# app_state: set once repair_numbers has run on this database
+NUMBERS_REPAIRED = "numbers_repaired"
+
+
+def _repair_once(conn: sqlite3.Connection) -> None:
+    """repair_numbers, once for a database: the helpers let nothing in since.
+    The marker lands with the repair. If another process holds the lock past the
+    timeout, there is none, and the next init tries again."""
+    def done() -> bool:
+        return conn.execute("SELECT 1 FROM app_state WHERE key = ?",
+                            (NUMBERS_REPAIRED,)).fetchone() is not None
+
+    if done():
+        return
     if conn.in_transaction:   # as executescript would: never nest
         conn.commit()
     try:
@@ -1270,7 +1285,9 @@ def _repair_at_upgrade(conn: sqlite3.Connection) -> None:
         log.warning("repair of stored numbers deferred: %s", e)
         return
     try:
-        repair_numbers(conn)
+        if not done():   # a peer may have finished it first
+            repair_numbers(conn)
+            set_state(conn, NUMBERS_REPAIRED, "1")
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -2084,24 +2101,38 @@ _WRITER: ContextVar[str | None] = ContextVar("patchbay_writer", default=None)
 _MASK: ContextVar[Callable[[str], str] | None] = ContextVar("patchbay_mask", default=None)
 # the sources that this poll found, which the stored list has only after it
 _PRESENT: ContextVar[frozenset[str]] = ContextVar("patchbay_present", default=frozenset())
+# the writer's kind, which source_kinds has only once its first poll has landed
+_KIND: ContextVar[str | None] = ContextVar("patchbay_kind", default=None)
 
 
 @contextmanager
 def writing_as(name: str, mask: Callable[[str], str] | None = None,
-               present: Iterable[str] = ()) -> Iterator[None]:
+               present: Iterable[str] = (), kind: str | None = None) -> Iterator[None]:
     """The poll runs each collector's collect() in this, so that a helper can
     refuse rows under another source's name, and save_config can find the
     plugin's own secrets, which `mask` takes out of a text. `present` names the
-    sources that are configured now (_gone_sources)."""
+    sources that are configured now (_gone_sources), and `kind` is this one's."""
+    kinds = _KIND.set(kind)
     tokens = _WRITER.set(name), _MASK.set(mask), _PRESENT.set(frozenset(present))
     unplaced = _UNPLACED.set({})
     try:
         yield
     finally:
+        _KIND.reset(kinds)
         _WRITER.reset(tokens[0])
         _MASK.reset(tokens[1])
         _PRESENT.reset(tokens[2])
         _UNPLACED.reset(unplaced)
+
+
+def _kinds(conn: sqlite3.Connection) -> Any:
+    """What kind each source is, the one that writes now included."""
+    from . import source_kinds
+
+    kinds, writer, kind = source_kinds.read(conn), _WRITER.get(), _KIND.get()
+    if writer and kind and writer not in source_kinds.built_in():
+        kinds.sources[writer] = source_kinds.Source(writer, kind, writer, writer)
+    return kinds
 
 
 def _own(source: Any, *also: str) -> None:
@@ -2152,6 +2183,16 @@ _NUMBER_COLUMNS = {
     "devices": _DEVICE_NUMBERS, "interfaces": (*_INTERFACE_NUMBERS, "last_speed_at"),
     "endpoints": ("vlan",), "subnets": ("vlan",), "tunnels": ("last_handshake",),
     "rate_history": ("in_bps", "out_bps", *RATE_COUNTERS)}
+# the times that say when a row is from, which a plugin can pass (record_rates,
+# record_boot)
+_ROW_TIMES = {"rate_history": ("ts",), "device_boot": ("as_of", "booted_at", "seen_at"),
+              "alert_events": ("ts",)}
+_TIMES = {"last_change", "last_speed_at", "last_handshake",
+          *(c for columns in _ROW_TIMES.values() for c in columns)}
+# the furthest time from 1970, in seconds, that a source can report. Later ones
+# can't be shown as a date. One in milliseconds is wrong too, but it passes: it
+# always did, and the pages show it
+TIME_MAX = 10 ** 13
 
 # What a device's and a port's status can be. A port's are SNMP's words
 # (ifOperStatus and ifAdminStatus)
@@ -2176,9 +2217,11 @@ def _lenient(source: str | None) -> bool:
     return (source or _WRITER.get()) in source_kinds.built_in()
 
 
-def _number(what: str, value: Any, lenient: bool = False) -> int | float | None:
+def _number(what: str, value: Any, lenient: bool = False, *,
+            time: bool = False, by: float | None = None) -> int | float | None:
     """A number, or None for unknown. Text that spells one counts. A bool
-    doesn't: as a speed or a rate, it's a mistake."""
+    doesn't: as a speed or a rate, it's a mistake. `time` is for seconds,
+    and `by` the latest time that a source can mean."""
     n = value
     if isinstance(value, str) and len(value) <= 40 and _NUMERIC.fullmatch(value):
         n = float(value) if re.search("[.eE]", value) else int(value)
@@ -2189,6 +2232,13 @@ def _number(what: str, value: Any, lenient: bool = False) -> int | float | None:
         if lenient:
             return None
         raise TypeError(f"{what} must be a number, or None if it's unknown, not {value!r:.40}")
+    if time and abs(n) > TIME_MAX:
+        if lenient:
+            return None
+        raise ValueError(f"{what} must be in seconds, and {value!r:.40} is out of range")
+    if by is not None and n > by and not lenient:
+        raise ValueError(f"{what} must be in seconds, and {value!r:.40} is more than a day "
+                         "in the future")
     if isinstance(n, float):
         return int(n) if n.is_integer() and abs(n) < 2 ** 63 else n
     if lenient and not -2 ** 63 <= n < 2 ** 63:
@@ -2197,11 +2247,13 @@ def _number(what: str, value: Any, lenient: bool = False) -> int | float | None:
 
 
 def _status(what: str, value: Any, words: tuple[str, ...], lenient: bool = False) -> str | None:
-    """One of `words`, or None for no opinion."""
+    """One of `words`, or None for no opinion, which a built-in source's empty
+    text is too."""
     if value is None or isinstance(value, str) and value in words:
         return value
     if lenient:
-        said = str(value).lower()
+        if not (said := str(value).strip().lower()):
+            return None
         return next((w for w in words if w.lower() == said), "unknown")
     raise ValueError(f"{what} must be one of {', '.join(words)}, or None, not {value!r:.40}")
 
@@ -2213,7 +2265,7 @@ def _values(helper: str, fields: Mapping[str, Any], numbers: tuple[str, ...],
     for f, v in fields.items():
         what = f"{helper}: {f}"
         if f in numbers:
-            v = _number(what, v, lenient)
+            v = _number(what, v, lenient, time=f in _TIMES)
         elif f == "status":
             v = _status(what, v, _BUILT_IN_STATUSES if lenient else DEVICE_STATUSES, lenient)
         elif f == "oper_status":
@@ -2228,19 +2280,22 @@ def _values(helper: str, fields: Mapping[str, Any], numbers: tuple[str, ...],
 
 def repair_numbers(conn: sqlite3.Connection) -> int:
     """Take out what an earlier release let a plugin store where a number
-    belongs (#717): text, or infinity. A rate stays for 7 days, and a device
-    whose plugin fails now for good. init calls it at an upgrade, and alerting
-    on each poll. Returns the number of rows. Never commits."""
-    n = 0
-    for table, columns in _NUMBER_COLUMNS.items():
+    belongs (#717): text, infinity, or a time that no page can show. A row whose
+    own time is one goes: no prune would ever find it old. Returns the number of
+    rows. Never commits."""
+    def bad(c: str) -> str:
         # 9e999 is infinity, and SQLite sorts text and blobs after every number
-        bad = {c: f"({c} >= 9e999 OR {c} <= -9e999)" for c in columns}
-        where = " OR ".join(bad.values())
-        if conn.execute(f"SELECT 1 FROM {table} WHERE {where} LIMIT 1").fetchone():
-            n += conn.execute(
-                f"UPDATE {table} SET "
-                + ", ".join(f"{c} = CASE WHEN {b} THEN NULL ELSE {c} END" for c, b in bad.items())
-                + f" WHERE {where}").rowcount
+        return f"({c} > {TIME_MAX} OR {c} < -{TIME_MAX})" if c in _TIMES \
+            else f"({c} >= 9e999 OR {c} <= -9e999)"
+
+    n = 0
+    for table, columns in _ROW_TIMES.items():
+        n += conn.execute(f"DELETE FROM {table} WHERE {' OR '.join(map(bad, columns))}").rowcount
+    for table, columns in _NUMBER_COLUMNS.items():
+        n += conn.execute(
+            f"UPDATE {table} SET "
+            + ", ".join(f"{c} = CASE WHEN {bad(c)} THEN NULL ELSE {c} END" for c in columns)
+            + f" WHERE {' OR '.join(map(bad, columns))}").rowcount
     return n
 
 
@@ -2822,7 +2877,7 @@ def save_vlans(conn: sqlite3.Connection, *, source: str,
     found = [(_vid("a VLAN number", vid, source), _text("a VLAN's name", name))
              for vid, name in listed]
     with _whole(conn):
-        kinds, gone = source_kinds.read(conn), _gone_sources(conn, source)
+        kinds, gone = _kinds(conn), _gone_sources(conn, source)
         fills = _names_held(conn, source, found, kinds, gone) \
             if kinds.kind(source) == source_kinds.IPAM else {vid for vid, _ in found}
         conn.executemany(
@@ -3051,7 +3106,7 @@ def save_tunnels(conn: sqlite3.Connection, *, device: str, source: str,
     if listed is None:
         return
     lenient = _lenient(source)
-    found = {t["name"]: [_number(f, t.get(f), lenient) if f == "last_handshake"
+    found = {t["name"]: [_number(f, t.get(f), lenient, time=True) if f == "last_handshake"
                          else _text(f, t.get(f)) for f in fields] for t in listed}
     _name("device", device)
     with _whole(conn):
@@ -3084,8 +3139,6 @@ def save_subnets(conn: sqlite3.Connection, *, source: str,
     one whose kind ranks higher, and the other only fills in what that one
     leaves out. None keeps the rows, and an empty list removes them. Never
     commits."""
-    from . import source_kinds
-
     _source(source)
     listed = _dicts("rows", rows, ("cidr",), ("description", "vlan"))
     if listed is None:
@@ -3095,7 +3148,7 @@ def save_subnets(conn: sqlite3.Connection, *, source: str,
         "vlan": None if r.get("vlan") is None else _vid("vlan", r["vlan"], source, 0)})
         for r in listed]
     with _whole(conn):
-        kinds, gone = source_kinds.read(conn), _gone_sources(conn, source)
+        kinds, gone = _kinds(conn), _gone_sources(conn, source)
         for cidr, fields in found:
             owner = conn.execute("SELECT source FROM subnets WHERE cidr = ?", (cidr,)).fetchone()
             if owner is None or owner[0] in (source, *gone) \
@@ -3154,7 +3207,7 @@ def save_ipam_addresses(conn: sqlite3.Connection, *, source: str,
         others = _gone_sources(conn, source)
         conn.execute("DELETE FROM ipam_addresses WHERE source IS NULL OR "
                      f"source IN ({','.join('?' * (1 + len(others)))})", (source, *others))
-        kinds = source_kinds.read(conn)
+        kinds = _kinds(conn)
 
         def rank(name: str) -> tuple[bool, int]:
             kind = kinds.kind(name)
@@ -3529,7 +3582,7 @@ def save_state(conn: sqlite3.Connection, *, source: str, value: Any) -> None:
     """Keep one JSON value for `source` until its next poll, in place of the
     last one: the counters that a rate needs, for example. A poll that fails
     keeps the earlier value, since it's in the poll's transaction. None removes
-    it, and so does the first poll after the source is removed or turned off.
+    it, and so does the first poll after the source is deleted or turned off.
     A dict's keys must be text, because JSON would turn a number into text and
     the next poll wouldn't find it. A value over STATE_MAX raises ValueError.
     Never commits."""
