@@ -461,6 +461,9 @@ def test_the_wizard_keeps_login_links_in_setup(conn, client, monkeypatch):
     conn.commit()
     first = client.get("/setup/wizard/device")
     assert first.status_code == 200 and "Edit the login switches" in first.text
+    assert "no saved password" in first.text.split("Saved: switches (sw1", 1)[1][:80]
+    bar = first.text.split("backups-wait", 1)[0].rsplit("<a ", 1)[1]
+    assert "muted" not in bar                       # it looks like the link it is
     last = client.get("/setup/wizard/finish").text
     assert 'href="/setup/wizard/device#logins"' in last
     assert 'href="/settings/logins"' not in last.split("<main", 1)[-1]

@@ -1410,6 +1410,14 @@ def _known(conn: sqlite3.Connection) -> dict[str, dict[str, bool]]:
     return env_lists(conn) or {EARLIER: {n: True for n in _polled(conn) if n in SOURCES}}
 
 
+def sources_in_use(conn: sqlite3.Connection) -> set[str]:
+    """The built-in sources that the services have or that the last poll used,
+    while the env file owns them: a copy of the database doesn't have them."""
+    if _has_moved(conn):
+        return set()
+    return {n for names in env_lists(conn).values() for n in names} | (set(_polled(conn)) & set(SOURCES))
+
+
 def note_env_sources(conn: sqlite3.Connection, env: Mapping[str, str],
                      service: str = COMMAND) -> None:
     """Note which built-in sources this service's environment gives an
@@ -1423,8 +1431,9 @@ def note_env_sources(conn: sqlite3.Connection, env: Mapping[str, str],
     a row too, never a service's.
 
     The first note after an upgrade also keeps what the last poll used, whose
-    environment nobody noted, until both services have noted theirs. Commits
-    any open transaction first, then its own write, under the write lock."""
+    environment nobody noted, until both services have noted theirs. Without a
+    poller it stays until someone goes on without: a command can't stand for
+    a poller that may not have started yet. Commits any open transaction first, then its own write, under the write lock."""
     if conn.in_transaction:
         conn.commit()
     if not _note_is_due(conn, env, service):
@@ -1448,7 +1457,11 @@ def _in_env(env: Mapping[str, str]) -> dict[str, bool]:
 
 
 def _note_is_due(conn: sqlite3.Connection, env: Mapping[str, str], service: str) -> bool:
-    return not _has_moved(conn) and env_lists(conn).get(service) != _in_env(env)
+    """Also while an `earlier` row is left beside both services' own, as in a
+    restored backup: nothing else would delete it."""
+    lists = env_lists(conn)
+    return not _has_moved(conn) and (lists.get(service) != _in_env(env)
+                                     or {WEB, POLLER, EARLIER} <= set(lists))
 
 
 def write_env_sources(conn: sqlite3.Connection, env: Mapping[str, str], service: str) -> None:
@@ -1467,18 +1480,31 @@ HOLDERS = {WEB: "the web service", POLLER: "the poller",
            COMMAND: "a patchbay poll that someone or a timer ran"}
 
 
-def _who_has(known: Mapping[str, Mapping[str, bool]], gone: list[str]) -> str:
-    """The sentences of why_not_moved about sources that this service lacks."""
-    having = {who: [n for n in gone if n in known.get(who, ())] for who in HOLDERS}
+def _who_has(known: Mapping[str, Mapping[str, bool]], gone: list[str],
+             env: Mapping[str, str]) -> str:
+    """The sentences of why_not_moved about the sources in `gone`. Only a
+    service that has all of a source is named for it, unless none does."""
+    fields = src.env_fields(env)
+    whole = {n for names in known.values() for n, full in names.items() if full}
+    having = {who: [n for n in gone if n in known.get(who, ()) and (known[who][n] or n not in whole)]
+              for who in HOLDERS}
     having = {who: names for who, names in having.items() if names}
     polled = [n for n in gone if not any(n in names for names in having.values())]
     has = [f"patchbay has polled {src.titles(polled)}"] if polled else []
-    has += [f"{HOLDERS[who]} has {src.titles(names)} in its environment"
-            for who, names in having.items()]
+    for who, names in having.items():
+        for some, what in ((False, "{}"), (True, "part of {}")):
+            if these := [n for n in names if (n not in whole) is some]:
+                has.append(f"{HOLDERS[who]} has {what.format(src.titles(these))} in its environment")
     text = ", and ".join(has)
     it = "it" if len(gone) == 1 else "them"
-    text = (f"{text[:1] if polled else text[:1].upper()}{text[1:]}, but this service has no "
-            f"address or credential for {it}. Give both services the same environment.")
+    absent = [n for n in gone if not fields[SOURCES[n].address]]
+    lacks = [f"has no address or credential for {it if absent == gone else src.titles(absent)}"] \
+        if absent else []
+    # half filled in here: the variables, not the values
+    lacks += [f"doesn't have {' or '.join(v[0] for f, v in SOURCES[n].vars.items() if not fields[f])}"
+              for n in gone if n not in absent]
+    text = (f"{text[:1] if polled else text[:1].upper()}{text[1:]}, but this service "
+            f"{' and '.join(lacks)}. Give both services the same environment.")
     restart = [HOLDERS[who] for who in having if who != COMMAND]
     if restart:
         text += (f" If you already removed {it} there, restart {' and '.join(restart)}.")
@@ -1508,7 +1534,7 @@ def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str],
         if stuck:
             why.append(f"{'. '.join(stuck.values())}. Fix that in your env file.")
         if gone:
-            why.append(_who_has(known, gone))
+            why.append(_who_has(known, gone, env))
         without = tuple(sorted({*stuck, *gone}))
         kept = [n for n in without if n in run and n not in stuck]
         dropped = [n for n in without if n not in kept]

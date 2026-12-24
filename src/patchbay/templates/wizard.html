@@ -83,7 +83,7 @@ here, and everything on these screens is on Settings too.</p>
     trusts the first key it sees, so add devices from a network that you trust and use an account that can
     do nothing else (<a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#ssh-host-keys">SSH host keys</a>).</p>
   {% if logins.rows %}
-  <p class="help">Saved: {% for r in logins.rows %}{{ r.name }} ({{ r.devices | map(attribute="name") | join(", ") or "no devices" }}){{ ", " if not loop.last }}{% endfor %}.</p>
+  <p class="help">Saved: {% for r in logins.rows %}{{ r.name }} ({{ r.devices | map(attribute="name") | join(", ") or "no devices" }}{% if r.state != "saved" %}; <span style="color: var(--warn)">{{ {"none": "no saved password", "unreadable": "its password can't be read"}.get(r.state, "its password isn't saved for every device") }}</span>{% endif %}){{ ", " if not loop.last }}{% endfor %}.</p>
   {% if logins.editable %}
   {% for r in logins.rows %}
   <details class="adder"><summary class="go">Edit the login {{ r.name }}</summary>{{ login_form(r, logins, next) }}</details>

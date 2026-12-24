@@ -104,6 +104,12 @@ def cmd_poll(args: argparse.Namespace) -> int:
         return refused
     dns_fallback.install()      # reach the sources while DNS is down (#307)
     settings = load_settings()
+    service = getattr(args, "service", settings_store.COMMAND)     # only the poller gives one
+    if settings.declarations_readable:
+        # also when nothing is left to poll: what this environment had before
+        # must not hold the other sources (#672). A busy database: next time
+        with contextlib.suppress(sqlite3.Error), db.connect(settings.db_path) as conn:
+            settings_store.note_env_sources(conn, environment(), service)
     collectors = available(settings)
     if args.source and settings.declarations_readable:
         missing = set(args.source) - set(collectors)
@@ -119,7 +125,6 @@ def cmd_poll(args: argparse.Namespace) -> int:
         return 1
     report = poll.Report(echo=poll.print_line)
     say = report.say
-    service = getattr(args, "service", settings_store.COMMAND)     # only the poller gives one
     owner = db.lease_owner("cli")
     with db.connect(settings.db_path) as conn, _poll_lease(conn, settings.db_path, owner) as leased:
         if leased == "stopped":
