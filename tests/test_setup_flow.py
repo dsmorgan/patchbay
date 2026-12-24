@@ -160,11 +160,11 @@ def test_every_model_in_the_table_is_one_that_the_page_or_the_engine_knows():
     """The names are Oxidized 1.0.0's, the engine image's: each was looked up there."""
     known = set("aoscx aosw arubainstant asa comware cumulus dnos edgeos eos fabricos fortigate ftos ios "
                 "iosxe iosxr ironware junos nos nxos opnsense os10 panos pfsense procurve routeros screenos "
-                "slxos sros vrp vyos xos".split())
+                "slxos sros vrp vyos xos netgear tplink".split())
     assert set(login_view.MODEL_OF.values()) <= known
     assert "ironware" in login_view.MODELS
     # systems whose name covers products with different models are left to you
-    assert not {"powerconnect", "edgeswitch", "ciscosb", "netgear", "tplink"} & set(login_view.MODEL_OF)
+    assert not {"powerconnect", "edgeswitch", "ciscosb"} & set(login_view.MODEL_OF)
 
 
 @pytest.mark.parametrize("state,said", [
