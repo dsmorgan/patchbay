@@ -1143,6 +1143,7 @@ ALLOWED = {
                                 "that only vSphere has",
     "settings_store.py:_check_entry": "phpIPAM's app ID, a setting that only phpIPAM has",
     "snapshot.py:generate": _ENGINE,
+    "stack_health.py:awaited": _ENGINE,
     "stack_health.py:lost": _ENGINE,
     "upgrade_report.py:sample": "made-up data for a sample report",
     "web.py:_librenms_graph_candidates": _PAYLOAD,

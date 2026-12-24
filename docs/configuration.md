@@ -1257,20 +1257,27 @@ devices**. Choose its role there, on the device's own page, or in **Settings >
 Devices > Device roles**: switch, router, firewall, access point, or hypervisor.
 
 - Your choice wins over the role that patchbay works out, on every page, in the
-  alerts, and in the MCP tools. No poll changes it. It applies when you save it. If
-  the device is down then, the next poll raises an alert. Hosts that patchbay
+  alerts, and in the MCP tools. No poll changes it. It applies when you save it, and
+  from then on the device alerts when it goes down. One that was down already usually
+  alerts at the next poll. Hosts that patchbay
   places from a new switch's MAC table appear with the next poll.
 - To go back to automatic, delete the entry. The device gets the role that patchbay
-  works out right away.
+  works out right away. If patchbay has a second record of the same device, that one's
+  role comes back with the next poll.
 - Database backups and the exported settings file keep your choices. Nothing in LibreNMS changes, so a
   new monitoring engine loses nothing.
 - An entry names a device, by any name that patchbay knows it by. If two entries
   reach one device, the last one counts.
 - If you remove a device and add it again under the same name, it gets the role
-  again. If a device gets a new name, its entry says **not discovered**. Change the
-  entry's name.
-- If one device is in patchbay twice, under two names, don't choose a role for the
-  second record: the device would be on the map, and alert, twice.
+  again. If a device gets a new name, its entry has no device, and the device loses
+  the role and its alerts. **Overview** then says "1 chosen role has no device" and links
+  to the entry: change the name there. It says that only while every data source answers.
+  It also says it after you delete a device whose role you chose: delete the entry too,
+  unless you plan to add the device again.
+- If one device is in patchbay twice, under two names, only one record can have a
+  role. With two, the device is on the map, and alerts, twice. So the second record says
+  **same device as** the first, with a link, where another device has **choose**. If you
+  chose a role for it in Settings, its entry there has a warning.
   [Device roles for collectors](collectors.md#device-roles) says what to do instead.
 
 ### Config backup logins

@@ -497,3 +497,26 @@ def scrub(value: Any, settings: Any) -> Any:
             return [walk(x) for x in v]
         return v
     return walk(value)
+
+
+def awaited(conn: sqlite3.Connection, doc: Mapping[str, Any], settings: Any) -> bool:
+    """Whether the monitoring engine that the stack runs still lacks a device of
+    patchbay's list (`doc`), or hasn't polled it yet, as of the last poll: a new
+    or restored engine gets them one by one. Reads patchbay's database only."""
+    from .dns_fallback import name_key
+
+    if not any(m.role == "monitor" and m.state == "polled"
+               for m in getattr(settings, "managed", ())):
+        return False
+    row = conn.execute(
+        "SELECT payload FROM raw_payloads WHERE source = 'librenms' AND endpoint = 'devices' "
+        "ORDER BY fetched_at DESC, rowid DESC LIMIT 1").fetchone()
+    try:
+        listed = json.loads(row[0]) if row else []
+    except ValueError:
+        listed = []
+    have = {name_key(d.get("hostname")): d for d in listed if isinstance(d, dict)} \
+        if isinstance(listed, list) else {}
+    return any((there := have.get(name_key(d["name"]))) is None
+               or d.get("polling") != "paused" and "last_polled" in there and not there["last_polled"]
+               for d in doc.get("devices", ()) if "snmp" in d)

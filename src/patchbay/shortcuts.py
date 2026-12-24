@@ -17,12 +17,12 @@ import ipaddress
 import sqlite3
 from operator import eq
 from typing import Any, Mapping
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
-from . import link_sources, settings_store as store
+from . import chosen_roles, link_sources, settings_store as store
 from .device_view import TOPO_ROLES
 from .link_sources import NOT_CABLE
-from .normalize import canonical_name, declared_name_resolver, unmanaged_feeds
+from .normalize import NETWORK_ROLES, canonical_name, declared_name_resolver, unmanaged_feeds
 from .ports import port_kind
 from .routed import rail_names
 from .settings_nav import setting_section
@@ -103,7 +103,9 @@ class Shortcuts:
         # by either name, the other name first: the maps follow one alias, not two
         self._aliases = {canonical_name(e[f]): rid for f in ("device", "name")
                          for rid, e in each("aliases")}
-        self._chosen = {own(e["device"]): rid for rid, e in each("device_roles")}
+        role_of = chosen_roles.resolver(conn)
+        self._chosen = {role_of(e["device"]): rid for rid, e in each("device_roles")}
+        self._same_box = chosen_roles.same_box(conn)
         self._order = {e["network"].strip().lower(): rid for rid, e in each("routed_order")}
 
     # --- one thing at a time ---
@@ -126,11 +128,14 @@ class Shortcuts:
 
     def role(self, name: str) -> Link | None:
         """For a device's role (#697): choose one, or change the choice. An inferred
-        switch is patchbay's own guess, and has no other."""
+        switch is patchbay's own guess, and has no other. For the second record of a
+        device that is on the map already, the link is to the first."""
         if self._roles.get(name) == "unmanaged-switch":
             return None
         if rid := self._chosen.get(name):
             return _entry("Change its role", "device_roles", rid)
+        if self._roles.get(name) not in NETWORK_ROLES and (other := self._same_box(name)):
+            return {"text": f"Same device as {other}", "href": f"/device/{quote(other, safe='')}"}
         return _new("Choose its role", "device_roles", device=name)
 
     def unmanaged_switch(self, name: str) -> Link | None:

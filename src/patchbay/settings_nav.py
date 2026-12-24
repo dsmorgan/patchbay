@@ -423,7 +423,10 @@ def _devices(v: Mapping[str, Any]) -> dict[str, Any]:
     dv, nb = v["device_list"], v.get("neighbor_list") or {}
     missing = sum(1 for d in dv["devices"] if d["missing"])
     heard = len(nb.get("shown", ()))
-    parts = [_n(len(dv["devices"]), "device")]
+    roles = sum(len(t["rows"]) for t in v["tables"] if t["name"] == "device_roles")
+    parts = [_n(len(dv["devices"]), "device")] if dv["devices"] or not roles else []
+    if roles:
+        parts.append(_n(roles, "chosen role"))
     if missing:
         parts.append(f"{missing} not in the engine")
     if heard:

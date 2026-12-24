@@ -2,11 +2,14 @@
 takes it back, automatic is the way back, and a restore keeps it."""
 from __future__ import annotations
 
+import json
 import re
+from types import SimpleNamespace
 
 import pytest
 
-from patchbay import attention, cli, db, known_cables, normalize, poll
+from patchbay import (alerting, attention, cli, db, known_cables, normalize, poll,
+                      settings_view, shortcuts, stack_health)
 from patchbay import settings_store as store
 from tests.test_collectors import _LnmsFake
 from tests.test_device_roles import net  # noqa: F401
@@ -336,3 +339,160 @@ def test_the_tabs_dont_scroll_the_page_away_from_an_opened_editor(pages):
     """On a phone, the row of tabs took the page back up, past what the link opened."""
     tabs = pages.get("/settings/devices").text.split("const showActive")[1].split("showActive();")[0]
     assert "scrollLeft" in tabs and "scrollIntoView" not in tabs
+
+
+# --- one box under two names -------------------------------------------------
+
+def _firewall(conn, aliases=None):
+    """The firewall's own source calls it by its address, and LibreNMS fw1."""
+    db.upsert_device(conn, name="192.0.2.1", source="opnsense", role="firewall", status="up",
+                     mgmt_ip="192.0.2.1")
+    db.upsert_device(conn, name="fw1", source="librenms", status="up", mgmt_ip="192.0.2.1")
+    normalize.normalize(conn, aliases or {})
+
+
+def _role_links(conn):
+    links = shortcuts.Shortcuts(conn, store.read(conn).doc)
+    return {name: links.role(name) for name, in conn.execute("SELECT name FROM devices")}
+
+
+def test_the_second_record_of_a_box_links_to_the_first(pages, path):
+    with db.connect(path) as c:
+        _firewall(c)
+        c.commit()
+    page = pages.get("/").text
+    assert re.search(r'href="/device/192\.0\.2\.1" aria-label="[^"]*">same device as 192\.0\.2\.1<',
+                     page)
+    assert "device=fw1" not in page
+    page = pages.get("/device/fw1").text
+    assert '<a href="/device/192.0.2.1" class="muted">same device as 192.0.2.1</a>' in page
+    assert "choose its role" not in page
+    # the first one can still be corrected
+    assert "choose its role" in pages.get("/device/192.0.2.1").text
+
+
+def test_a_second_record_of_a_guessed_device_links_to_it(net):
+    net.add("sw1", "ios", "network", ip="192.0.2.7")
+    db.upsert_device(net.conn, name="192.0.2.7", source="zz-other", mgmt_ip="192.0.2.7", status="up")
+    net.poll()
+    links = _role_links(net.conn)
+    assert links["192.0.2.7"] == {"text": "Same device as sw1", "href": "/device/sw1"}
+    assert links["sw1"]["text"] == "Choose its role"
+
+
+def test_settings_warns_about_a_role_for_the_second_record(pages, path):
+    with db.connect(path) as c:
+        _firewall(c)
+        c.commit()
+    add(pages, "device_roles", device="192.0.2.1", role="router")
+    assert "Same device as" not in shown(pages, "device_roles")[0]["row"]
+    add(pages, "device_roles", device="fw1", role="firewall")
+    rows = {r["text"]: r["row"] for r in shown(pages, "device_roles")}
+    assert "Same device as 192.0.2.1" in rows["fw1: firewall"]
+    assert "Same device as" not in rows["192.0.2.1: router"]
+
+
+@pytest.mark.parametrize("aliases", [{"fw1": "192.0.2.1"}, {"192.0.2.1": "fw1"}])
+@pytest.mark.parametrize("pick, other", [("fw1", "192.0.2.1"), ("192.0.2.1", "fw1")])
+def test_a_stored_devices_own_name_wins_over_another_name(net, aliases, pick, other):
+    """An alias doesn't merge two records that sources report."""
+    _firewall(net.conn, aliases)
+    was = net.role(other)
+    choose(net.conn, (pick, "router"))
+    _firewall(net.conn, aliases)
+    assert (net.role(pick), net.role(other)) == ("router", was)
+    links = _role_links(net.conn)
+    assert links[pick]["text"] == "Change its role"
+    assert links[other]["text"] == ("Same device as 192.0.2.1" if other == "fw1"
+                                    else "Choose its role")
+
+
+# --- a choice that names no device -------------------------------------------
+
+def _lost(conn, settings):
+    items, checked = attention.attention_items(conn, settings)
+    return [i for i in items if i["rule"] == "chosen-role-missing"], checked
+
+
+@pytest.fixture
+def renamed(net):
+    """attic-sw, with a chosen role, got a new name in LibreNMS."""
+    net.add("attic-sw", "generic", "server")
+    net.add("sw2", "ios", "network")
+    _polled(net)
+    choose(net.conn, ("attic-sw", "switch"))
+    _polled(net)
+    assert _lost(net.conn, net.settings)[0] == []
+    net.devices.pop("attic-sw")
+    net.add("loft-sw", "generic", "server")
+    return net
+
+
+def _polled(net, ok=True):
+    """A poll, with the record of it that poll.run keeps."""
+    at = db.now()
+    if ok:
+        net.poll()
+        db.record_source_success(net.conn, "librenms", at)
+    db.set_state(net.conn, "last_poll", json.dumps({"ts": at, "complete": ok}))
+    db.save_configured_sources(net.conn, ["librenms"])
+
+
+def test_a_renamed_device_leaves_one_line_that_links_to_the_entry(renamed):
+    _polled(renamed)
+    [item], checked = _lost(renamed.conn, renamed.settings)
+    assert item["text"] == "1 chosen role has no device: attic-sw"
+    assert "every chosen role has a device" in checked
+    rid, = settings_view.row_ids("device_roles", store.read(renamed.conn).doc["device_roles"])
+    assert item["href"] == f"/settings/devices?show=device_roles&entry={rid}"
+    # nobody is notified
+    assert alerting.RULES["chosen-role-missing"].route == "none"
+    choose(renamed.conn, ("loft-sw", "switch"))
+    assert _lost(renamed.conn, renamed.settings)[0] == []
+
+
+def test_the_line_waits_while_a_device_may_still_come_back(renamed, monkeypatch):
+    _polled(renamed)
+    assert _lost(renamed.conn, renamed.settings)[0]
+    _polled(renamed, ok=False)                      # the last poll failed
+    assert _lost(renamed.conn, renamed.settings)[0] == []
+    _polled(renamed)
+    db.set_state(renamed.conn, db.SOURCE_SUCCESS, json.dumps(
+        {"librenms": {"started": 1, "finished": db.now() - 3600}}))
+    renamed.conn.execute("UPDATE raw_payloads SET fetched_at = fetched_at - 3600")
+    assert _lost(renamed.conn, renamed.settings)[0] == []       # an old backup, or a dead engine
+
+
+def test_the_line_waits_for_a_source_that_no_poll_has_tried(renamed, monkeypatch):
+    _polled(renamed)
+    monkeypatch.setattr(attention, "configured_sources", lambda settings: ["librenms", "unifi"])
+    assert list(attention.source_freshness(renamed.conn, renamed.settings)) == ["librenms"]
+    assert _lost(renamed.conn, renamed.settings)[0] == []
+
+
+def test_the_line_waits_until_a_restored_engine_has_every_device(renamed, monkeypatch):
+    _polled(renamed)
+    settings = SimpleNamespace(managed=[SimpleNamespace(role="monitor", state="polled")])
+    doc = {"devices": [{"name": "sw2", "snmp": "lab"}, {"name": "attic-sw", "snmp": "lab"}]}
+
+    def awaited(*listed, settings=settings):
+        renamed.conn.execute("DELETE FROM raw_payloads")
+        db.save_raw(renamed.conn, source="librenms", endpoint="devices", payload=[
+            {"hostname": name, "last_polled": at} for name, at in listed])
+        return stack_health.awaited(renamed.conn, doc, settings)
+    polled = ("sw2", "2026-01-02 03:04:05")
+    assert awaited(polled)
+    assert awaited(polled, ("attic-sw", None))
+    assert not awaited(polled, ("attic-sw", "2026-01-02 03:04:05"))
+    doc["devices"][1]["polling"] = "paused"         # it never will be polled
+    assert not awaited(polled, ("attic-sw", None))
+    assert not awaited(settings=renamed.settings)   # a LibreNMS of your own
+    assert _lost(renamed.conn, renamed.settings)[0]
+    monkeypatch.setattr(stack_health, "awaited", lambda *a: True)
+    assert _lost(renamed.conn, renamed.settings)[0] == []
+
+
+def test_the_devices_card_counts_the_chosen_roles(pages):
+    add(pages, "device_roles", device="mystery1", role="switch")
+    page = pages.get("/settings").text
+    assert "1 chosen role" in page and "0 devices" not in page
