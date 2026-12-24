@@ -47,9 +47,10 @@ class _Forms(HTMLParser):
             f.focus = name or a.get("type", tag)
         kind = a.get("type", "text")
         if tag == "input" and name and kind in ("radio", "checkbox"):
-            (f.radios if kind == "radio" else f.boxes).setdefault(name, []).append(a["value"])
+            value = a.get("value", "on")
+            (f.radios if kind == "radio" else f.boxes).setdefault(name, []).append(value)
             if "checked" in a:
-                f.fields[name] = a["value"]
+                f.fields[name] = value
         elif tag == "input" and name:
             f.fields[name] = a.get("value", "")
         elif tag == "select":
