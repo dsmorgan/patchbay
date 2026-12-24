@@ -214,6 +214,16 @@ def test_an_add_checks_again_when_it_saves(client, engine, monkeypatch):
     r = send(client, page, ADD, "", model="ios", password=PASSWORD)
     assert "Device added" in r.text and "config backup login wasn&#39;t saved" in r.text
     assert sealed() == {} and "e1 at 203.0.113.7 is on the internet" in r.text
+    # the device was saved, and this page has no box to select
+    assert "Nothing was saved" not in r.text and "select its box" not in r.text
+
+
+def test_nothing_on_a_form_shows_what_is_hidden(client):
+    """A later rule for .check once drew the hidden internet boxes: the rule
+    that hides has to weigh more than any one-class rule after it."""
+    page = client.get("/settings/devices").text
+    assert ".devform[class] [hidden] { display: none; }" in page
+    assert ".devform .check { display: block;" in page
 
 
 def test_a_device_that_gets_a_login_without_a_password_takes_its_own_yes(client):

@@ -4130,7 +4130,9 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
                 except (settings_view.Refused, HTTPException) as e:
                     # the login changed since the check: the device goes on the list alone
                     _log_mismatch(request, e, login, entry["name"])
-                    unsaved = str(e.detail if isinstance(e, HTTPException) else e)
+                    unsaved = (e.fact if isinstance(e, login_view.Internet) else str(
+                        e.detail if isinstance(e, HTTPException) else e).removeprefix(
+                            "Nothing was saved: "))
                     why = _device_change(request, edit)
             else:
                 why = _device_change(request, edit)

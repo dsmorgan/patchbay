@@ -107,7 +107,7 @@
     .nb .pf:empty { display: none; }
     .nb > summary::after { grid-column: 2; grid-row: 1; }
   }
-  .devform [hidden] { display: none; }
+  .devform[class] [hidden] { display: none; }     /* over any display below, such as .check's */
   .sw { display: inline-flex; align-items: center; gap: 0.4rem; background: none; border: 0;
         padding: 0.1rem 0; font: inherit; font-size: 0.8rem; color: var(--ink); cursor: pointer; }
   .sw .knob { width: 26px; height: 14px; border-radius: 999px; background: var(--line); position: relative;

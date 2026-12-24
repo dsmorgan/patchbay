@@ -1043,10 +1043,10 @@ then outlives the engine: a new host gets its devices back from a backup.
   **Add a device**, a row's **Edit**, and the Logins form, in setup too, however the
   address got there. The first password of a login goes to every device that uses the
   login, not only to the one on the form, so the form has a box for each of them that
-  is on the internet. `patchbay settings import` doesn't ask: your file names each
-  address. A 6to4, Teredo, or NAT64 address counts as one, because it can lead to any
-  IPv4 address. `100.64.0.0/10`, which carriers and VPNs use inside their own
-  networks, counts as private.
+  is on the internet. `patchbay settings import` and a first start from a settings
+  file don't ask: your file names each address. A 6to4, Teredo, or NAT64 address
+  counts as one, because it can lead to any IPv4 address. `100.64.0.0/10`, which
+  carriers and VPNs use inside their own networks, counts as private.
 - **Deleting** a device asks first, because the engine deletes its graphs, ports,
   event log, and alert history with it. patchbay then deletes it from the engine and
   from its list, with its config backup login, if it has one.
