@@ -1225,8 +1225,8 @@ This is only for neighbors that nothing monitors. The neighbor stays in the list
 add the switch that it is behind. If its far-end port can be the same as that switch's
 (`Gi0/1` and `gigabitEthernet 1/0/1`), it can also be the switch itself under another name.
 Before you add the switch, both keep their cable. After, the neighbor shows as behind the
-switch. If it is the only one on the port that can be the switch, has no cable of its own
-elsewhere, and isn't a phone or an ESXi host, its row says so.
+switch. If it is the only one on the port that can be the switch, no switch reports a cable
+to it elsewhere, and it isn't a phone or an ESXi host, its row says so.
 
 If patchbay is wrong about a neighbor, add its cable on **Settings**. That works only while
 nothing monitors the switch that patchbay takes to be in between. A port has one cable, so
