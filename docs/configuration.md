@@ -310,14 +310,21 @@ To replace an exported file with a newer export, add `--force`.
 | `PATCHBAY_OPEN_SOURCE_EDITING` | `off` | `on` lets everyone who can open patchbay edit the data sources while sign-in is off. See [Who can edit data sources](#who-can-edit-data-sources) |
 | `PATCHBAY_BUILD` | — | Build identity shown in the page header, so "is this the version I think it is?" has an answer. The Dockerfile sets it from the `GIT_SHA` build argument; set it yourself only if you package patchbay some other way |
 
-### Variables for plugins and libraries
+### Variables for libraries
 
-patchbay copies the env file's other variables into its own environment, for
-[plugins that read their own](collectors.md) and for the libraries it uses: for example,
-`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`. A variable
-that patchbay's own environment already has keeps that value.
+The env file can also set these variables, which the libraries that patchbay uses read:
 
-It doesn't copy a variable that changes how programs run:
+- proxies: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, in capitals or not
+- certificates: `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`
+- time zone and language: `TZ`, `LANG`, `LANGUAGE`, `LC_...`
+- temporary files: `TMPDIR`, `TEMP`, `TMP`
+- the web server: `FORWARDED_ALLOW_IPS`
+
+A variable that patchbay's own environment already has keeps that value. patchbay ignores
+any other line that isn't one of its own variables. [Plugins](collectors.md#declare-your-settings)
+don't read the env file: you set them up on **Settings**.
+
+Some variables change how programs run, so patchbay never takes them from the env file:
 
 - Python: `PYTHON...`, such as `PYTHONPATH`
 - the system's loader and C library: `LD_...`, `DYLD_...`, `GLIBC_TUNABLES`, `GCONV_PATH`
@@ -1770,8 +1777,8 @@ sources uses its own. A settings file that lists sources at the first start repl
 Its settings are always in the database. So while sign-in and the override are off, **Settings**
 shows them read-only, and you set the plugin up with
 [`patchbay settings import`](#plugins-in-the-settings-file). The other sources stay in the
-env file. Other plugins read their own environment variables, as their documentation says:
-**Settings > Sources** lists them, but you can't edit them there.
+env file. A plugin that needs no settings is polled as soon as it's installed:
+**Settings > Sources** lists it, but there is nothing to edit.
 
 If you remove a plugin, or it no longer loads, its settings stay, marked as not in use. Its
 credential stays encrypted, and nothing connects with it. Select **Delete** to remove both. If a

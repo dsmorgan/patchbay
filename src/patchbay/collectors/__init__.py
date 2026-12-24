@@ -13,9 +13,9 @@ the collector instance (or a zero-arg factory) through the
     proxmox = "patchbay_proxmox:collector"
 
 A collector says what kind of source it is (`kind`), what to call it (`title`),
-and which version of this contract it was written for (`contract_version`).
-It can also declare its settings (`settings_fields`), which patchbay then asks
-for, stores, and passes to it (plugin_settings.py). All four are optional.
+which version of this contract it was written for (`contract_version`), and
+which settings it needs (`settings_fields`), which patchbay then asks for,
+stores, and passes to it (plugin_settings.py). `kind` and `title` are optional.
 
 See docs/collectors.md for the authoring guide and the contract a collector
 must honor (own your rows, prune what your source stops reporting, never
@@ -38,14 +38,15 @@ log = logging.getLogger(__name__)
 
 class Collector(Protocol):
     name: str
+    # a plugin must have these two; a built-in collector has neither:
+    #   contract_version: int
+    #   settings_fields: tuple[plugin_settings.Field, ...]      can be empty
     # optional, so a type checker doesn't ask for them:
     #   kind: str               one of source_kinds.KINDS; absent means OTHER
     #   title: str              what the pages call the source; absent, its name
-    #   contract_version: int   absent means 1
-    #   settings_fields: tuple[plugin_settings.Field, ...]
     #   def test_connection(self, settings) -> None     with settings_fields
 
-    # optional too for a collector that declares its settings
+    # optional too for a plugin
     def configured(self, settings: Settings) -> bool: ...
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
         """Run one poll cycle; returns a short human-readable summary."""
@@ -57,10 +58,12 @@ class Collector(Protocol):
 #   2: kind, title, and contract_version (#641), db.save_passthroughs (#642),
 #      and a db helper for everything else that a collector stores (#643)
 #   3: settings_fields, settings.values_for, and test_connection (#644)
-CONTRACT_VERSION = 3
-# the first one with settings_fields. An earlier patchbay would ignore a
-# plugin's declaration, so a plugin that has one must ask for this version
-SETTINGS_SINCE = 3
+#   4: settings_fields is required, the helpers check numbers and statuses, and
+#      db.load_state and db.save_state (#717)
+CONTRACT_VERSION = 4
+# The oldest version that still loads. Raise it when a release takes something
+# away, so that a plugin that counts on it says so in place of failing its polls
+OLDEST_VERSION = 4
 
 # A plugin's name. A word that patchbay stores as a source from now on, beside
 # those in link_sources.RESERVED, must not match this (use an underscore), so
@@ -114,18 +117,21 @@ def _check_plugin(collector: Collector) -> Declared:
         raise Refused(f"it needs version {version} of the plugin contract, and this patchbay "
                       f"has version {CONTRACT_VERSION}. Upgrade patchbay, or install an "
                       "earlier version of the plugin")
+    if version < OLDEST_VERSION:
+        raise Refused(f"it was written for version {version} of the plugin contract, and this "
+                      f"patchbay needs version {OLDEST_VERSION} or later. Install a newer "
+                      "version of the plugin")
     fields = getattr(collector, "settings_fields", None)
-    if fields is not None:
-        try:
-            fields = plugin_settings.check_declaration(fields)
-        except plugin_settings.BadDeclaration as e:
-            raise Refused(str(e)) from None
-        if fields and version < SETTINGS_SINCE:
-            raise Refused(f"it declares settings, so its contract_version must be "
-                          f"{SETTINGS_SINCE} or higher")
+    if fields is None:
+        raise Refused("it has no settings_fields. A plugin that needs no settings has an "
+                      "empty one")
+    try:
+        fields = plugin_settings.check_declaration(fields)
+    except plugin_settings.BadDeclaration as e:
+        raise Refused(str(e)) from None
     check = getattr(collector, "configured", None)
-    if not callable(check) and (not fields or check is not None):
-        raise Refused("it has no configured() method")
+    if check is not None and not callable(check):
+        raise Refused("its configured isn't a method")
     if not callable(getattr(collector, "collect", None)):
         raise Refused("it has no collect() method")
     name = getattr(collector, "name", None)
@@ -146,7 +152,7 @@ def _check_plugin(collector: Collector) -> Declared:
     if kind is not None and kind not in KINDS:
         raise Refused(f"its kind isn't one that patchbay knows: {', '.join(KINDS)}")
     return Declared(collector, name, kind or OTHER, clean_title(getattr(collector, "title", None)),
-                    fields or (), check is not None,
+                    fields, check is not None,
                     callable(getattr(collector, "test_connection", None)))
 
 
@@ -344,11 +350,12 @@ def check_configured(name: str, collector: Collector,
     """Whether a collector is set up, and what its own check raised. A check
     that raises counts as not set up: it must not stop the poll, a page, or
     another collector. The log says so once, until the check works again.
-    A plugin that declares settings is set up once they are complete, and its
-    own check, which it may leave out, runs only then."""
+    A plugin is set up once the settings that it declares are complete, or as
+    soon as it's installed when it declares none. Its own check, which it may
+    leave out, runs only then."""
     known = declaration(collector)
-    if known and known.fields:
-        there = name in (getattr(settings, "plugins", None) or {})
+    if known:
+        there = not known.fields or name in (getattr(settings, "plugins", None) or {})
         if not there or not known.checks:
             _CHECK_LOGGED.discard(name)     # no check runs, so none fails
             return there, None

@@ -430,7 +430,7 @@ def test_everything_reads_the_same_without_the_plugins(install, still, clean_env
     conn = fresh(tmp_path / "test.db")
     network(conn)
     install(ex.ExampleController(), ex.ExampleHypervisor(), ex.ExampleFirewall(),
-            ex.ExampleCable(), ex.ExampleOld())
+            ex.ExampleCable(), ex.ExampleOther())
     poll_installed(conn)
     conn.commit()
     client = TestClient(web.app)
@@ -499,30 +499,30 @@ def test_a_kind_from_a_later_release_reads_as_other(conn):
 
 # --- a plugin without a kind ----------------------------------------------------------
 
-def test_a_plugin_without_a_kind_works_as_before(install, conn):
+def test_a_plugin_without_a_kind_is_other(install, conn):
     network(conn)
     pdb.upsert_device(conn, name="box1.example.net", source="phpipam", vendor="typed by hand")
-    assert install(ex.ExampleOld())[0]["error"] == ""
+    assert install(ex.ExampleOther())[0]["error"] == ""
     poll_installed(conn)
     kinds = source_kinds.read(conn)
-    assert (kinds.kind("example-old"), kinds.title("example-old")) == ("other", "example-old")
+    assert (kinds.kind("example-other"), kinds.title("example-other")) == ("other", "example-other")
     # last in a merge, as before: phpIPAM's vendor wins, and it fills the gap
     box = conn.execute("SELECT * FROM devices WHERE name = 'box1'").fetchone()
-    assert (box["vendor"], box["model"]) == ("typed by hand", "Old 1")
+    assert (box["vendor"], box["model"]) == ("typed by hand", "Other 1")
     # its cable is on the map under its name, and in no tier
     ls = link_sources.read(conn)
-    assert sources_at(conn, "sw1", "1/0/6") == {"example-old"}
-    assert ls.label("example-old") == "example-old"
-    assert "example-old" not in (*ls.stated, *ls.over_inferred_switch, *ls.by_trust)
+    assert sources_at(conn, "sw1", "1/0/6") == {"example-other"}
+    assert ls.label("example-other") == "example-other"
+    assert "example-other" not in (*ls.stated, *ls.over_inferred_switch, *ls.by_trust)
     assert dict(ls.for_map(conn)["MAP_COLORS"]) == {"vspherehint": "--r-hyp", "unifi": "--r-ap"}
 
 
 def test_a_plugin_without_a_kind_still_reports_port_groups(install, conn):
-    class Old(ex.ExampleHypervisor):
-        name, kind, contract_version = "old-virt", None, 1
+    class Other(ex.ExampleHypervisor):
+        name, kind = "other-virt", None
 
     network(conn)
-    install(Old(), ex.ExampleFirewall())
+    install(Other(), ex.ExampleFirewall())
     poll_installed(conn)
     assert conn.execute("SELECT vid FROM port_vlans WHERE device = 'fw1' AND interface = 'em0'"
                         ).fetchone()[0] == 20
@@ -538,7 +538,11 @@ def plugin(**attrs):
     *(({"name": n}, "is a built-in source's") for n in BUILT_IN),
     *(({"name": n}, "lowercase letters") for n in (
         "UniFi", "a b", " plc", "plc\n", "9plc", "-plc", "p_lc", "plç", "a" * 41, "p<c>")),
-    ({"configured": None}, "it has no configured() method"),
+    ({"configured": "x"}, "its configured isn't a method"),
+    ({"settings_fields": None}, "it has no settings_fields. A plugin that needs no settings"),
+    *(({"contract_version": v}, f"it was written for version {v} of the plugin contract, and this "
+       f"patchbay needs version {collectors.OLDEST_VERSION} or later. Install a newer version")
+      for v in (1, 2, 3)),
     ({"collect": "x"}, "it has no collect() method"),
     *(({"name": n}, "means something else") for n in sorted(link_sources.RESERVED)),
     ({"name": "vsphere-hint"}, "means something else"),
@@ -558,6 +562,23 @@ def test_a_plugin_that_must_not_load(install, attrs, why):
     assert why in found[0]["error"] and found[0]["collector"] == ""
     # the built-in sources and the other plugin stay
     assert collectors.all_collectors() == before | {"example-wifi": collectors.all_collectors()["example-wifi"]}
+
+
+def test_a_plugin_from_before_versions_gets_the_message_not_a_crash(install):
+    """It has a name and two methods, and reads its own variables."""
+    class Old:
+        name = "example-old"
+
+        def configured(self, settings):
+            raise AssertionError("never asked")
+        collect = configured
+    assert "written for version 1 of the plugin contract" in install(Old())[0]["error"]
+    assert "example-old" not in collectors.available(load_settings())
+
+
+def test_a_plugin_without_settings_is_polled_once_its_installed(install):
+    install(ex.ExampleCable(), plugin(name="acme", configured=lambda self, settings: False))
+    assert list(collectors.available(load_settings())) == ["example-plc"]
 
 
 def test_every_word_that_patchbay_stores_as_a_source_is_reserved():
@@ -809,6 +830,7 @@ def test_a_built_in_class_under_a_plugins_entry_point_is_checked(install):
     from patchbay.collectors.unifi import UnifiCollector
 
     mine = UnifiCollector()
+    mine.contract_version, mine.settings_fields = collectors.CONTRACT_VERSION, ()
     assert "built-in source's" in install(mine)[0]["error"]
     assert collectors.all_collectors()["unifi"] is not mine
 

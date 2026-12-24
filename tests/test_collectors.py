@@ -1189,6 +1189,26 @@ def test_opnsense_nic_with_no_carrier_reads_down(conn, clean_env, monkeypatch):
     assert rows["igc0"] == "up"
 
 
+@pytest.mark.parametrize("said, stored", [("associated", "up"), ("Active", "up"),
+                                          ("no carrier", "down"), ("wedged", "unknown")])
+def test_a_firewalls_own_status_words_become_ours(conn, clean_env, monkeypatch, said, stored):
+    """A Wi-Fi port says "associated", and any other word must not fail the
+    poll (#717)."""
+    from patchbay.collectors import opnsense
+
+    class Client(_OnsClient):
+        def get(self, url, **kw):
+            r = super().get(url, **kw)
+            if "overview" in url:
+                ports = [{**p, "status": said} for p in r.json()]
+                r.json = lambda: ports
+            return r
+    monkeypatch.setattr(httpx, "Client", Client)
+    opnsense.OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert conn.execute("SELECT oper_status FROM interfaces WHERE name = 'igc0'"
+                        ).fetchone()[0] == stored
+
+
 def test_opnsense_default_route_normalized(conn, clean_env, monkeypatch):
     """'default' is stored as 0.0.0.0/0 — it names the WAN exit interface
     for the routed view; reachability consumers skip /0 themselves."""

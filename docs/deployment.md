@@ -397,10 +397,6 @@ patchbay's.
    Keep `pull_policy: never`. Without it, `docker compose pull` looks for an
    image of that name on Docker Hub, where anyone could publish one.
 
-1. If the plugin's README lists environment variables, put them in
-   [`data/.env`](#patchbays-env-file-dataenv). Most plugins need none: you set them
-   up on **Settings**.
-
 1. Build the image and start it:
 
    ```sh

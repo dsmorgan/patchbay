@@ -49,6 +49,11 @@ def _update_check_on(conn: sqlite3.Connection, settings: Any) -> bool:
     return bool(getattr(settings, "update_check", True))
 
 
+def _has_plugins(conn: sqlite3.Connection, settings: Any) -> bool:
+    from . import collectors
+    return bool(collectors.plugins())
+
+
 def _managed_monitor(conn: sqlite3.Connection, settings: Any) -> bool:
     from . import rotation
     return rotation.available()
@@ -87,6 +92,7 @@ CHECKS: dict[str, review.Check] = {
     "adoptable": _adoptable,
     "default_session_lifetime": _default_session_lifetime,
     "opnsense_source": _opnsense_source,
+    "has_plugins": _has_plugins,
 }
 
 

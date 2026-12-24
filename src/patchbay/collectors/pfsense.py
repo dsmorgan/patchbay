@@ -170,7 +170,7 @@ class PfsenseCollector:
 
             # Oper status: "up" / "no carrier" / "down" → up/down/None
             raw_oper = (live.get("status") or "").lower()
-            if raw_oper == "up":
+            if raw_oper in ("up", "active", "running", "associated"):
                 oper_status = "up"
             elif raw_oper in ("no carrier", "down"):
                 oper_status = "down"
@@ -191,7 +191,7 @@ class PfsenseCollector:
             ip6 = live.get("ipaddrv6") or None
 
             db.upsert_interface(
-                conn, device_id=dev_id, name=iface_id,
+                conn, device_id=dev_id, name=iface_id, source=NAME,
                 oper_status=oper_status,
                 admin_status=admin_status,
                 mac=mac,

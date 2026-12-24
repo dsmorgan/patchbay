@@ -214,3 +214,14 @@ you refresh those files, `docker compose pull` no longer updates MariaDB or Redi
 to get their updates, download `compose.yaml` (or the Podman unit bundle) again when you \
 upgrade, even if **Ops** doesn't ask you to (#515)."""
 applies = "managed_monitor"
+
+[[note]]
+id = "plugin-contract-4"
+release = "0.51.0"
+kind = "outside"
+title = "Collector plugins need a newer version"
+body = """This release changes the contract between patchbay and its collector plugins. A plugin \
+written for an earlier release doesn't load: its data stays, and **Settings > Sources** says \
+why. Install a newer version of each plugin. A plugin no longer reads variables from the env \
+file, so set it up on Settings, under Data sources (#717)."""
+applies = "has_plugins"

@@ -351,22 +351,18 @@ def test_without_sign_in_an_import_sets_a_plugin_up(path, client, use, clean_env
 
 # --- a plugin that declares nothing --------------------------------------------------------
 
-def test_a_plugin_that_declares_nothing_reads_its_own_variables(opened, client, use, clean_env):
-    import os
-
+def test_a_plugin_that_declares_nothing_needs_no_settings(opened, client, use):
     class Plain:
         name, title = "example-plain", "Example Plain"
-
-        def configured(self, settings):
-            return bool(os.environ.get("EXAMPLE_PLAIN_URL"))
+        contract_version, settings_fields = 4, ()
 
         def collect(self, settings, conn):
-            return os.environ["EXAMPLE_PLAIN_URL"]
+            return ""
     use(Plain())
-    clean_env.setenv("EXAMPLE_PLAIN_URL", URL)
     assert "example-plain" in collectors.available(load_settings())
+    assert dict(load_settings().values_for("example-plain")) == {}
     body = client.get("/settings/sources").text
-    assert "its own environment variables" in re.sub(r"\s+", " ", body).replace("reads its", "its")
+    assert "One that isn't in the form needs no settings." in re.sub(r"\s+", " ", body)
     assert '<template data-kind="example-plain"' not in body
     r = client.post("/settings/source", json={"source": "example-plain", "id": None, "inputs": {}})
     assert r.status_code == 400 and "declares no" in r.text
@@ -434,10 +430,9 @@ def test_a_bad_declaration_refuses_the_plugin_with_a_reason(client, use, opened,
     assert why in html.unescape(client.get("/settings/sources").text)
 
 
-def test_a_declaration_needs_the_contract_version_that_has_it(use):
-    (found,) = use(version(A, contract_version=2))
-    assert "contract_version must be 3" in found["error"]
-    assert use(version(A, contract_version=4))[0]["error"].startswith("it needs version 4")
+def test_a_declaration_needs_a_contract_version_that_loads(use):
+    assert "written for version 3 " in use(version(A, contract_version=3))[0]["error"]
+    assert use(version(A, contract_version=5))[0]["error"].startswith("it needs version 5")
 
 
 def test_the_check_of_a_declaration_never_quotes_it():
@@ -696,7 +691,7 @@ import os, sys
 from patchbay.limits import poll_client
 from patchbay.plugin_settings import Address, Secret
 class ExampleIpam:
-    name, title, contract_version = "example-ipam", "Example IPAM", 3
+    name, title, contract_version = "example-ipam", "Example IPAM", 4
     settings_fields = (Address("address", "Address"), Secret("token", "API token"))
     def collect(self, settings, conn): return ""
     def test_connection(self, settings):
