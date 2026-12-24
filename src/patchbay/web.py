@@ -4021,14 +4021,14 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
     settings = _device_settings()
     back = _back(f.get("next"))
     adding = not f.get("do") and not f.get("use")
-    # the one gate to the engine: unless the form's fields agree on a name and an
-    # address that you have seen, the page comes back and nothing is sent (#673)
+    # the one gate to the engine: unless the form says one address, which you gave
+    # or have seen for this device, the page comes back and nothing is sent (#673)
     settled = device_form.settle(f)
     f = settled.form
 
     def refused(status: int, error: str) -> Response:
         return _device_page(request, status, heading="Device not added", back=back,
-                            error=error, **_refill_device(device_form.seeded(f), back))
+                            error=error, **_refill_device(f, back))
 
     if settled.error:
         return refused(400, f"Nothing was saved. {settled.error}")

@@ -145,8 +145,9 @@ connection could read again. Never delete a `-journal` file.
   only `change_devices` and the command line's import change them, and the
   secrets are sealed in `snmp_secrets`, never in an entry.
 - `device_form.py` — what **Add a device**'s form means (#673): `settle` is the one gate
-  to the engine. A form whose main field and **Name** or **Address** disagree is never
-  `ready`, and the page asks which one to use. Add no other path past it.
+  to the engine, by the table in its docstring. A page that asks a question carries no
+  marker, so nothing is sent until someone answers. Add no other path past it, and change the
+  table and the random walk in `tests/test_device_form.py` with it.
 - `name_lookup.py` — DNS lookups that a page asks for (#673): **Add a device**'s
   **Look up** and the neighbors list. Bounded threads and time, a short cache, and
   the addresses that are never offered. The socket calls are in `dns_fallback.py`.

@@ -1,26 +1,59 @@
 """**Add a device**'s form (#673): which name and address it means.
 
-The form can say an address twice: in **Hostname or IP address**, the main
-field, and in **Address**. An SNMP credential, and maybe a login's password, go
-to that address, so one left over from an earlier try must never be sent. One
-rule covers every way to the engine, whoever posts the form (`settle`):
+An SNMP credential, and maybe a login's password, go to the address, and the
+form can say one twice: in **Hostname or IP address**, the main field, and in
+**Address**. `settle` is the one gate to the engine, for every form and any
+direct POST. It draws two kinds of page:
 
-    Only a form whose fields agree is `ready`, and only a `ready` form may
-    go to the engine. When they disagree, or when nobody has checked that they
-    agree, nothing is sent, and the page asks which one to use.
+- A *settled* page shows one address, or none yet, for its main field. It
+  carries both in one marker, `settled`.
+- A *question* carries no marker, and neither does an error while the main
+  field isn't the settled one: what an earlier page said counts no more.
 
-The fields agree when the main field is an address and **Address** is the same
-one, or when it is a hostname, **Name** is that name, and the page that you
-submit already showed that name with its address (`looked`). An empty main
-field says nothing: a neighbor's row has none.
+What a posted form does, by its main field and its **Address** (or the address
+that you picked). "Another" main field is one that the page didn't settle:
 
-`looked`, `filled_name`, and `filled_address` come back with the form: the main
-field that the page answered, and the values that patchbay filled in for it. A
-browser can send anything there. They only decide whether patchbay replaces a
-value by itself or asks about it first, and what goes to the engine is always
-what the form's own fields say.
+    main field           Address                          Add         Look up
+    -------------------  -------------------------------  ----------  --------
+    the settled          as the page showed it            SEND        look
+    hostname             another one: your latest edit    SEND        look [2]
+                         empty                            look        look
+    another hostname     empty, or as the page showed it  look        look
+                         another one                      look [2]    look [2]
+    the settled address  any: the main field follows it   SEND        look
+    another address      empty, that same one, or as the
+                         page showed it                   SEND        look
+                         another one                      ask         ask
+    either settled one   a hostname: the main field
+                         follows it                       look        look
+    any hostname         one typed and another picked     ask         ask
+    empty, or no name
+    or address           any                              error       error
 
-A lookup sends a DNS query and nothing else (name_lookup).
+    SEND  only with a Name, and not one that patchbay filled in for another
+          main field: that is a look.
+    look  ask DNS, and draw a settled page. What DNS gives replaces the address
+          that the page showed.
+    [2]   ask, if DNS doesn't give that address. For the settled hostname, an
+          address stays when DNS gives none at all.
+
+A neighbor's row has no main field: its Address is one, or else its Name, and a
+row without both is looked up, never sent. A main field that you emptied is an
+error, not a row.
+
+So nothing is sent after a question that you didn't answer. A question has no
+marker, so its main field is "another" one, and the only SEND left is for an
+address with which nothing on the form differs. On a question about an address,
+**Address** always differs. An answer (`use`: the hostname or the address that
+is right) draws a settled page, and never sends.
+
+A browser can post any marker, and any `filled_name` (the name that patchbay
+filled in). They only spare the poster a question about the poster's own
+fields: what goes to the engine is always what those say.
+
+**Name** is only what the device is called: another name than the main field's
+is no disagreement, and the page shows it beside the address. A lookup sends a
+DNS query and nothing else (name_lookup).
 """
 
 from __future__ import annotations
@@ -32,8 +65,8 @@ from . import name_lookup
 from .dns_fallback import name_key
 from .settings_store import ipaddress_text
 
-MARKERS = ("looked", "filled_name", "filled_address")
-MAIN, FIELDS, PICK = "main", "fields", "pick"     # the answers to `ask`
+SETTLED, FILLED = "settled", "filled_name"
+MARKERS = (SETTLED, FILLED)
 WANTED = "Enter a hostname, such as core1.example.net, or an IP address."
 ASCII_ONLY = ("patchbay takes a hostname only in ASCII letters. For a name with other letters, "
               "enter its encoded form, which starts with xn--.")
@@ -53,129 +86,105 @@ class Settled:
     @property
     def complete(self) -> bool:
         """Whether you only have to check the form and add the device."""
-        return bool(self.text and self.form["name"] and self.form["address"]) and not self.ask
+        return bool(self.text and self.form["name"] and self.form["address"])
 
 
 def _ip(text: str) -> str | None:
     return ipaddress_text(text.strip("[]"))
 
 
-def _same(a: str, b: str) -> bool:
-    """Whether two main fields are one name or one address."""
-    return (_ip(a) or name_key(a)) == (_ip(b) or name_key(b))
-
-
-def _same_name(a: str, b: str) -> bool:
-    """One name, or one of them without its domain."""
-    a, b = name_key(a), name_key(b)
-    return a == b or a == b.partition(".")[0] or b == a.partition(".")[0]
-
-
-def _at(name: str, address: str) -> str:
-    return f"{name} at {address}" if name and address else name or address
+def _key(text: str) -> str:
+    """A main field as patchbay compares it."""
+    return _ip(text) or name_key(text)
 
 
 def _unusable(text: str) -> str:
-    return WANTED if text.isascii() else ASCII_ONLY
+    if _ip(text):
+        return (f"{_ip(text)} can't be a device's own address: it is a loopback, link-local, "
+                "multicast, or reserved one.")
+    return (WANTED if not text else ASCII_ONLY if not text.isascii() else
+            f"{text[:80]} is neither a hostname nor an IPv4 or IPv6 address.")
+
+
+def _usable(text: str) -> bool:
+    return name_lookup.possible(_ip(text)) if _ip(text) else name_lookup.hostname(text) is not None
+
+
+def _marked(f: Mapping[str, str]) -> dict[str, str]:
+    """The form of a settled page."""
+    return {**f, SETTLED: f"{_key(f['host'])} {f['address'] or f['pick']}"}
+
+
+def _buttons(values: Any) -> list[tuple[str, str]]:
+    return [(v, f"Use {v}") for v in values]
 
 
 def settle(posted: Mapping[str, str]) -> Settled:
-    """What the posted form means: see the rule above. `do=lookup` asks for a
-    look at DNS, and `use` answers an earlier `ask`: neither is ever `ready`,
-    so you see the result before anything is sent."""
-    f = {**{k: "" for k in ("host", "name", "address", "pick", *MARKERS)}, **posted}
-    use, looking = f.pop("use", ""), f.pop("do", "") == "lookup"
-    looking = looking or use in (MAIN, FIELDS, PICK)
-    if _ip(f["address"]):
-        f["address"] = _ip(f["address"])
-    asked = Settled(f)          # an `ask` shows the form as you left it
+    """What the posted form means: see the table above. `do` asks for a look
+    at DNS, and `use` answers a question."""
+    f = {**dict.fromkeys(("host", "name", "address", "pick", *MARKERS), ""), **posted}
+    use, looking = f.pop("use", ""), bool(f.pop("do", ""))
+    mark, f[SETTLED] = f[SETTLED], ""       # until a page settles the form again
+    main, _, last = mark.partition(" ")
+    for k in ("address", "pick"):
+        f[k] = _ip(f[k]) or f[k]
+    if "host" not in posted:                # a neighbor's row
+        looking = looking or not (f["name"] and _ip(f["address"]))
+        f |= {"host": f["address"] or f["name"], "address": _ip(f["address"]) or ""}
+    if use:
+        looking = True
+        f |= {"pick": "", "address": _ip(use) or ""}
+        if not (f["address"] and name_lookup.hostname(f["host"])):
+            f["host"] = use
+    if not f["address"]:
+        f["address"], f["pick"] = f["pick"], ""
+    elif f["pick"] in (f["address"], last):     # the page picked it: Address is later
+        f["pick"] = ""
 
-    if use == FIELDS:
-        host = f["address"] if _ip(f["address"]) else "" if f["address"] else f["name"]
-        f = {**f, "host": host, "pick": "", "filled_name": "", "filled_address": "",
-             "looked": host if _ip(host) else ""}
-    elif use == PICK:
-        f = {**f, "address": f["pick"], "filled_address": f["pick"]}
-        if not f["host"]:
-            f = {**f, "host": f["pick"], "looked": f["pick"]}
-    elif use == MAIN:
-        keep = _ip(f["host"]) and not _ip(f["name"]) and f["name"] != f["filled_name"]
-        f = {**f, "name": f["name"] if keep else "", "address": "", "pick": "",
-             **{m: "" for m in MARKERS}}
+    same = bool(main) and _key(f["host"]) == main       # the settled main field
+    if f["address"] and not _usable(f["address"]):
+        return Settled({**f, SETTLED: mark if same else ""}, error=(
+            _unusable(f["address"]) if _ip(f["address"]) or not f["address"].isascii() else
+            "Address takes an IPv4 or IPv6 address, or a hostname that DNS knows."))
+    # `name`: without one that patchbay filled in for another main field
+    name, old = "" if f["name"] == f[FILLED] else f["name"], ""
+    if not same:
+        if main and f["address"] == last:
+            old, f["address"] = last, ""
+    elif f["address"] in ("", last) or (_ip(f["address"]) and not _ip(f["host"])):
+        name = f["name"]
+    elif _ip(f["address"]):                     # both are addresses: the main field follows
+        f["host"], old = f["address"], last
+    else:                                       # a hostname: looked up as another main field
+        f |= {"host": f["address"], "address": f["pick"], "pick": ""}
+        name, old, same = f["name"], last, False
 
-    # you emptied the main field: the form is about what Name says now
-    host = f["host"] or (f["looked"] and (f["name"] or f["address"]))
-    was = _at(f["name"], f["address"])
-    if f["looked"] and not _same(host, f["looked"]):
-        # another device: what patchbay filled in, or you picked, was for the last one
-        for k in ("name", "address"):
-            if f[k] and f[k] == f[f"filled_{k}"]:
-                f = {**f, k: ""}
-        f = {**f, "pick": "", **{m: "" for m in MARKERS}}
+    if not _usable(f["host"]):
+        return Settled({**f, "name": name}, error=_unusable(f["host"]))
+    if ip := _ip(f["host"]):
+        other = next((a for a in (f["address"], f["pick"]) if a not in ("", ip)), "")
+        if other:
+            return Settled({**f, "address": other, "pick": ""}, choices=_buttons((ip, other)),
+                           ask=f"Hostname or IP address says {ip}, and Address says {other}.")
+        f |= {"host": ip, "name": name, "address": ip, "pick": ""}
+        return _ready(f) if name and not looking else _name_of(f, ip, old)
 
-    if pick := f["pick"]:
-        if not _ip(f["address"]) or f["address"] == f["filled_address"]:
-            f = {**f, "address": pick, "filled_address": pick}
-        elif f["address"] != pick:
-            asked.ask = f"You picked {pick}, and Address says {f['address']}."
-            asked.choices = [(PICK, f"Use {pick}"), (FIELDS, f"Use {f['address']}")]
-            return asked
+    f["name"] = name
+    if same and not looking and name and f["address"] and not f["pick"]:
+        return _ready(f)
+    if _key(f["address"]) == _key(f["host"]):
+        f |= {"address": "", "pick": ""}
+    if same and f["address"] == last:
+        old, f["address"] = last, ""
+    return _addresses_of(f, name_lookup.hostname(f["host"]) or "", old, same, bool(use))
+
+
+def _ready(f: dict[str, str]) -> Settled:
     name, address = f["name"], f["address"]
-    if name and not name.isascii():
-        return Settled(f, error=ASCII_ONLY)
-
-    if not host:
-        if address and not _ip(address):
-            known = name_lookup.hostname(address)
-            if known is None:
-                return Settled(f, error=(
-                    "Address takes an IPv4 or IPv6 address, or a hostname that DNS knows."
-                    if address.isascii() else ASCII_ONLY))
-            if name and not _same_name(name, known):
-                return _address_of(f, known)
-            host, f = known, {**f, "address": ""}
-        elif name and address and not looking:
-            return Settled(f, ready=True)
-        elif not name and not address:
-            return Settled(f, error=WANTED)
-        else:
-            host = name if name and (name_lookup.hostname(name) or not address) else address
-        name, address = f["name"], f["address"]
-    f = {**f, "host": host}
-
-    def ask(text: str, main: str) -> Settled:
-        asked.ask, asked.choices = text, [(MAIN, main), (FIELDS, f"Use {was}")]
-        asked.form = {**asked.form, "host": host}
-        return asked
-
-    if ip := _ip(host):
-        if address and address != ip:
-            return ask(f"Hostname or IP address says {ip}, and Address says {address}.",
-                       f"Use {ip}")
-        if _ip(name) and _ip(name) != ip:
-            # an address as the name can only be this one: there is no other to keep
-            asked.ask = f"Hostname or IP address says {ip}, and Name says {name}."
-            asked.choices = [(MAIN, f"Use {ip}")]
-            return asked
-        f = {**f, "host": ip, "looked": ip, "address": ip, "filled_address": ip}
-        return Settled(f, ready=True) if name and not looking else _name_of(f, ip)
-
-    known = name_lookup.hostname(host)
-    if known is None:
-        return Settled(f, error=_unusable(host))
-    if name and not _same_name(name, known):
-        return ask(f"Hostname or IP address says {known}, and Name says {name}.", f"Use {known}")
-    if address and not _ip(address):
-        other = name_lookup.hostname(address)
-        if other is None or not _same_name(other, known):
-            return ask(f"Hostname or IP address says {known}, and Address says {address}.",
-                       f"Use {known}")
-        address = ""
-    if name and address and f["looked"] and not looking:
-        return Settled(f, ready=True)
-    if not name:
-        f = {**f, "name": known, "filled_name": known}
-    return _addresses_of({**f, "address": address}, known, ask)
+    error = (ASCII_ONLY if not name.isascii() else
+             f"Name says {name}, and the address is {address}. Enter the device's name."
+             if _ip(name) not in (None, address) else "")
+    return Settled(_marked(f), ready=not error, error=error)
 
 
 # --- DNS -----------------------------------------------------------------------------
@@ -211,78 +220,59 @@ def _internet(found: tuple[str, ...]) -> str:
             " One or more are on the internet." if any(map(name_lookup.public, found)) else "")
 
 
-def _name_of(f: dict[str, str], ip: str) -> Settled:
-    """The form for an address: its name from reverse DNS, unless you typed one."""
+def _said(f: Mapping[str, str], name: str, old: str) -> str:
+    """What else you should notice: another address than before, and a name of
+    yours beside the `name` that was looked up or found."""
+    return ((f" The address was {old} before." if old and old != f["address"] else "")
+            + (f" The name here is still yours, {f['name']}."
+               if f["name"] and name and name_key(f["name"]) != name_key(name) else ""))
+
+
+def _name_of(f: dict[str, str], ip: str, old: str) -> Settled:
+    """The page for an address: its name from reverse DNS, unless you typed one."""
     found, why = _look_up(lambda: name_lookup.name_of(ip, fresh=True))
-    name = f["name"] if f["name"] != f["filled_name"] else ""
-    if found and not name:
-        f = {**f, "name": found, "filled_name": found}
+    if found and (f["name"] in ("", f[FILLED]) or _ip(f["name"])):
+        f = {**f, "name": found, FILLED: found}
         text = f"Reverse DNS names {ip} {found}, and that name leads back to it."
     elif found:
-        text = (f"Reverse DNS names {ip} {found}." if _same_name(found, name) else
-                f"Reverse DNS names {ip} {found}. The name here is still yours, {name}.")
-    elif f["name"]:
-        text = f"The address is {ip}. " + (why or "DNS has no name for it that leads back to it.")
+        text = f"Reverse DNS names {ip} {found}."
     else:
-        text = (why or f"DNS has no name for {ip} that leads back to it.") + " Enter a name."
-    return Settled(f, text=text, warn=bool(why) or not f["name"])
+        text = f"The address is {ip}. " + (why or "DNS has no name for it that leads back to it.")
+    text += _said(f, found or "", old) + ("" if f["name"] else " Enter a name.")
+    return Settled(_marked(f), text=text, warn=bool(why) or not f["name"])
 
 
-def _addresses_of(f: dict[str, str], name: str, ask: Any) -> Settled:
-    """The form for a hostname. An address that you typed stays only while
-    nothing else was looked up since, or when DNS gives it too."""
-    answer, why = _find(name)
-    found = answer.addresses if answer else ()
-    # yours: you typed it, or picked it from the last answer
-    yours = f["address"] != f["filled_address"] or f["address"] == f["pick"]
-    typed = f["address"] if yours else ""
-    seen = bool(f["looked"])        # the page showed this address with this name
-    f = {**f, "looked": f["host"]}
-    if typed and typed not in found and (found or not seen):
-        says = (f"DNS gives {' and '.join(found[:2])}{' and more' if len(found) > 2 else ''} for "
-                f"{name}" if found else why.rstrip("."))
-        return ask(f"{says}, and Address says {typed}.",
-                   f"Use {found[0]}" if len(found) == 1 else
-                   "Pick one of DNS's" if found else f"Enter another address for {name}")
-    if typed:
-        text = (f"DNS gives {typed} for {name}." if found else
-                f"{why} The address here is still yours, {typed}.")
-        return Settled(f, text=text + _internet((typed,) if found else ()), warn=not found)
-    if len(found) == 1:
-        f = {**f, "address": found[0], "filled_address": found[0]}
-        internet = _internet(found)
-        return Settled(f, text=f"DNS gives {found[0]} for {name}.{internet}", warn=bool(internet))
-    if answer is None and f["address"]:     # the last answer stands
-        return Settled(f, text=f"{why} The address here is from an earlier lookup.", warn=True)
-    f = {**f, "address": "", "filled_address": "", "pick": ""}
-    if found:
-        return Settled(f, text=f"DNS gives several addresses for {name}. Pick one.{_internet(found)}",
-                       picks=list(found), warn=bool(_internet(found)))
-    again = " Try again, or enter" if answer is None else " Enter"
-    return Settled(f, text=f"{why}{again} its IP address.", warn=True)
-
-
-def _address_of(f: dict[str, str], known: str) -> Settled:
-    """The form for a hostname in **Address** with another name in **Name**:
-    that name stays, and the address becomes the hostname's."""
+def _addresses_of(f: dict[str, str], known: str, old: str, same: bool, answered: bool) -> Settled:
+    """The page for a hostname. `old` is the address that the last page showed.
+    `answered`: you said that the form's address is right, whatever DNS says."""
     answer, why = _find(known)
     found = answer.addresses if answer else ()
-    if len(found) == 1:
-        f = {**f, "host": found[0], "looked": found[0], "address": found[0],
-             "filled_address": found[0]}
-        return Settled(f, text=f"DNS gives {found[0]} for {known}.{_internet(found)}",
-                       warn=bool(_internet(found)))
-    if found:
-        return Settled(f, text=f"DNS gives several addresses for {known}. Pick one."
-                               f"{_internet(found)}", picks=list(found))
-    return Settled(f, text=f"{why} Address takes an IP address: enter it.", warn=True)
-
-
-def seeded(f: Mapping[str, str]) -> dict[str, str]:
-    """The form of a refused add, for the page that shows it again. A
-    neighbor's row has no main field: its address goes there, marked as filled
-    in, so a corrected address in the main field replaces it."""
-    address = _ip(f.get("address", ""))
-    if f.get("host") or not address:
-        return dict(f)
-    return {**f, "host": address, "looked": address, "filled_address": address}
+    if not f["name"]:
+        f = {**f, "name": known, FILLED: known}
+    given, pick = f["address"], f["pick"]
+    if pick and (same or pick in found):
+        return Settled(f, ask=f"You picked {pick}, and Address says {given}.",
+                       choices=_buttons((pick, given)), picks=list(dict.fromkeys((*found, pick))))
+    f = {**f, "pick": ""}
+    says = (f"DNS gives {' and '.join(found[:2])}{' and more' if len(found) > 2 else ''} for "
+            f"{known}." if found else why)
+    if given and given not in found and not (answered or (same and not found)):
+        return Settled(f, ask=f"{says.rstrip('.')}, and Address says {given}.", choices=(
+            _buttons((*found, given)) if found else
+            [*_buttons((given,)), (known, "Enter another address")]))
+    if not given and not found and same:    # nothing to replace the last page's
+        given = old
+    if not given and len(found) > 1:
+        f |= {"address": "", "pick": old if old in found else ""}
+        return Settled(_marked(f), picks=list(found), warn=bool(_internet(found)), text=(
+            f"DNS gives several addresses for {known}. Pick one.{_internet(found)}"
+            f"{_said(f, known, '')}"))
+    f["address"] = given or "".join(found)
+    if not f["address"]:
+        again = " Try again, or enter" if answer is None else " Enter"
+        return Settled(_marked(f), text=f"{why}{again} its IP address.", warn=True)
+    text = (f"DNS gives {f['address']} for {known}." if f["address"] in found else
+            f"{says} The address here is still {f['address']}.")
+    internet = _internet((f["address"],))
+    return Settled(_marked(f), text=text + internet + _said(f, known, old),
+                   warn=bool(internet) or f["address"] not in found)

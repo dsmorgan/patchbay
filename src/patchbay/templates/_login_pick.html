@@ -3,7 +3,7 @@
    hidden and disabled, so nothing is posted from them. Without a script, they are right for the
    login that the form first shows, and a refused save shows the form again with the picked one's.
    L: login_view.page. boxes: what to say and ask for each login. picked: a login's name, L.new,
-   or "" for none. t: what was typed before a refused save. #}
+   or "" for none. t: what was typed before a refused save, and `focus`, the field to start in. #}
 {% macro login_pick(L, boxes, picked, model, list, t={}) %}
 {% set now = boxes.get(picked, {}) %}
 {% set asks = ("name password optional" if picked == L.new else now.asks or "").split(" ") %}
@@ -23,7 +23,7 @@
   <label class="in">User name <input name="login_user" autocomplete="off" spellcheck="false" value="{{ t.login_user }}"{{ off("name") }}></label>
 </div>
 <div class="ins" {{ box("password") }}>
-  <label class="in">Password <input type="password" name="password" autocomplete="new-password" spellcheck="false"{{ off("password") }}></label>
+  <label class="in">Password <input type="password" name="password" autocomplete="new-password" spellcheck="false"{{ off("password") }}{{ " autofocus" if t.focus == "password" }}></label>
   <label class="in" {{ box("enable optional") }}><span>Enable password<span {{ box("optional") }}> (optional)</span></span>
     <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ off("enable optional") }}></label>
 </div>
