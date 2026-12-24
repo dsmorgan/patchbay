@@ -369,8 +369,6 @@ def test_with_sign_in_off_nothing_is_adopted(engine, clean_env):
 # --- Ops -----------------------------------------------------------------------------------
 
 def test_the_ops_note_applies_only_where_there_is_something_to_adopt(engine, clean_env):
-    note = next(n for n in upgrade_notes.load() if n["id"] == "adopt-devices")
-    assert note["release"] == "0.38.0" and note["applies"] == "adoptable"
     check = upgrade_notes.CHECKS["adoptable"]
     settings = load_settings()
     with db.connect(settings.db_path) as c:
@@ -381,8 +379,9 @@ def test_the_ops_note_applies_only_where_there_is_something_to_adopt(engine, cle
     with db.connect(settings.db_path) as c:
         db.init(c)
         assert check(c, settings) is True
-        review.add(c, "upgrade-note:adopt-devices", "decide", note["title"], note["body"],
-                   release="0.38.0", applies="adoptable")
+        # as 0.38.0 to 0.48.0 stored it
+        review.add(c, "upgrade-note:adopt-devices", "decide",
+                   "Adopt your devices into patchbay's list?", "b", "0.38.0", "adoptable")
         item = review.active(c, settings, upgrade_notes.CHECKS)[-1]
         assert item["key"] == "upgrade-note:adopt-devices"
         assert review.dismiss(c, item["id"])        # final: never added again

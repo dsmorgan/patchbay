@@ -84,6 +84,9 @@ def _opnsense_source(conn: sqlite3.Connection, settings: Any) -> bool:
 
 
 # Named checks that notes can use. A check answers: does this note apply here?
+# All but has_plugins belong to notes up to 0.49.0, which no longer ship. They
+# stay for the items that those releases stored: without its check, an item that
+# doesn't apply would show up on Ops (#441).
 CHECKS: dict[str, review.Check] = {
     "update_check_on": _update_check_on,
     "managed_monitor": _managed_monitor,

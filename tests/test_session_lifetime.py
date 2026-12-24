@@ -451,5 +451,3 @@ def test_the_upgrade_note_applies_where_the_default_changed(clean_env):
     assert check(None, load_settings())
     clean_env.setenv("PATCHBAY_SESSION_HOURS", "12")
     assert not check(None, load_settings())
-    notes = {n["id"]: n for n in upgrade_notes.load()}
-    assert notes["session-lifetime"]["release"] == "0.44.0"

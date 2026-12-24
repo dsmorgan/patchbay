@@ -1,7 +1,7 @@
 """Port-counter canaries (issue #64, ADR-0003 Decision 5): the baseline
 math, the floor, the multiplier, warm-up, hysteresis held through the open
-alert, `for` 2 through the engine, inhibition by a down device, and the
-rate_history migration. Every sample here is synthetic."""
+alert, `for` 2 through the engine, and inhibition by a down device. Every
+sample here is synthetic."""
 
 from __future__ import annotations
 
