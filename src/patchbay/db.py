@@ -1030,11 +1030,7 @@ def init(conn: sqlite3.Connection) -> None:
     for col in ("cpus", "mem_bytes"):  # #44: hypervisor mini-specs
         if col not in cols:
             conn.execute(f"ALTER TABLE devices ADD COLUMN {col} INTEGER")
-    if "role_guess" not in cols:  # #681: until then, LibreNMS gave these three alone
-        conn.execute("ALTER TABLE devices ADD COLUMN role_guess INTEGER")
-        conn.execute("UPDATE devices SET role_guess = 1 WHERE "
-                     "(os IN ('ironware', 'netgear') AND role = 'switch') "
-                     "OR (os = 'freebsd' AND role = 'firewall')")
+    _mark_guessed_roles(conn)
     icols = {r[1] for r in conn.execute("PRAGMA table_info(interfaces)")}
     for col in ("in_bps", "out_bps"):
         if col not in icols:
@@ -1125,6 +1121,31 @@ def init(conn: sqlite3.Connection) -> None:
     _reredact_config_revisions(conn)
     upgrade_notes.on_migrated(conn, came_from)
     release.record(conn)   # last: only a database that migrated has a record (#324)
+
+
+def _mark_guessed_roles(conn: sqlite3.Connection) -> None:
+    """Add devices.role_guess to a database from before it (#681), and mark
+    the roles that were only worked out: until then, LibreNMS gave these three
+    alone. The column and the marks land in one transaction, as in
+    _mark_lent_hostnames: without its mark, a worked-out role counts as stated."""
+    def missing() -> bool:
+        return "role_guess" not in {r[1] for r in conn.execute("PRAGMA table_info(devices)")}
+
+    if not missing():
+        return
+    if conn.in_transaction:   # as executescript would: never nest
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if missing():   # another process may have finished it first
+            conn.execute("ALTER TABLE devices ADD COLUMN role_guess INTEGER")
+            conn.execute("UPDATE devices SET role_guess = 1 WHERE "
+                         "(os IN ('ironware', 'netgear') AND role = 'switch') "
+                         "OR (os = 'freebsd' AND role = 'firewall')")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 # who wrote every row of a table from before it had a source column (#643)
