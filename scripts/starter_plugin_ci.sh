@@ -99,11 +99,13 @@ mkdir -p "$work/plugins"
 if [ "$engine" = docker ]; then
     docker run --rm --user "$(id -u):$(id -g)" \
         -v "$plugin:/src:ro" -v "$work/plugins:/out" \
-        --entrypoint uv "ghcr.io/dsmorgan/patchbay:$tag" build --no-cache --wheel -o /out /src
+        --entrypoint sh "ghcr.io/dsmorgan/patchbay:$tag" \
+        -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
 else
-    podman run --rm --user "$(id -u):$(id -g)" \
+    podman run --rm --userns=keep-id \
         -v "$plugin:/src:ro,z" -v "$work/plugins:/out:z" \
-        --entrypoint uv "ghcr.io/dsmorgan/patchbay:$tag" build --no-cache --wheel -o /out /src
+        --entrypoint sh "ghcr.io/dsmorgan/patchbay:$tag" \
+        -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
 fi
 ls "$work/plugins"/*.whl > /dev/null || fail "no wheel built from the plugin folder"
 cp "$plugin/made_up_server.py" "$work/plugins/made_up_server.py"
@@ -202,8 +204,17 @@ done
 has /topology starter-ap2 || fail "the map lacks starter-ap2"
 has /clients starter-laptop || fail "the clients page lacks starter-laptop"
 step "a command run with exec sees the plugin too"
-answer=$(in_web patchbay poll --source starter 2>&1) || fail "$(hide <<< "$answer")"
+set +e
+answer=$(in_web patchbay poll --source starter 2>&1)
+rc=$?
+set -e
+echo "poll exit code: $rc"
+echo "$answer"
 keep "$answer"
+diag=$(in_web python -c 'import sys; from importlib.metadata import entry_points; from patchbay.collectors import all_collectors; print("sys.path =", sys.path); print("collectors =", sorted(all_collectors())); print("entry points =", sorted(e.name for e in entry_points(group="patchbay.collectors")))' 2>&1) || true
+echo "$diag"
+keep "$diag"
+[ "$rc" -eq 0 ] || fail "exec poll exited $rc: $(hide <<< "$answer")"
 grep -q '3 devices, 2 clients' <<< "$answer" \
     || fail "exec didn't see the plugin: $(hide <<< "$answer")"
 if [ "$engine" = docker ]; then
