@@ -245,12 +245,16 @@ here, and everything on these screens is on Settings too.</p>
 </section>
 
 <section class="set" id="backups" aria-labelledby="h-backups">
-  <h3 id="h-backups">Scheduled backups</h3>
-  <p class="help">The poller backs up the database once a day into
+  <h3 id="h-backups">Back up what you set up</h3>
+  {% include "_backup_now.html" %}
+  <h4>Scheduled backups</h4>
+  <p class="help">The poller also backs up the database once a day into
     <span class="mono">{{ backup_dir }}</span> in the container: the <span class="mono">backups</span>
     folder of the data volume{% if not under_podman() %} (or of the folder that <span class="mono">PATCHBAY_DATA</span> names){% endif %}. Copy
     them off the host from time to time, apart from the key file.</p>
   {% if backup_item %}{{ value_form(backup_item, editable) }}{% endif %}
+  {# the last scheduled one can be the first poll's, from before anything was set up #}
+  {% set hide_last = not (backups is defined and backups.tried and not backups.ok) %}
   {% include "_backups_status.html" %}
 </section>
 {% endif %}

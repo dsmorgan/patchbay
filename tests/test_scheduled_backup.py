@@ -276,7 +276,7 @@ def test_settings_says_when_the_last_backup_ran_and_how_big_it_was(settings):
 
     real_run(settings, at(4))
     page = TestClient(web.app).get("/settings/backups").text
-    assert "Last backup" in page and stored(settings)["name"] in page
+    assert "Last scheduled backup" in page and stored(settings)["name"] in page
     assert human_size(stored(settings)["size"]) in page and "Backs up every day at" in page
     assert "every day at" in page and "03:00" in page
 

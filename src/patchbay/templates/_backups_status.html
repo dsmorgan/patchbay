@@ -8,13 +8,13 @@
     <p>Backs up every day at <span class="mono">{{ backups.at }}</span> {{ local_zone() }}, keeping
       {% if backups.keep == 0 %}every one{% else %}the newest {{ backups.keep }}{% endif %}.</p>
     {% endif %}
-    {% if backups.tried and backups.ok %}
-    <p>Last backup: <span class="mono">{{ backups.name }}</span>, {{ backups.size | size }},
+    {% if hide_last %}
+    {% elif backups.tried and backups.ok %}
+    <p>Last scheduled backup: <span class="mono">{{ backups.name }}</span>, {{ backups.size | size }},
       {{ backups.ago_text }} ago.</p>
     {% elif backups.tried %}
-    <p class="warn">⚠ The last backup failed {{ backups.ago_text }} ago: {{ backups.error }}</p>
+    <p class="warn">⚠ The last scheduled backup failed {{ backups.ago_text }} ago: {{ backups.error }}</p>
     {% elif backups.mode == "on" %}
     <p>No scheduled backup has run yet.</p>
     {% endif %}
-    {% if not hide_download %}{% include "_backups_download.html" %}{% endif %}
   </div>

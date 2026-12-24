@@ -2448,6 +2448,37 @@ def _backups_view(conn: sqlite3.Connection, settings, env) -> dict:
             "count": len(scheduled_backup.downloadable(premigrate.backup_dir(settings.db_path)))}
 
 
+BACKUP_KINDS = {"scheduled": "scheduled", "on-demand": "Back up now",
+                "upgrade": "before an upgrade", "manual": "patchbay backup"}
+# what Back up now came to, by the word in `?backup=` (scheduled_backup.Refused)
+BACKUP_NOTES = {
+    "running": "A backup is already running. Reload this page in a moment to see it.",
+    "full": "patchbay made no backup: the disk that holds its data folder is full, or almost full. "
+            "Free some space, then try again.",
+    "folder": "patchbay made no backup: it can't write to the backups folder. Check the folder's "
+              "owner and permissions, then try again.",
+    "shared": "patchbay made no backup: the backups folder is inside the folder that snapshots "
+              "are delivered to, which a sync client reads. Move one of them.",
+    "settings": "patchbay made no backup: it can't read its settings. Try again in a minute.",
+    "busy": "patchbay made no backup: the database was busy. Try again in a minute.",
+    "failed": "patchbay made no backup. The web service's log says why.",
+}
+
+
+def _backup_now_view(conn: sqlite3.Connection, settings, env, asked: str | None) -> dict:
+    """**Back up now** on Ops and on setup's last screen (#698): the newest
+    backup, what it holds of the changes so far, and how the last try went."""
+    folder = premigrate.backup_dir(settings.db_path)
+    newest = next(iter(scheduled_backup.downloadable(folder)), None)
+    if newest:
+        newest.update(kind_text=BACKUP_KINDS[newest["kind"]], when=local_time(newest["mtime"]),
+                      ago=human_age(max(0, round((time.time() - newest["mtime"]) / 60))),
+                      holds=scheduled_backup.holds(conn, folder, newest["name"]))
+    return {"signed_in": sources.signed_in(env), "newest": newest, "dir": folder,
+            "mode": scheduled_backup.mode(conn, settings), "problem": BACKUP_NOTES.get(asked or ""),
+            "made": asked == "done" and bool(newest) and newest["kind"] == "on-demand"}
+
+
 def _share_view(settings, env) -> dict:
     """The Snapshots section's note on delivery (#342): what sets the
     folder, and whether the share exists."""
@@ -2670,6 +2701,12 @@ def _older_tries(view: Mapping[str, Any]) -> list[str]:
                 else db.now() - written < 120)]
 
 
+def _wizard_backup(request: Request, settings, env) -> dict | None:
+    with contextlib.suppress(sqlite3.Error), db.connect(settings.db_path) as conn:
+        return _backup_now_view(conn, settings, env, request.query_params.get("backup"))
+    return None
+
+
 def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Response:
     """A setup screen. `extra` says what a form on it came to (#677): `part`,
     the step that it belongs to ("snmp", "switch", or "login"), `error` or
@@ -2699,6 +2736,7 @@ def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Res
         backup_item=next((v for v in backups_group["items"] if v["name"] == "backup_schedule"),
                          None) if backups_group else None,
         backup_dir=premigrate.backup_dir(settings.db_path), key=_key_file_view(env),
+        backup_now=_wizard_backup(request, settings, env) if step == "finish" else None,
         poll_minutes=max(1, round(settings.poll_interval / 60)),
         added=_added(view, request.query_params.get("added")),
         setup_said=request.query_params.get("saved"), **extra)
@@ -2888,6 +2926,7 @@ def ops(request: Request):
     pin_panel = None
     update = None
     backup = None
+    backup_now = None
     review_items: list = []
     conn = None
     try:
@@ -2896,6 +2935,8 @@ def ops(request: Request):
         conn.commit()   # init may have added review items for this upgrade
         update = update_check.view(conn, settings)
         backup = _backup_ago(scheduled_backup.view(conn, settings))
+        backup_now = _backup_now_view(conn, settings, environment(),
+                                      request.query_params.get("backup"))
         if managed.offer(conn, settings):
             conn.commit()
         review_items = _review_editable(
@@ -2954,6 +2995,7 @@ def ops(request: Request):
         "engine_db": rotation.db_refused(),
         "rotation_note": ROTATION_NOTES.get(request.query_params.get("rotated", "")),
         "backup": backup,
+        "backup_now": backup_now,
         "review_items": review_items,
         # open UI + any Host accepted: a web page the operator visits can
         # rebind its own name to this address and drive the UI
@@ -2979,15 +3021,41 @@ def _backup_same_site(request: Request) -> None:
 @app.get("/backups", response_class=HTMLResponse)
 def backups_page(request: Request, _: None = Depends(_backup_download_gate)):
     settings = load_settings(read_db=False)
-    found = scheduled_backup.downloadable(premigrate.backup_dir(settings.db_path))
+    folder = premigrate.backup_dir(settings.db_path)
+    found = scheduled_backup.downloadable(folder)
+    with contextlib.suppress(sqlite3.Error), db.connect(settings.db_path) as conn:
+        for b in found:
+            b["early"] = scheduled_backup.holds(conn, folder, b["name"]) == "none"
     secure = auth.served_over_https(request, settings)
     response = templates.TemplateResponse(request, "backups.html", {
         "backups": [{**b, "when": local_time(b["mtime"]),
-                     "kind_text": {"scheduled": "scheduled", "upgrade": "before an upgrade",
-                                   "manual": "patchbay backup"}[b["kind"]]} for b in found],
+                     "kind_text": BACKUP_KINDS[b["kind"]]} for b in found],
         "secure": secure, "key_file": key_file(environment())})
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+def _backup_now_gate(request: Request) -> None:
+    """The download's rule, and a form of this site: the file holds secrets,
+    and each one takes room on the disk."""
+    if not sources.signed_in(environment()):
+        raise HTTPException(403, "Sign-in is off, so patchbay makes no backup from here. Run "
+                                 "patchbay backup on the host instead.")
+    if not auth.same_site(request):
+        raise HTTPException(403, "The request doesn't say where it came from.")
+
+
+@app.post("/backups/now")
+def backups_now(_: None = Depends(_backup_now_gate), f: dict[str, str] = Depends(_form)):
+    """**Back up now** (#698), then back to Ops or to setup's last screen. A
+    plain `def`: other pages answer from other threads while it runs."""
+    try:
+        scheduled_backup.take_now(load_settings())
+        how = "done"
+    except scheduled_backup.Refused as e:
+        how = e.why
+    last = wizard.path("finish")
+    return _see(f"{last if f.get('next') == last else '/ops'}?backup={how}#backups")
 
 
 @app.get("/backups/download")
