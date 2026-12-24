@@ -21,7 +21,7 @@ from urllib.parse import quote
 import httpx
 
 from . import (attention, config_backup, db, managed as eng, plugin_settings as declared, settings_store as store,
-               source_kinds, sources as src)
+               source_kinds, sources as src, wizard)
 from .collectors import all_collectors, check_configured, plugins as found_plugins, tests_itself
 from .source_kinds import title_of
 from .config import Settings
@@ -585,12 +585,22 @@ ROLES = (
 )
 
 
-def offers(kinds: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def offers(kinds: Iterable[Mapping[str, Any]], stack_monitor: bool = True) -> list[dict[str, Any]]:
     """What setup offers to add, by what it is: each role with the products
-    that patchbay supports and that aren't set up yet (#679)."""
+    that patchbay supports and that aren't set up yet (#679). When the stack
+    runs no monitoring engine, the map comes from your LibreNMS, so its role
+    leads (#727)."""
     left = [k for k in kinds if not k["here"]]
-    return [{"title": title, "adds": adds, "kinds": mine} for kind, title, adds in ROLES
-            if (mine := [k for k in left if k["kind"] == kind])]
+    found = [{"title": title, "adds": adds, "kinds": mine} for kind, title, adds in ROLES
+             if (mine := [k for k in left if k["kind"] == kind])]
+    if not stack_monitor:
+        for offer in found:
+            if any(k["name"] == "librenms" for k in offer["kinds"]):
+                offer["adds"] = "Your LibreNMS gives patchbay your switches, ports, and links. Start here."
+                found.remove(offer)
+                found.insert(0, offer)
+                break
+    return found
 
 
 def _go_on(without: tuple[str, ...], run: set[str], env: Mapping[str, str]) -> str:
@@ -701,7 +711,8 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     return {
         "plugins": plugs,
         # not what the stack's own engines do, also while one of them is still starting
-        "offers": offers(k for k in kinds if k["name"] not in {m.source for m in settings.managed}),
+        "offers": offers((k for k in kinds if k["name"] not in {m.source for m in settings.managed}),
+                         wizard.runs_monitor(settings)),
         "managed": [{"role": m.role, "title": m.title, "engine": SOURCES[m.source].title,
                      "address": m.address, "state": m.state, "why": m.why,
                      "typed": m.typed, "starting": m.starting, "poll": polls.get(m.source),

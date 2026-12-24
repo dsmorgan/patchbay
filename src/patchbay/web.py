@@ -2793,6 +2793,7 @@ def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Res
         seen=_screens_done(state, view), runs=state.runs or "switches",
         # only an engine that the stack runs can take a switch
         asks=step == order[0] and wizard.runs_monitor(settings),
+        stack_monitor=wizard.runs_monitor(settings),
         devices_href="#devices", wizard_base=wizard.BASE,
         monitor=next((m for m in settings.managed if m.role == "monitor"), None),
         backup_item=next((v for v in backups_group["items"] if v["name"] == "backup_schedule"),
@@ -2912,8 +2913,9 @@ def wizard_poll(request: Request, _: None = Depends(_wizard_session)):
 @app.post(wizard.BASE + "/{step}")
 def wizard_move(request: Request, step: str, _: None = Depends(_wizard_session),
                 f: dict[str, str] = Depends(_form)):
-    """Go on from a screen (`go`: next or finish), or skip it. Finishing
-    takes the confirmation that you saved the key file, once there is one."""
+    """Go on from a screen (`go`: next or finish), or leave the last one for
+    now (skip). Finishing takes the confirmation that you saved the key file,
+    once there is one."""
     if step not in wizard.STEPS:
         raise HTTPException(404, "There is no such setup screen.")
     _wizard_post(request)
@@ -2925,12 +2927,12 @@ def wizard_move(request: Request, step: str, _: None = Depends(_wizard_session),
     if go not in ("next", "skip", "finish") or step not in order:
         raise HTTPException(400, "That isn't a step of the setup.")
     # a switch or device that was looked up or refused, and no script asked
-    if step in wizard.DEVICE_STEPS and go != "skip" and f.get("unsaved"):
+    if step in wizard.DEVICE_STEPS and f.get("unsaved"):
         typed = {k: f.get(k, "") for k in ("host", "name", "address", "snmp", "neighbor",
                                           "neighbor_name")}
         return _wizard_page(request, step, typed=typed, part="switch", unsaved_go=go)
     # the controller's form isn't saved, and no script asked (#700)
-    if step == "controller" and go != "skip" and f.get("unsaved"):
+    if step == "controller" and f.get("unsaved"):
         typed = {k: f[k] for k in ("address", "site", "verify", "ca_file", "user") if k in f}
         typed["address"] = sources.split_login(typed.get("address", ""))[0]
         return _wizard_page(request, step, typed=typed, unsaved_go=go, retype="retype" in f)

@@ -59,7 +59,7 @@ here, and everything on these screens is on Settings too.</p>
   {% if waits %}
   {% call box("The monitoring engine is still starting" if monitor.starting else "patchbay can't reach the monitoring engine", "monitorwaiting", "--line" if monitor.starting else "--warn") %}
     <p>{% if monitor.starting %}On a new install that takes a few minutes. You can add a switch once it is up.{% elif monitor.why %}{{ monitor.why[:1] | upper }}{{ monitor.why[1:] }}. <a href="/ops">Ops</a> shows how it stands.{% endif %}
-    {% if monitor.starting %}This page shows it by itself. Without JavaScript, reload it.{% else %}Reload this page in a minute.{% endif %}</p>
+    {% if monitor.starting %}This page shows it by itself.<noscript> Without JavaScript, reload it.</noscript>{% else %}Reload this page in a minute.{% endif %}</p>
   {% endcall %}
   {% elif not dv.signed_in %}
   {% call box("Read-only while sign-in is off", "devicessignin", "--line") %}
@@ -186,11 +186,15 @@ here, and everything on these screens is on Settings too.</p>
 </section>
 
 {% elif step == "neighbors" %}
-{% if dv.devices %}
+{# nothing to list yet, and a poll can change that: the page then polls by itself (#727) #}
+{% set awaited = dv.devices and not neighbor_list.shown and neighbor_list.empty in ("unread", "silent")
+   and not dv.starting %}
+{% if awaited %}
 <p class="help">patchbay lists these once the monitoring engine has read your device and patchbay has
-  polled it: usually within {{ poll_minutes + 10 }} minutes of the add. You don't have to wait for the list:
+  polled it: usually within a few minutes of the add. You don't have to wait for the list:
   go on, and come back to it from Settings.</p>
-{% else %}
+<p class="help" role="status" id="looking" hidden>patchbay is looking for neighbors, and shows them here by itself.</p>
+{% elif not dv.devices %}
 <p class="help">You haven't added a switch yet. patchbay lists the devices that your switches hear:
   <a href="{{ wizard_base }}/device">add your first switch</a>, or go on.</p>
 {% endif %}
@@ -256,11 +260,11 @@ here, and everything on these screens is on Settings too.</p>
   <h3 id="h-backups">Back up what you set up</h3>
   {% include "_backup_now.html" %}
   <h4>Scheduled backups</h4>
-  <p class="help">The poller also backs up the database once a day into
-    <span class="mono">{{ backup_dir }}</span> in the container: the <span class="mono">backups</span>
-    folder of the data volume{% if not under_podman() %} (or of the folder that <span class="mono">PATCHBAY_DATA</span> names){% endif %}. Copy
-    them off the host from time to time, apart from the key file.</p>
   {% if backup_item %}{{ value_form(backup_item, editable) }}{% endif %}
+  <p class="help">Scheduled backups are in <span class="mono">{{ backup_dir }}</span> in the container: the
+    <span class="mono">backups</span> folder of the data volume{% if not under_podman() %} (or of the folder
+    that <span class="mono">PATCHBAY_DATA</span> names){% endif %}. Copy them off the host from time to time,
+    apart from the key file.</p>
   {# the last scheduled one can be the first poll's, from before anything was set up #}
   {% set hide_last = not (backups is defined and backups.tried and not backups.ok) %}
   {% include "_backups_status.html" %}
@@ -300,7 +304,6 @@ here, and everything on these screens is on Settings too.</p>
   <button type="submit" class="lk" name="go" value="skip" formnovalidate>Skip for now</button>
   {% else %}
   <button type="submit" class="go" name="go" value="next">{% if unsaved_go %}Next without {{ without }}{% else %}Next: {{ titles[order[order.index(step) + 1]][0] | lower }}{{ titles[order[order.index(step) + 1]][1:] }}{% endif %}</button>
-  <button type="submit" class="lk" name="go" value="skip">Skip this screen</button>
   {% endif %}
   <button type="submit" class="lk" formaction="{{ wizard_base }}/dismiss" formnovalidate>Stop offering setup</button>
 </form>
@@ -384,6 +387,42 @@ here, and everything on these screens is on Settings too.</p>
         location.replace(location.pathname);
     } catch (e) { /* the next one tries again */ }
   }, 10000);
+})();
+</script>
+{% endif %}
+{% if step == "neighbors" and awaited %}
+<script>
+// Poll now, by itself, until the list has something or it has tried for about 10 minutes (#727). It
+// is the button's POST, one at a time: a plain GET never polls
+(() => {
+  const form = document.querySelector("form.wpoll"), button = form.querySelector("button");
+  const line = document.getElementById("looking");
+  let left = 20;
+  line.hidden = false;
+  async function look() {
+    if (document.hidden) return setTimeout(look, 30000);
+    left--;
+    button.disabled = true;
+    let got;
+    try {
+      const r = await fetch(form.action, {method: "POST", cache: "no-store"});
+      if (r.ok) got = new DOMParser().parseFromString(await r.text(), "text/html");
+    } catch (e) { /* the next one tries again */ }
+    button.disabled = false;
+    // another page: setup is finished, or you are signed out
+    if (got && !got.querySelector("#neighbors")) { line.hidden = true; return; }
+    if (got?.querySelector("#neighbors .nbs")) {
+      const query = new URLSearchParams(location.pathname === "{{ next }}" ? location.search : "");
+      query.delete("poll");
+      const url = "{{ next }}" + (query.size ? "?" + query : "");
+      // never over a form that someone may be typing in
+      if (!document.getElementById("adding")) return location.replace(url);
+      line.innerHTML = 'patchbay found neighbors. <a>Show them</a>.';
+      line.querySelector("a").href = url;
+    } else if (left) setTimeout(look, 30000);
+    else line.textContent = "patchbay stopped looking by itself. Select Poll now to look again.";
+  }
+  look();
 })();
 </script>
 {% endif %}

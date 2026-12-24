@@ -540,19 +540,21 @@ the answer there until you finish.
    up; until then the screen says that it is starting.
 2. **Its neighbors.** patchbay lists the devices that your switches hear over
    LLDP or CDP and that match no device it knows. The list comes from the
-   polls: the engine reads a new switch within about 5 minutes, and patchbay
-   polls the engine every 5 minutes, so the list usually fills within 15
-   minutes of the add. You can go on and come back to it on **Settings**. Add the
-   ones that you want, with the same SNMP credential or another, or dismiss
-   them. Enable LLDP or CDP on your switches: neighbor discovery is where the
+   polls, and usually fills within a few minutes of the add. While it is empty,
+   the screen polls by itself about every 30 seconds, for about 10 minutes.
+   Without JavaScript, or after that, select **Poll now**. You can also go on
+   and come back to the list on **Settings**. Add the ones that you want, with
+   the same SNMP credential or another, or dismiss them. Enable LLDP or CDP on your switches: neighbor discovery is where the
    topology map's strongest evidence comes from.
 3. **Platforms, key file, and backups.** The screen offers the other systems
    that patchbay can read by what they are: a firewall (OPNsense or pfSense), a
    wireless controller (UniFi), a hypervisor (vSphere), IP address management
    (phpIPAM), and what your plugins add. Add the ones that you run, and use
    **Test connection**, or skip this and add them later on **Settings**. The
-   stack's own engines aren't on this list unless one has a problem. Then copy the key file off the host. In the folder of
-   your `compose.yaml`:
+   stack's own engines aren't on this list unless one has a problem. When the
+   stack runs no monitoring engine, as with `compose.app.yaml`, your own
+   LibreNMS is first on the list: add it first, because the map comes from it.
+   Then copy the key file off the host. In the folder of your `compose.yaml`:
 
    ```sh
    docker compose cp patchbay:/data/patchbay.key ./patchbay.key

@@ -16,7 +16,7 @@
   {% endcall %}
   {% elif dv.starting %}
   {% call box("The monitoring engine is still starting", "neighborslocked", "--line") %}
-    <p>On a new install that takes a few minutes. You can add devices once it is up.{% if in_setup_wait %} This page shows it by itself. Without JavaScript, reload it.{% endif %}</p>
+    <p>On a new install that takes a few minutes. You can add devices once it is up.{% if in_setup_wait %} This page shows it by itself.<noscript> Without JavaScript, reload it.</noscript>{% endif %}</p>
   {% endcall %}
   {% elif not dv.managed %}
   {% call box("Read-only: the stack doesn't run your monitoring engine", "neighborslocked", "--line") %}
