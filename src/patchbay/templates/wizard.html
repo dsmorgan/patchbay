@@ -265,10 +265,11 @@ here, and everything on these screens is on Settings too.</p>
 <form method="post" action="{{ wizard_base }}/{{ step }}" class="wnav">
   {# the controller's form isn't saved (#700). Without a script, this form carries what was typed
      there, never the password, and asks before it goes on. With one, the script below asks. #}
+  {% set without = "the change" if controller is defined and controller.row else "the controller" %}
   {% if unsaved_go %}
-  <p role="alert" class="warn">The controller isn't saved. To keep it, select <b>Save and read it</b> above.
-    To go on without it, select <b>{{ "Finish" if step == order[-1] else "Next" }} without the controller</b>.</p>
-  {% elif step == "controller" and typed and not saved %}
+  <p role="alert" class="warn">{{ "Your change to the controller" if controller.row else "The controller" }} isn't saved. To keep it, select <b>Save and read it</b> above.
+    To go on without it, select <b>{{ "Finish" if step == order[-1] else "Next" }} without {{ without }}</b>.</p>
+  {% elif step == "controller" and lost %}
   <input type="hidden" name="unsaved" value="yes">
   {% for name in ("address", "site", "verify", "ca_file", "user") if typed[name] %}<input type="hidden" name="{{ name }}" value="{{ typed[name] }}">{% endfor %}
   {% if retype %}<input type="hidden" name="retype" value="yes">{% endif %}
@@ -282,7 +283,7 @@ here, and everything on these screens is on Settings too.</p>
   <button type="submit" class="go" name="go" value="finish">Finish setup</button>
   <button type="submit" class="lk" name="go" value="skip" formnovalidate>Skip for now</button>
   {% else %}
-  <button type="submit" class="go" name="go" value="next">{% if unsaved_go %}Next without the controller{% else %}Next: {{ titles[order[order.index(step) + 1]][0] | lower }}{{ titles[order[order.index(step) + 1]][1:] }}{% endif %}</button>
+  <button type="submit" class="go" name="go" value="next">{% if unsaved_go %}Next without {{ without }}{% else %}Next: {{ titles[order[order.index(step) + 1]][0] | lower }}{{ titles[order[order.index(step) + 1]][1:] }}{% endif %}</button>
   <button type="submit" class="lk" name="go" value="skip">Skip this screen</button>
   {% endif %}
   <button type="submit" class="lk" formaction="{{ wizard_base }}/dismiss" formnovalidate>Stop offering setup</button>
@@ -317,18 +318,26 @@ here, and everything on these screens is on Settings too.</p>
 </style>
 {% if readable %}{% include "_settings_script.html" %}{% endif %}
 <script>
-// Next, Finish, and Back up now would drop a controller or source form that isn't saved: ask first (#700)
+// Next, Finish, and Back up now would drop what you typed in a controller or source form and didn't
+// save: ask first (#700). Unsaved is what differs from what is saved, so an emptied form asks nothing
 (() => {
-  const forms = "#controller-form, form.ed.source";
-  document.addEventListener("input", e => e.target.closest?.(forms)?.setAttribute("data-unsaved", ""));
+  const changed = form => {
+    if (form.id !== "controller-form") return window.patchbayDirty?.(form);     // _settings_script.html's
+    const was = JSON.parse(form.dataset.was);
+    return [...form.elements].some(i => i.name && !["hidden", "submit"].includes(i.type)
+      && i.value !== (was[i.name] ?? ""));
+  };
   document.addEventListener("submit", e => {
     const go = e.submitter?.value, backup = e.target.matches('form[action="/backups/now"]');
     if (!backup && !(e.target.matches(".wnav") && (go === "next" || go === "finish"))) return;
-    const form = [...document.querySelectorAll(forms)].find(f => f.hasAttribute("data-unsaved"));
+    const form = [...document.querySelectorAll("#controller-form, form.ed.source")].find(changed);
     if (!form) return;
-    const what = form.id === "controller-form" ? "The controller" : form.querySelector("p b").textContent.replace(/\.$/, "");
+    const ours = form.id === "controller-form";
+    const saved = ours ? form.elements.rid.value : form.dataset.id;
+    const name = ours ? "the controller" : form.querySelector("p b").textContent.replace(/\.$/, "");
+    const what = saved ? `Your change to ${name}` : ours ? "The controller" : name;
     const ask = backup ? ", so the backup won't have it. Back up" : go === "finish" ? ". Finish setup" : ". Go on";
-    if (!confirm(`${what} isn't saved${ask} without it?`)) e.preventDefault();
+    if (!confirm(`${what} isn't saved${ask} without ${saved && !backup ? "the change" : "it"}?`)) e.preventDefault();
   });
 })();
 </script>
