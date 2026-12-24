@@ -12,7 +12,7 @@
   <a href="https://github.com/ytti/oxidized/blob/master/docs/Supported-OS-Types.md">Oxidized's supported systems</a>.</p>{% endmacro %}
 {# Oxidized takes these two without privileged mode, and may then save only the
    device's refusal as its config (#699) #}
-{% macro privileged_note(models) %}{% if "netgear" in models or "tplink" in models %}<p class="hint">With <span class="mono">netgear</span> or <span class="mono">tplink</span>, the login must land in privileged mode (a prompt that ends in <span class="mono">#</span>), or have an enable password. Otherwise the backup can look fine and hold only an error message.</p>{% endif %}{% endmacro %}
+{% macro privileged_note(models) %}{% if "netgear" in models or "tplink" in models %}<p class="hint">With <span class="mono">netgear</span> or <span class="mono">tplink</span>, the login must sign in straight at a prompt that ends in <span class="mono">#</span>. If it doesn't, set an enable password on the switch and on the login. Otherwise the backup can look fine and hold only an error message.</p>{% endif %}{% endmacro %}
 {% macro login_pick(L, boxes, picked, model, list, t={}, own="") %}
 {% set now = boxes.get(picked, {}) %}
 {% set asks = ("name password optional" if picked == L.new else now.asks or "").split(" ") %}

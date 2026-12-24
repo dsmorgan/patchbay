@@ -389,7 +389,7 @@ def test_netgear_and_tp_link_say_where_the_login_must_land(client, conn, env, en
     _set(conn, env, {"devices": [{"name": "sw1", "address": "192.0.2.10"}]})
     monkeypatch.setattr(devices, "systems", lambda conn: {"sw1": {"os": system}})
     for path in ("/settings/devices", "/settings/logins"):
-        assert ("the login must land in privileged mode" in client.get(path).text) == said, path
+        assert ("the login must sign in straight at a prompt" in client.get(path).text) == said, path
 
 
 # --- the engine's side ---------------------------------------------------------------
