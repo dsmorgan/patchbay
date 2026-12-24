@@ -182,10 +182,27 @@ TWO_STEP = ("The account needs a two-step code, which patchbay can't enter. Make
 TOO_OFTEN = ("The server refuses sign-ins for now (HTTP 429), because there were too many. Wait "
              "a few minutes, then try again.")
 NO_APP = "patchbay signed in, but the console doesn't answer for the Network application (HTTP 404)."
+BAD_LOGIN = ("The console answered, and refused the credential (HTTP {code}). Check it, and use a "
+             "local account of the console, not a ui.com one.")
+NO_SITE = ("patchbay signed in, but this account can't see a site with the ID {site}. The ID is in "
+           "the address of the application's pages, after /network/ or /site/. It isn't the "
+           "site's name.")
+NO_ACCESS = ("patchbay signed in, but the account can't read the Network application (HTTP {code}). "
+             "Give it view-only access to Network.")
+NO_LIST = "The Network application answered with an error in place of its list."
+_REFUSED = re.compile("|".join(
+    re.escape(t).replace(r"\{code\}", r"\d{3}").replace(r"\{site\}", r"[A-Za-z0-9_-]{1,64}")
+    for t in (TWO_STEP, TOO_OFTEN, NO_APP, BAD_LOGIN, NO_SITE, NO_ACCESS, NO_LIST)))
 HTTP_TWO_STEP = 499         # what UniFi OS answers when an account has two-step sign-in
 # the self-hosted application serves its pages, and the one it shows while it
 # starts, below /manage
 _SELF_HOSTED_PAGE = re.compile(rb"""<base\s+href=["']/manage/""", re.I)
+
+
+def is_refusal(text: str) -> bool:
+    """Whether a poll's error is exactly one of Refused's sentences, which a page
+    can show: any other exception's text can quote an answer or an address."""
+    return _REFUSED.fullmatch(text) is not None
 
 
 def _body(r: httpx.Response) -> dict:
@@ -242,8 +259,7 @@ def sign_in(client: httpx.Client, settings: Settings) -> str:
     if r.status_code == 429:
         raise Refused(TOO_OFTEN)
     if console and r.status_code in (401, 403):
-        raise Refused(f"The console answered, and refused the credential (HTTP {r.status_code}). "
-                      "Check it, and use a local account of the console, not a ui.com one.")
+        raise Refused(BAD_LOGIN.format(code=r.status_code))
     r.raise_for_status()
     if not console:
         return f"{base}/api"
@@ -273,19 +289,15 @@ def read(client: httpx.Client, api: str, site: str, what: str) -> Any:
     if r.status_code in (400, 401, 403, 404):
         if _error(_body(r)) == "api.err.NoSiteContext" \
                 or (sites := _sites(client, api)) is not None and site not in sites:
-            raise Refused(f"patchbay signed in, but this account can't see a site with the ID "
-                          f"{site}. The ID is in the address of the application's pages, after "
-                          "/network/ or /site/. It isn't the site's name.")
+            raise Refused(NO_SITE.format(site=site))
         if r.status_code == 404 and "/proxy/network/" in api:
             raise Refused(NO_APP)
         if r.status_code in (401, 403):
-            raise Refused(f"patchbay signed in, but the account can't read the Network "
-                          f"application (HTTP {r.status_code}). Give it view-only access to "
-                          "Network.")
+            raise Refused(NO_ACCESS.format(code=r.status_code))
     r.raise_for_status()
     body = r.json()
     if _error(body):
-        raise Refused("The Network application answered with an error in place of its list.")
+        raise Refused(NO_LIST)
     return body
 
 

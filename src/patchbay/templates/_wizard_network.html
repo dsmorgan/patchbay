@@ -3,7 +3,7 @@
    Takes runs, a key of wizard.ORDERS, and wizard_base. #}
 <form method="post" action="{{ wizard_base }}/network" class="wnet" role="group" aria-labelledby="h-network">
   <b id="h-network">What runs your network?</b>
-  {% for value, words in (("switches", "Switches, over SNMP"), ("controller", "A UniFi controller"), ("both", "Both")) %}
+  {% for value, words in (("switches", "Switches, over SNMP"), ("controller", "UniFi (a controller or console)"), ("both", "Both")) %}
   <button type="submit" class="go" name="runs" value="{{ value }}"{% if value == runs %} aria-current="true"{% endif %}>{{ words }}</button>
   {% endfor %}
   <span class="muted">Pick Both if UniFi runs only some of it, such as your access points.</span>

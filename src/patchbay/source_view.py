@@ -505,9 +505,13 @@ def controller_read(rows: Iterable[Mapping[str, Any]]) -> bool:
 
 
 def _plain_error(name: str, text: str) -> str:
-    """A poll's failure for setup: the connection test's sentence for an HTTP
-    error, and otherwise where to find out more, not the library's own text."""
+    """A poll's failure for setup: the controller's refusal, which is patchbay's
+    own sentence, or the connection test's for an HTTP error, and otherwise where
+    to find out more, not the library's own text."""
     from . import source_check
+    from .collectors import unifi
+    if unifi.is_refusal(text):
+        return text
     code = re.search(r"(?:error|response) '(\d{3})\b", text)
     if not code:
         return "Select Test connection to see why."
@@ -528,7 +532,10 @@ def controller(view: Mapping[str, Any], lines: Iterable[str],
     if state and not row["read_as_saved"]:
         state = "never"
     if state == "failed":
-        error = _plain_error(SETUP_SOURCE, error)
+        # the whole line: `error` is cut for the table on Settings
+        error = _plain_error(SETUP_SOURCE, next(
+            (" ".join(l.split()[2:]) for l in lines if l.startswith(f"[fail] {SETUP_SOURCE}: ")),
+            error))
     elif state == "never" and unread and unread[0] == row["id"]:
         state, error = "unread", unread[1]
     said = next((l.partition(": ")[2] for l in lines

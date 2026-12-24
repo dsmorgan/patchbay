@@ -10,8 +10,8 @@
 {% macro bad(name) %}{% if errors[name] %} aria-invalid="true" aria-describedby="c-{{ name }}-e"{% if name == first %} autofocus{% endif %}{% endif %}{% endmacro %}
 <section class="set" id="controller" aria-labelledby="h-controller">
   <h3 id="h-controller">Your UniFi controller</h3>
-  <p class="help">patchbay reads your UniFi switches, access points, and clients from the controller, and changes
-    nothing in it. They need no SNMP credential and no config backup login.</p>
+  <p class="help">patchbay reads your UniFi gateways, switches, access points, and clients from the controller, and
+    changes nothing in it. They need no SNMP credential and no config backup login.</p>
   {% if saved and error %}
   <p role="alert" class="warn answer">Saved, but patchbay couldn't read the controller. {{ error }}</p>
   {% elif error %}
@@ -38,9 +38,12 @@
   {% if good %}<details class="adder"><summary class="go">Edit the controller</summary>{% endif %}
   <form method="post" action="/settings/source/controller" class="devform edbox" id="controller-form" autocomplete="off">
     <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="rid" value="{{ row.id if row else '' }}">
-    {% if not row %}<p class="hint first">On the controller, make an account for patchbay: a local one, with <b>View Only</b> access to
-      the Network application.</p>{% endif %}
-    <div class="ins"><label class="in">Address <input name="address" required spellcheck="false" autocapitalize="off" placeholder="{{ c.example }}" value="{{ v.address or '' }}"{{ bad("address") }}>{{ told("address") }}</label></div>
+    {% if not row %}<p class="hint first">On the controller or console, make an account for patchbay: a local one, not a ui.com
+      account, with <b>View Only</b> access to the Network application and without two-step sign-in.</p>{% endif %}
+    <div class="ins where"><label class="in">Address <input name="address" required spellcheck="false" autocapitalize="off" placeholder="{{ c.example }}" value="{{ v.address or '' }}"{{ bad("address") }}>{{ told("address") }}</label>
+      <label class="in short">Site (optional) <input name="site" spellcheck="false" autocapitalize="off" placeholder="default" value="{{ v.site or '' }}"{{ bad("site") }}>{{ told("site") }}</label></div>
+    <p class="hint">Console or gateway: https:// and its IP address, without a port. Your own server: add the port, such as :8443.</p>
+    <p class="hint">Site: only if the controller has more than one. It's the ID in the address of its pages, after /network/ or /site/.</p>
     <div class="ins">{% for part, (label, hidden) in c.parts.items() %}
       <label class="in">{{ label }} <input name="{{ part }}" spellcheck="false" autocapitalize="off"{% if hidden %} type="password" autocomplete="new-password"{% else %} autocomplete="off" value="{{ v[part] or '' }}"{% endif %}{% if row and row.saved %} placeholder="saved"{% else %} required{% endif %}{{ bad(part) }}>{{ told(part) }}</label>{% endfor %}</div>
     {% if retype %}<p class="hint" data-retype>Enter the password again. patchbay never sends a password back to the page.</p>
@@ -60,6 +63,7 @@
 <style>
   #controller { overflow-wrap: anywhere; }
   #controller-form:not(:has(option[value=file]:checked)) .ca { display: none; }
+  #controller-form .where { align-items: flex-start; }
   #controller-form .hint.first { margin-top: 0; font-size: 0.85rem; }
   #controller-form .err { color: var(--warn); font-size: 0.78rem; }
 </style>

@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from patchbay import attention, db, managed, source_check, stack_health, wizard
+from patchbay import attention, db, managed, source_check, source_view, stack_health, wizard
 from patchbay.config import load_settings
 from tests.page_forms import forms
 from tests.test_setup_flow import text
@@ -288,6 +288,84 @@ def test_a_login_in_the_address_never_comes_back(client, stack, unifi, go, schem
     assert "in their own fields" in r.text
     assert forms(r.text, FORM)[0].fields["address"] == scheme + host
     assert unifi.sign_ins == 0 and not load_settings().unifi_url
+
+
+@pytest.fixture()
+def console():
+    """A UniFi OS console with two sites, and none is called default."""
+    from tests.fake_unifi import Fake
+    fake = Fake(sites=("abc123", "def456"))
+    yield fake
+    fake.close()
+
+
+def to_console(client, console, **changes):
+    from tests import fake_unifi
+    return connect(client, console, user=fake_unifi.USER, password=fake_unifi.PASSWORD, **changes)
+
+
+def test_a_console_with_several_sites_and_none_called_default(client, stack, console):
+    r = to_console(client, console)
+    assert "can't see a site with the ID default" in text(r.text)
+    r = send(client, r.text, "test", site="abc123", password="fake-unifi-password")
+    assert "Connected. UniFi answered for the site abc123." in r.text
+    assert forms(r.text, FORM)[0].fields["site"] == "abc123"
+    r = send(client, r.text, site="abc123", password="fake-unifi-password")
+    assert r.status_code == 303 and load_settings().unifi_site == "abc123"
+    page = text(client.get(CONTROLLER).text)
+    assert "read the controller just now: 1 gateway" in page and "site abc123" in page
+    assert sources(stack.path)["gw1"] == "unifi"
+
+
+def test_a_site_that_cant_be_one_is_said_beside_its_field(client, stack, console):
+    r = to_console(client, console, site="Main Office")
+    assert r.status_code == 400 and 'id="c-site-e"' in r.text
+    assert "not its name" in r.text and not console.seen and not load_settings().unifi_url
+
+
+def test_a_site_saved_on_settings_survives_setup(client, stack, console):
+    to_console(client, console, site="abc123")
+    page = client.get("/settings/sources").text
+    rid = page.split('id="row-unifi"')[1].split('data-id="')[1].split('"')[0]
+    assert client.post("/settings/source", headers=SAME, json={
+        "source": "unifi", "id": rid,
+        "inputs": {"address": console.url, "site": "def456"}}).status_code == 200
+    page = client.get(CONTROLLER).text
+    form = forms(page, FORM)[0]
+    assert form.fields["site"] == "def456"
+    assert send(client, page).status_code == 303 and load_settings().unifi_site == "def456"
+    # a page from before the field, still open in a tab
+    left = {k: v for k, v in dict(form.filled(("go", "save"))).items() if k != "site"}
+    left["rid"] = forms(client.get(CONTROLLER).text, FORM)[0].fields["rid"]
+    assert client.post(FORM, headers=SAME, data=left).status_code == 303
+    assert load_settings().unifi_site == "def456"
+    assert send(client, client.get(CONTROLLER).text, site="").status_code == 200
+    assert not load_settings().unifi_site        # emptied on purpose
+
+
+@pytest.mark.parametrize("status, said", [
+    (429, "there were too many"), (499, "needs a two-step code"), (401, "not a ui.com one")])
+def test_a_failed_polls_refusal_keeps_its_sentence(client, stack, console, status, said):
+    from patchbay import web
+    to_console(client, console, site="abc123")
+    console.answers["POST /api/auth/login"] = (status, {}, {"error": "answerCANARY"})
+    web._run_poll()
+    page = client.get(CONTROLLER).text
+    assert "couldn't read the controller at the last poll" in page and said in text(page)
+    assert "Select Test connection" not in page and "answerCANARY" not in page
+
+
+def test_only_the_controllers_own_sentences_pass():
+    from patchbay.collectors import unifi as collector
+    for own in (collector.TWO_STEP, collector.TOO_OFTEN, collector.NO_APP, collector.NO_LIST,
+                collector.BAD_LOGIN.format(code=403), collector.NO_ACCESS.format(code=401),
+                collector.NO_SITE.format(site="abc123")):
+        assert source_view._plain_error("unifi", own) == own
+        for more in (own + " secretCANARY", "secretCANARY " + own):
+            assert "CANARY" not in source_view._plain_error("unifi", more)
+    assert "CANARY" not in source_view._plain_error(
+        "unifi", collector.NO_SITE.format(site="https://u:CANARY@h"))
+    assert source_view._plain_error("unifi", "[Errno 61] x://u:CANARY@h").startswith("Select Test")
 
 
 def test_a_certificate_that_the_controller_signed_leads_to_the_usual_choice():
