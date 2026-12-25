@@ -60,7 +60,7 @@ fail() { echo "::error::$*"; exit 1; }
 dc() { docker compose "$@"; }
 
 remove() {
-    docker rm -f "$sim" "$ios_sim" "$ssh_sim" "$legacy_sim" > /dev/null 2>&1 || true
+    docker rm -fv "$sim" "$ios_sim" "$ssh_sim" "$legacy_sim" > /dev/null 2>&1 || true
     dc down -v --remove-orphans 2>&1 || true
     docker network rm "$legacy_net" > /dev/null 2>&1 || true
 }
@@ -469,7 +469,7 @@ grep -q '"name": "iossw1"' <<< "$(curl -s --max-time 20 -b "$jar" "$base/topolog
 # the steps below count one device
 curl -s --max-time 60 -o /dev/null -b "$jar" -H "Origin: $base" -d "name=snmp-ios&confirmed=yes" "$base/settings/devices/remove"
 [ "$(api "$token" /api/v0/devices/snmp-ios)" = 404 ] || fail "Settings didn't remove the simulated switch"
-docker rm -f "$ios_sim" > /dev/null
+docker rm -fv "$ios_sim" > /dev/null
 poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll without the simulated switch failed"; }
 ! grep -q 'href="/device/iossw1"' <<< "$(curl -s --max-time 20 -b "$jar" "$base/")" \
     || fail "Overview still shows the switch that was removed"
