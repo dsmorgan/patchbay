@@ -17,7 +17,7 @@ is the reference for everything that the code does.
 | `Dockerfile` | patchbay's image with the plugin in it |
 | `LICENSE` | the MIT notice that stays with the copied code |
 
-It needs patchbay 0.51.0 or later.
+It needs patchbay 0.53.0 or later.
 
 **What it connects to:** only the address that you enter, with `GET` requests
 that carry your token. A plugin is trusted code, which can read everything that
@@ -84,7 +84,7 @@ everything that it reported are under it.
 
 ## Test it
 
-You need Python 3.11 or later, and patchbay 0.51.0 or later. Install patchbay from its repository first: the
+You need Python 3.11 or later, and patchbay 0.53.0 or later. Install patchbay from its repository first: the
 package named `patchbay` on PyPI is another project's.
 
 ```sh
@@ -101,7 +101,7 @@ To test against one release, add `@v` and its version to the address, such as
 
 You need patchbay [installed with
 Compose](https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md), with
-sign-in on, at 0.51.0 or later. Run the `docker compose` commands below in the
+sign-in on, at 0.53.0 or later. Run the `docker compose` commands below in the
 folder with `compose.yaml`.
 
 1. Build your plugin's wheel with patchbay's image, into `plugins`:
@@ -138,12 +138,12 @@ Remove it with `docker rm -f starter-server`.
 ## Install it with Podman
 
 You need patchbay [installed with the Podman
-units](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md), at 0.51.0
+units](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md), at 0.53.0
 or later. Build the wheel into `~/patchbay-plugins`:
 
 ```sh
 mkdir -p ~/patchbay-plugins
-podman run --rm --userns=keep-id \
+podman run --rm --userns=keep-id:uid=10001,gid=10001 \
   -v "$PWD:/src:ro,z" -v "$HOME/patchbay-plugins:/out:z" \
   --entrypoint sh ghcr.io/dsmorgan/patchbay:latest \
   -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'

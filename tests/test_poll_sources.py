@@ -126,7 +126,7 @@ def test_a_saved_source_without_its_plugin_fails_and_goes_stale(gone):
     cycle, lines = run(gone, *cols.values())
     assert not cycle.ok
     assert lines[0].startswith("[fail] acme: The plugin isn't installed. ")
-    assert "rebuild your plugin image" in lines[0]
+    assert "put its wheel in the plugins folder" in lines[0]
     with pdb.connect(gone) as conn:
         assert attention.source_freshness(conn, settings)["acme"].stale
         assert pdb.saved_configured_sources(conn) == ["acme"]
