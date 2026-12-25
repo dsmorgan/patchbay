@@ -32,7 +32,7 @@
   <a href="/setup/wizard/controller">setup</a>, and this page fills in.</p>
   {% elif onboarding.engine == "new" %}
   <p style="margin-top: 0.2rem">The monitoring engine is reading your switch for the first time. This page
-  fills in at the poll after that, usually within 15 minutes.</p>
+  fills in after that, usually within a few minutes.</p>
   {% else %}
   <p style="margin-top: 0.2rem">These sources are configured:
     <strong>{{ onboarding.configured | map("source_title") | join(", ") }}</strong>.

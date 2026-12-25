@@ -12,7 +12,7 @@ from tests.test_setup_flow import add, added, credential, text
 from tests.test_wizard import client, stack  # noqa: F401
 
 PAGES = ("/", "/topology")
-WAITING = "sw1.example.net is added. It appears after the next poll, within 5 minutes."
+WAITING = "sw1.example.net is added. It appears once the monitoring engine has read it, usually within 5 minutes."
 PROBLEM = "is added, but patchbay hasn't been able to read it"
 
 
@@ -64,7 +64,7 @@ def test_an_added_switch_is_named_until_a_poll_has_read_it(ui):
     add_two(ui)
     for where in PAGES:
         page = said(ui, where)
-        assert "sw2.example.net is added. It appears after the next poll, within 5 minutes." in page
+        assert "sw2.example.net is added. It appears once the monitoring engine has read it, usually within 5 minutes." in page
         assert "sw1.example.net is added" not in page
     read(ui.path, "sw2.example.net", "192.0.2.11")
     for where in PAGES:
@@ -93,10 +93,10 @@ def test_all_clear_doesnt_stand_alone(ui):
 def test_the_first_switch_keeps_its_sentence(ui):
     added(ui)
     page = said(ui, "/")
-    assert "is reading your switch for the first time" in page and "after the next poll" not in page
+    assert "is reading your switch for the first time" in page and "once the monitoring engine has read" not in page
     page = said(ui, "/topology")
     assert "is reading your switch for the first time. The map fills in" in page
-    assert "after the next poll" not in page
+    assert "once the monitoring engine has read" not in page
 
 
 def test_a_neighbor_keeps_its_box_until_a_poll_has_read_it(ui):
@@ -124,7 +124,7 @@ def test_one_that_the_engine_cant_read_points_to_its_status(ui, row):
     engine_row(ui.path, "sw1.example.net", **row)
     for where in PAGES:
         page = said(ui, where)
-        assert PROBLEM in page and "after the next poll" not in page
+        assert PROBLEM in page and "once the monitoring engine has read" not in page
     assert 'href="/settings/devices"' in ui.get("/topology").text
 
 
@@ -135,7 +135,7 @@ def test_waiting_ends_when_no_poll_reads_it(ui, monkeypatch, row):
         engine_row(ui.path, "sw1.example.net", **row)
     later(monkeypatch, stack_health.FIRST_POLL_GRACE + 1)
     page = said(ui, "/topology")
-    assert PROBLEM in page and "after the next poll" not in page
+    assert PROBLEM in page and "once the monitoring engine has read" not in page
 
 
 def test_a_refused_device_points_to_its_status(ui):
@@ -161,7 +161,7 @@ def test_failing_polls_point_to_ops(ui, monkeypatch, how):
     for where in PAGES:
         page = said(ui, where)
         assert "sw2.example.net is added, but polling is failing" in page
-        assert "after the next poll" not in page
+        assert "once the monitoring engine has read" not in page
     assert 'href="/ops"' in ui.get("/topology").text
 
 
@@ -232,7 +232,7 @@ def test_one_that_the_engine_lacks_takes_two_polls(ui):
         db.set_state(c, devices.BUSY_KEY, "{}")    # as a settings import leaves it
         c.commit()
     for where in PAGES:
-        assert ("sw2.example.net is added. It appears after the next two polls, within 10 minutes."
+        assert ("sw2.example.net is added. It appears once the monitoring engine has read it, usually within 10 minutes."
                 in said(ui, where))
 
 

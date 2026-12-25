@@ -5,15 +5,15 @@
   {% set w = not_read.get("waiting") %}
   {% if w and first_switch %}
   <div>The monitoring engine is reading your switch for the first time. The map
-  fills in at the poll after that, usually within 15 minutes.</div>
+  fills in after that, usually within a few minutes.</div>
   {% elif w %}
   <div>{{ w.names }} {{ "is" if w.n == 1 else "are" }} added. {{ "It appears" if w.n == 1 else "They appear" }}
-  after the next poll, within {{ not_read.minutes | counted("minute") }}.</div>
+  once the monitoring engine has read {{ "it" if w.n == 1 else "them" }}, usually within {{ not_read.minutes | counted("minute") }}.</div>
   {% endif %}
   {% set a = not_read.get("adding") %}
   {% if a %}
   <div>{{ a.names }} {{ "is" if a.n == 1 else "are" }} added. {{ "It appears" if a.n == 1 else "They appear" }}
-  after the next two polls, within {{ not_read.two_polls | counted("minute") }}.</div>
+  once the monitoring engine has read {{ "it" if a.n == 1 else "them" }}, usually within {{ not_read.two_polls | counted("minute") }}.</div>
   {% endif %}
   {% set f = not_read.get("failing") %}
   {% if f %}
