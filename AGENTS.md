@@ -616,11 +616,33 @@ even when patchbay's own code didn't change. The `stack-test` workflow (`stack-t
 with the images that the commit builds, from the setup code to a good poll, and
 upgrades a running stack from the previous release's `compose.yaml` (`stack-upgrade`); its
 `podman-boot` job boots the unit bundle. It
-runs on the release pull request, because the commit changes the version, and
-on the tag. Its `stack-test` check reports on every pull request and push to main (it passes without running the stack when no relevant path changed), so it is a required check: the release pull request can't merge until it passes. To run it on
+runs on the release pull request and on the push to `main`, because the commit
+changes the version, and not on the tag (#740). Its `stack-test` check reports on every pull request and push to main (it passes without running the stack when no relevant path changed), so it is a required check: the release pull request can't merge until it passes. To run it on
 another branch, use `gh workflow run stack-test.yml --ref <branch>`. MariaDB and Redis are pinned by digest in the stack file's
 template: Dependabot proposes each update, and `.github/dependabot.yml` says
-how to take one. Create the GitHub release `X.Y.Z` with the changelog section as its body. Publishing it runs
+how to take one.
+
+Before you create the GitHub release, check that the stack really ran and
+passed on `main` for the tagged commit:
+
+```bash
+sha=$(git rev-parse 'vX.Y.Z^{commit}')
+id=$(gh run list --workflow stack-test.yml --branch main --event push \
+  --commit "$sha" --json databaseId -q '.[0].databaseId')
+gh run view "$id" --json jobs -q '.jobs[] | "\(.conclusion) \(.name)"'
+```
+
+All six jobs must say `success`: `changes`, both `stack-test-matrix` legs,
+`podman-boot`, `stack-upgrade`, and `stack-test`. A green `stack-test` alone
+isn't enough, because it also passes when the path filter skipped the other
+jobs, which then say `skipped`. An empty conclusion means that the job is still
+running: wait with `gh run watch "$id"`. A later push to `main` cancels a run
+that's still going, and the later run doesn't count for this commit. Run the
+cancelled one again with `gh run rerun "$id"`, after any newer stack test on
+`main` ends, because the rerun cancels it. For a failed job, use
+`gh run rerun "$id" --failed`.
+
+Create the GitHub release `X.Y.Z` with the changelog section as its body. Publishing it runs
 `release.yml`, which checks the stack files and the unit bundle of the tag's
 commit and attaches `compose.yaml`, `compose.app.yaml`, and
 `patchbay-quadlet.tar.gz` to the release; check that all three assets are

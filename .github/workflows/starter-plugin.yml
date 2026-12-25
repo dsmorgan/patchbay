@@ -3,15 +3,15 @@ name: Starter plugin
 # The starter plugin (examples/starter-plugin, #653), from a copy of its folder
 # to devices in patchbay, the way its README and the install guides say:
 # scripts/starter_plugin_ci.sh holds the checks. It runs for a change to the
-# plugin, the image, patchbay's code, or the guides' install steps, and on every
-# release tag. A release pull request changes the version in src, so it runs
-# there too. It isn't a required check.
+# plugin, the image, patchbay's code, or the guides' install steps. A release
+# commit changes the version in src, so it runs on the release pull request and
+# on the push to main. A release tag doesn't run it again (#740). It isn't a
+# required check.
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -40,15 +40,14 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
-          REF: ${{ github.ref }}
         run: |
           range=""
           if [ "$EVENT" = pull_request ]; then
             range="$BASE HEAD"
-          elif [ "$EVENT" = push ] && [ "${REF#refs/tags/}" = "$REF" ]; then
+          elif [ "$EVENT" = push ]; then
             range="$BEFORE HEAD"
           fi
-          # a tag or a manual run always runs; so does any doubt about the diff
+          # a manual run always runs; so does any doubt about the diff
           if [ -z "$range" ] || ! files=$(git -c core.quotepath=false diff --name-only --no-renames $range); then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
