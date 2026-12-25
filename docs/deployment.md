@@ -350,13 +350,14 @@ installs it offline at startup, so most installs need no image of their own.
    docker compose up -d
    ```
 
-   On start, before the web UI or poller runs, each service installs the
-   wheels into a folder inside the container. To watch that, run
-   `docker compose logs patchbay` and look for `patchbay: installing plugins`.
-   If a wheel fails, the others still install when they can; if none install,
-   patchbay logs the error and starts without plugins. An unreadable file or a
-   time limit does the same. Commands run with `docker compose exec` see the
-   installed plugins too.
+   On start, before the web UI or poller runs, each service removes the
+   previous plugins and installs the wheels again into a folder inside the
+   container. To watch that, run `docker compose logs patchbay` and look for
+   `patchbay: installing plugins`; it logs each installed version. If a wheel
+   fails, it is skipped and the others still install. If none install,
+   patchbay logs the error and starts without plugins. When the time limit
+   passes, the remaining wheels are skipped. Commands run with `docker
+   compose exec` see the installed plugins too.
 
 1. Open **Settings > Sources**. The plugin's row says whether it loaded, and if
    not, why. If it says that you haven't set it up, select **Add a source**.

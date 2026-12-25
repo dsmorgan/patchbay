@@ -171,7 +171,7 @@ folder of wheels offline at startup, so no image of your own is needed.
 
    ```sh
    mkdir -p ~/patchbay-plugins
-   podman run --rm --userns=keep-id \
+   podman run --rm --userns=keep-id:uid=10001,gid=10001 \
      -v "$PWD/my-plugin:/src:ro,z" -v "$HOME/patchbay-plugins:/out:z" \
      --entrypoint sh ghcr.io/dsmorgan/patchbay:latest \
      -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
@@ -207,12 +207,13 @@ folder of wheels offline at startup, so no image of your own is needed.
    systemctl --user restart patchbay
    ```
 
-On restart, each service installs the wheels before starting. If a wheel
-fails, the others still install when they can; if none install, or a file is
-unreadable or the time limit passes, `journalctl --user -u patchbay` has the
-error and patchbay still starts without the plugins. A command run directly in
-the container, such as `podman exec patchbay patchbay poll --source starter`,
-sees the installed plugins too.
+On restart, each service removes the previous plugins and installs the wheels
+before starting; `journalctl --user -u patchbay` logs each installed version.
+If a wheel fails, it is skipped and the others still install. If none install,
+or a file is unreadable, patchbay logs the error and still starts without the
+plugins that didn't install. When the time limit passes, the remaining wheels
+are skipped. A command run directly in the container, such as `podman exec
+patchbay patchbay poll --source starter`, sees the installed plugins too.
 
 At an [upgrade](#upgrade), no plugin image rebuild is needed: replace the
 units, reload, and restart as usual. After changing the wheels, restart both
@@ -297,9 +298,10 @@ see [Rotate the engine's credentials](stack-internals.md#rotate-the-engines-cred
    tar -tzf patchbay-quadlet.tar.gz > /dev/null
    ```
 
-1. If you [installed a plugin](#install-a-plugin), build its image on the new
+1. If you built a [plugin image](#install-a-plugin), build it on the new
    release and set the units to it now, while the stack still runs: repeat the
    build and the image steps there, in the same shell, which keeps `VERSION`.
+   A wheel folder needs no build step.
 
 1. Stop the stack, replace the units, and start it. Stop it before you remove
    the old files: a unit that the new release dropped would otherwise keep

@@ -513,8 +513,8 @@ def _not_installed(name: str) -> str:
     # which other plugin didn't load isn't known: it can't say its name
     what = ("isn't installed, or didn't load: Settings, under Data sources, lists the plugins"
             if any(p["error"] for p in plugins()) else "isn't installed")
-    return (f"The plugin {what}. Install it again (in a container, rebuild your plugin image and "
-            "recreate both services), or delete the source on Settings.")
+    return (f"The plugin {what}. Install it again (in a container, put its wheel in the "
+            "plugins folder and restart both services), or delete the source on Settings.")
 
 
 def _built_in_fields(stored: settings_store.Stored, doc: Mapping[str, Any],

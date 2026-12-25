@@ -54,7 +54,11 @@ logs() {
 }
 
 in_web() {  # a command in patchbay's container, with standard input
-    if [ "$engine" = docker ]; then compose exec -T patchbay "$@"; else podman exec -i "$run-web" "$@"; fi
+    if [ "$engine" = docker ]; then
+        docker exec -i "$(compose ps -q patchbay)" "$@"
+    else
+        podman exec -i "$run-web" "$@"
+    fi
 }
 
 cleanup() {
@@ -102,7 +106,7 @@ if [ "$engine" = docker ]; then
         --entrypoint sh "ghcr.io/dsmorgan/patchbay:$tag" \
         -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
 else
-    podman run --rm --userns=keep-id \
+    podman run --rm --userns=keep-id:uid=10001,gid=10001 \
         -v "$plugin:/src:ro,z" -v "$work/plugins:/out:z" \
         --entrypoint sh "ghcr.io/dsmorgan/patchbay:$tag" \
         -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
@@ -219,7 +223,8 @@ grep -q '3 devices, 2 clients' <<< "$answer" \
     || fail "exec didn't see the plugin: $(hide <<< "$answer")"
 if [ "$engine" = docker ]; then
     step "the poller has the plugin too"
-    answer=$(compose exec -T poller patchbay poll --source starter 2>&1) || fail "$(hide <<< "$answer")"
+    answer=$(docker exec -i "$(compose ps -q poller)" patchbay poll --source starter 2>&1) \
+        || fail "$(hide <<< "$answer")"
     keep "$answer"
     grep -q '3 devices, 2 clients' <<< "$answer" || fail "the poller didn't poll: $(hide <<< "$answer")"
 fi

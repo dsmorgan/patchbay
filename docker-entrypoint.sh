@@ -68,6 +68,12 @@ fi
 umask 077
 # Optional collector plugins: wheels mounted at /plugins are installed
 # offline into /var/lib/patchbay/plugins, which the image's .pth puts after
-# patchbay's own libraries. A failure logs and still starts the command.
-python -m patchbay.plugin_install || true
+# patchbay's own libraries. Install fresh at each start; when there is no
+# /plugins folder, skip all of it. A failure logs and still starts the command.
+plugins_dir=${PATCHBAY_PLUGINS_DIR:-/plugins}
+plugins_target=${PATCHBAY_PLUGINS_TARGET:-/var/lib/patchbay/plugins}
+rm -rf "$plugins_target" || true
+if [ -d "$plugins_dir" ]; then
+    python -m patchbay.plugin_install --plugins-dir "$plugins_dir" --target "$plugins_target" || true
+fi
 exec "$@"

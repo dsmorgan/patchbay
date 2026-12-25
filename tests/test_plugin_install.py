@@ -55,6 +55,7 @@ def _runner(calls, code=0, marker="plugin"):
     def run(projects, target, plugins_dir, excludes, timeout):
         calls.append((list(projects), target, plugins_dir, excludes, timeout))
         if code == 0:
+            target.mkdir(parents=True, exist_ok=True)
             (target / f"{marker}.py").write_text("ok = 1\n", encoding="utf-8")
         return _result(code, "", "install error" if code else "")
     return run
@@ -66,7 +67,7 @@ def _check(code=0, stderr=""):
     return check
 
 
-def test_installs_real_wheels_offline_and_skips_image_libraries(tmp_path):
+def test_installs_real_wheels_offline_and_skips_image_libraries(tmp_path, capsys):
     _need_uv()
     plugins, excludes, target = _setup(tmp_path)
     assert pi.install(plugins, target, excludes) is True
@@ -76,9 +77,12 @@ def test_installs_real_wheels_offline_and_skips_image_libraries(tmp_path):
     assert not any(name.startswith("patchbay-") for name in entries)
     assert not any(name.startswith("httpx") for name in entries)
     assert "VERSION = '0.4.0'" in (target / "helper_lib" / "__init__.py").read_text()
-    assert (target.parent / f"{target.name}.stamp").is_file()
-    # unchanged wheels skip the work
-    assert pi.install(plugins, target, excludes) is False
+    error = capsys.readouterr().err
+    assert "installed patchbay-example 1.2.3" in error
+    assert "installed helper-lib 0.4.0" in error
+    # each start installs fresh
+    assert pi.install(plugins, target, excludes) is True
+    assert "installed patchbay-example 1.2.3" in capsys.readouterr().err
 
 
 def test_library_warning_names_plugin_and_library_and_repeats(tmp_path, capsys):
@@ -93,9 +97,9 @@ def test_library_warning_names_plugin_and_library_and_repeats(tmp_path, capsys):
     error = capsys.readouterr().err
     assert "needs-newer" in error
     assert "httpx" in error
-    assert "needs a library newer than patchbay ships" in error
-    # warnings are logged again on an unchanged restart
-    assert pi.install(plugins, target, excludes) is False
+    assert "needs a different version of a library than patchbay ships" in error
+    # warnings are logged again on every start
+    assert pi.install(plugins, target, excludes) is True
     error = capsys.readouterr().err
     assert "needs-newer" in error and "httpx" in error
 
@@ -111,17 +115,20 @@ def test_missing_folder_logs_info_without_touching_a_read_only_parent(tmp_path, 
     assert "failed" not in error and "cannot prepare" not in error
 
 
-def test_non_wheel_files_are_ignored_silently(tmp_path, capsys):
+def test_source_archives_are_logged_and_other_files_are_ignored(tmp_path, capsys):
     plugins = tmp_path / "plugins"
     plugins.mkdir()
     archive = plugins / "plugin-1.0.tar.gz"
     archive.write_text("not a wheel", encoding="utf-8")
+    (plugins / "notes.txt").write_text("read me", encoding="utf-8")
     excludes = tmp_path / "excludes.txt"
     excludes.write_text("patchbay\n", encoding="utf-8")
     target = tmp_path / "state" / "plugins"
     assert pi.install(plugins, target, excludes, check=_check()) is False
     error = capsys.readouterr().err
-    assert archive.name not in error
+    assert archive.name in error
+    assert "ignoring source archive" in error
+    assert "notes.txt" not in error
 
 
 def test_two_versions_of_one_project_install_the_latest_compatible(tmp_path):
@@ -153,8 +160,8 @@ def test_one_bad_wheel_leaves_the_other_working(tmp_path, capsys):
     error = capsys.readouterr().err
     assert "skipping plugin bad-plugin" in error
     assert "installed plugins" in error
-    # the failed plugin is mentioned again on an unchanged restart
-    assert pi.install(plugins, target, excludes) is False
+    # the failed plugin is skipped again on the next start
+    assert pi.install(plugins, target, excludes) is True
     assert "skipping plugin bad-plugin" in capsys.readouterr().err
 
 
@@ -164,9 +171,8 @@ def test_removes_plugins_when_the_folder_is_missing_or_empty(tmp_path):
     assert target.is_dir()
     for wheel in plugins.iterdir():
         wheel.unlink()
-    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is True
+    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is False
     assert not target.exists()
-    assert not (target.parent / f"{target.name}.stamp").exists()
     shutil.rmtree(plugins)
     assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is False
 
@@ -183,7 +189,6 @@ def test_failure_logs_and_clears_the_previous_plugins(tmp_path, capsys):
     assert pi.install(plugins, target, excludes, run=_runner(calls, code=1),
                       check=_check()) is False
     assert not target.exists()
-    assert not (target.parent / f"{target.name}.stamp").exists()
     error = capsys.readouterr().err
     assert "install error" in error
     assert "starting without plugins" in error
@@ -196,7 +201,7 @@ def test_unreadable_or_invalid_wheels_are_skipped(tmp_path, capsys):
     assert pi.install(plugins, target, excludes, run=_runner(calls),
                       check=_check()) is True
     assert "skipping plugin wheel" in capsys.readouterr().err
-    assert calls[0][0] == ["helper-lib", "patchbay-example"]
+    assert [call[0] for call in calls] == [["helper-lib"], ["patchbay-example"]]
 
 
 def test_a_time_limit_starts_without_plugins(tmp_path, capsys):
@@ -244,32 +249,55 @@ def _fake_python(tmp_path: Path, code: str) -> tuple[Path, Path]:
     return bin_dir, record
 
 
-def test_entrypoint_installs_plugins_and_still_runs_the_command(tmp_path):
+def _entrypoint_env(tmp_path: Path, code: str = "0", *,
+                    plugins: Path | None = None):
     data = tmp_path / "data"
-    data.mkdir()
-    bin_dir, record = _fake_python(tmp_path, "0")
+    data.mkdir(exist_ok=True)
+    bin_dir, record = _fake_python(tmp_path, code)
+    plugins = plugins or (tmp_path / "plugins")
+    target = tmp_path / "state" / "plugins"
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "PATCHBAY_DB": str(data / "patchbay.db"),
         "PATCHBAY_ENV": str(tmp_path / "absent.env"),
+        "PATCHBAY_PLUGINS_DIR": str(plugins),
+        "PATCHBAY_PLUGINS_TARGET": str(target),
     }
+    return env, record, plugins, target
+
+
+def test_entrypoint_installs_plugins_fresh_and_still_runs_the_command(tmp_path):
+    env, record, plugins, target = _entrypoint_env(tmp_path)
+    plugins.mkdir()
+    target.mkdir(parents=True)
+    (target / "old.py").write_text("old", encoding="utf-8")
     result = subprocess.run(
         ["sh", str(ROOT / "docker-entrypoint.sh"), "sh", "-c", "echo ran"],
         capture_output=True, text=True, env=env, cwd=ROOT)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ran"
-    assert record.read_text().splitlines() == ["-m", "patchbay.plugin_install"]
+    assert record.read_text().splitlines() == [
+        "-m", "patchbay.plugin_install",
+        "--plugins-dir", str(plugins), "--target", str(target)]
+    assert not target.exists()
+
+
+def test_entrypoint_skips_plugins_without_the_folder(tmp_path):
+    env, record, _, target = _entrypoint_env(tmp_path)
+    target.mkdir(parents=True)
+    (target / "old.py").write_text("old", encoding="utf-8")
+    result = subprocess.run(
+        ["sh", str(ROOT / "docker-entrypoint.sh"), "sh", "-c", "echo ran"],
+        capture_output=True, text=True, env=env, cwd=ROOT)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ran"
+    assert not record.exists()
+    assert not target.exists()
 
 
 def test_entrypoint_starts_even_when_the_installer_fails(tmp_path):
-    data = tmp_path / "data"
-    data.mkdir()
-    bin_dir, _ = _fake_python(tmp_path, "1")
-    env = {
-        "PATH": f"{bin_dir}:{os.environ['PATH']}",
-        "PATCHBAY_DB": str(data / "patchbay.db"),
-        "PATCHBAY_ENV": str(tmp_path / "absent.env"),
-    }
+    env, _, plugins, _ = _entrypoint_env(tmp_path, "1")
+    plugins.mkdir()
     result = subprocess.run(
         ["sh", str(ROOT / "docker-entrypoint.sh"), "sh", "-c", "echo ran"],
         capture_output=True, text=True, env=env, cwd=ROOT)
