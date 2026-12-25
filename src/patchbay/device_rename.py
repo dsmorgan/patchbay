@@ -28,7 +28,7 @@ import json
 import sqlite3
 from typing import Any, Iterable, Mapping
 
-from . import chosen_roles, db, host_keys, settings_store as store, silences
+from . import chosen_roles, db, host_keys, pins, settings_store as store, silences
 from .dns_fallback import name_key
 
 # app_state: the rename that the engine was asked for, until it is saved here
@@ -165,7 +165,10 @@ def claimed(conn: sqlite3.Connection, doc: Mapping[str, Any]) -> str | None:
 
 
 def begin(conn: sqlite3.Connection, who: str, device_id: int, old: str, new: str) -> None:
-    """Note the rename before the engine gets it. Raises DevicesRefused while
+    """Note the rename before the engine gets it, and that the device's IP
+    override isn't a pin to its DNS address anymore: `follow` would move it to
+    the new name's (pins.disown). A poll takes over one that DNS has for the
+    new name too. Raises DevicesRefused while
     the engine works on a change of its SNMP credential, which finds the
     device by its name."""
     from . import snmp_rotation
@@ -177,6 +180,7 @@ def begin(conn: sqlite3.Connection, who: str, device_id: int, old: str, new: str
             raise store.DevicesRefused(snmp_rotation.wait_text(change))
         if why := taken(store.read(conn).doc, old, new):    # since the caller looked
             raise store.DevicesRefused(why)
+        pins.disown(conn, device_id)
         db.set_state(conn, RENAME_KEY, json.dumps(
             {"id": device_id, "old": old, "new": new, "who": who, "at": db.now()}))
         conn.commit()
@@ -297,8 +301,8 @@ NAMED = {"cables": ("from", "to"), "unmanaged_switches": ("port",),
          "aliases": ("device",)}
 
 
-# ... and what one entry says about a device or a port, where a second one
-# for it would win, or make the settings file unreadable
+# ... and what an entry is about, where a leftover one for the new name would
+# compete with the renamed device's own
 ONE_FOR = {"unmanaged_switches": "port", "components": "component", "vlan_filters": "port",
            "capacities": "port", "internet": "port", "device_roles": "device"}
 
@@ -306,7 +310,8 @@ ONE_FOR = {"unmanaged_switches": "port", "components": "component", "vlan_filter
 def _declared(doc: dict[str, Any], old: str, new: str) -> dict[str, Any]:
     """The settings with the record's new name, however the old one was typed.
     An entry that already named `new`, left over from a device that is gone,
-    gives way to the renamed device's own for the same thing."""
+    gives way to the renamed device's own for the same thing. The device's own
+    all stay, also several for one port, such as a breakout cable's."""
     from .normalize import canonical_name
 
     def renamed(text: str) -> str:
@@ -326,11 +331,17 @@ def _declared(doc: dict[str, Any], old: str, new: str) -> dict[str, Any]:
         entries = [({**e, **{f: renamed(e[f]) for f in fields if f in e}}, e) for e in doc[setting]]
         # a port has one cable, and it can be either end
         keys = fields if setting == "cables" else (ONE_FOR[setting],) if setting in ONE_FOR else ()
-        own: dict[str, int] = {}        # the device's entry for each thing: its last one
-        for n, (e, was) in enumerate(entries):
-            own |= {thing(e[k]): n for k in keys if k in e and e[k] != was[k]}
-        out[setting] = [e for n, (e, _) in enumerate(entries)
-                        if all(own.get(thing(e[k]), n) == n for k in keys if k in e)]
+        own = {thing(e[k]) for e, was in entries for k in keys if k in e and e[k] != was[k]}
+        kept, seen, spec = [], set(), store.SETTINGS[setting]
+        for e, was in entries:
+            if e == was and any(thing(e[k]) in own for k in keys if k in e):
+                continue
+            # sw1:1 and SW1:1 can't both become zed:1 where a file takes one entry for each: the
+            # second keeps the old name, which stays another name of the device
+            e = was if spec.unique and spec.key(e) in seen else e
+            seen.add(spec.key(e))
+            kept.append(e)
+        out[setting] = kept
     if "aliases" in out:        # one for the new name says nothing now, or names another device
         out["aliases"] = [e for e in out["aliases"] if canonical_name(e["name"]) != new]
     return out

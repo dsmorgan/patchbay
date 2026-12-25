@@ -456,8 +456,8 @@ def _hold_address(client: httpx.Client, base: str, headers: Mapping[str, str], s
     A device with an override keeps it, whoever set it: a rename doesn't
     change where that one is polled. One that the engine polls elsewhere is
     refused, because the override would move it. As with an add, the override
-    isn't recorded as patchbay's pin to a DNS address (pins.disown), so the pin
-    step leaves it when the new name has another address in DNS, in each mode.
+    isn't recorded as patchbay's pin to a DNS address, so the pin step leaves it
+    when the new name has another address in DNS, in each mode.
     A Don't pin mark stays. The override may stay after a rename that fails: it
     is the address that the device had already."""
     name, address = device["name"], device["address"]
@@ -490,6 +490,8 @@ def _rename_there(client: httpx.Client, conn: sqlite3.Connection, base: str,
     if taken is not None and (row is None or taken["device_id"] != row["device_id"]):
         # someone renamed it in the engine already, or it is another device
         if row is None and taken.get("overwrite_ip") == device["address"]:
+            pins.disown(conn, taken["device_id"])       # as device_rename.begin does
+            conn.commit()
             return taken
         raise EngineError(f"The monitoring engine has another device called {new}.")
     if row is None:
@@ -502,8 +504,6 @@ def _rename_there(client: httpx.Client, conn: sqlite3.Connection, base: str,
     found = row["device_id"]
     if not str(row.get("overwrite_ip") or "").strip():
         _hold_address(client, base, headers, settings, row, device)
-        pins.disown(conn, found)
-        conn.commit()
     device_rename.begin(conn, who, found, old, new)
     why, status, sent = "", None, True
     try:
@@ -540,14 +540,16 @@ def settle(conn: sqlite3.Connection, env: Mapping[str, str], listed: Iterable[Ma
         try:
             device_rename.save(conn, env, p["who"], p["old"], p["new"], row, settled=True)
         except store.DevicesRefused as e:
-            if (any(d["name"] == p["old"] for d in store.read(conn).doc.get("devices", ()))
-                    and 0 <= db.now() - p["at"] < RETRY_S):
+            listed_here = any(d["name"] == p["old"] for d in store.read(conn).doc.get("devices", ()))
+            if listed_here and 0 <= db.now() - p["at"] < RETRY_S:
                 return [f"[warn] devices: the monitoring engine renamed {p['old']} to {p['new']}, "
                         f"and patchbay can't: {e}"]
             # it was deleted here since. Or its name went to another device, which
             # device_rename.claimed prevents: then this doesn't block Settings for good
             device_rename.drop(conn)
-            return []
+            return [f"[warn] devices: the monitoring engine renamed {p['old']} to {p['new']}, and "
+                    f"patchbay gave up on saving that after an hour, so it still has {p['old']}: {e}"
+                    ] if listed_here else []
         return [f"[ok]   devices: {p['old']} is now {p['new']}, as the monitoring engine has it"]
     if 0 <= db.now() - p["at"] < 2 * TIMEOUT_S + 60:
         return []

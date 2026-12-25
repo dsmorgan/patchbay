@@ -1340,9 +1340,9 @@ If the device reports a system name over SNMP, the maps go on showing it by that
   adopted can, patchbay first sets the override to the device's address on **Settings**, so
   that the engine doesn't look for the device at the new name's DNS address. It does that for a
   device marked **Don't pin** too, and with pinning `off`. If the engine doesn't take the
-  override, or polls the device at another address now, nothing is renamed. With
-  **Pin LibreNMS devices to their DNS addresses** on `follow`, a pin that patchbay set from DNS
-  moves to the new name's DNS address, so check that DNS has the right one.
+  override, or polls the device at another address now, nothing is renamed. Pinning
+  doesn't move a renamed device to another address, even on `follow`. Once DNS has the
+  device's address for the new name, `follow` follows DNS for it again.
 - **A new name and another SNMP credential** take two saves. A rename also waits while the
   engine works on a change of the device's credential, and for up to 30 seconds while
   patchbay polls.
