@@ -536,7 +536,7 @@ wait_discovery() {
 #             for one whose fields fail a check; nothing for any other file
 jread() {
     python3 -I - "$@" 2>/dev/null <<'PY' || true
-import calendar, json, os, re, stat, sys, time
+import calendar, ipaddress, json, os, re, stat, sys, time
 
 what, path = sys.argv[1], sys.argv[2]
 kind = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -609,8 +609,14 @@ elif what == "snmp":
     # `snmp`, and refuses the request
     task = "assign" if "assign" in d else "secret"
     names, snmp = d.get("devices"), d.get("assign" if task == "assign" else "snmp")
-    if task == "assign" and ("snmp" in d or not isinstance(names, list) or len(names) != 1):
-        bad()
+    if task == "assign":
+        if "snmp" in d or not isinstance(names, list) or len(names) != 1:
+            bad()
+        try:        # the address that the form showed, as patchbay spells it
+            if str(ipaddress.ip_address(d["address"])) != d["address"] or "%" in d["address"]:
+                bad()
+        except (KeyError, TypeError, ValueError):
+            bad()
     if not text(d.get("credential"), 64) or not isinstance(names, list) \
             or not 0 < len(names) <= 5000 or not isinstance(snmp, dict):
         bad()
@@ -780,7 +786,8 @@ note_db_request() {
 # finishes as done.
 #
 # A request with `assign` in place of `snmp` (#748) gives one device another
-# of patchbay's SNMP credentials, by the same steps: checked over SNMP first,
+# of patchbay's SNMP credentials, by the same steps: refused when the engine
+# polls the device at another address than the request's, checked over SNMP first,
 # and with nothing changed for the devices that share its row.
 
 # rotate_snmp: one step of a change of an SNMP credential's secret, when

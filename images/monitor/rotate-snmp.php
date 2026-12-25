@@ -25,7 +25,8 @@
 //
 // A request with `assign` in place of `snmp` (#748) gives its one device
 // another of patchbay's credentials, which can be of another version. The
-// steps are the same. The engine's API can change a device's credential too
+// steps are the same, but nothing is sent when the engine polls the device at
+// another address than the request's `address`, which the form showed. The engine's API can change a device's credential too
 // (PATCH /devices), but without a check, so a wrong one would stop the graphs.
 ini_set('display_errors', '0');
 error_reporting(0);
@@ -58,6 +59,19 @@ function key_of(mixed $name): string
     return is_string($name) ? strtolower(rtrim(trim($name), '.')) : '';
 }
 
+// one address in two spellings, such as IPv6 with its zeros written out; a name
+// is never an address, whatever it resolves to
+function same_address(mixed $a, mixed $b): bool
+{
+    foreach ([$a, $b] as $v) {
+        if (! is_string($v) || filter_var($v, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+    }
+
+    return inet_pton($a) === inet_pton($b);
+}
+
 function names(array $names): string
 {
     $shown = array_slice($names, 0, 10);
@@ -79,7 +93,8 @@ if (! is_array($request) || ($request['format'] ?? null) !== 1 || ($request['rot
         || ! text($request['credential'] ?? null, 64) || ! is_array($snmp) || ! is_array($devices)
         || ! array_is_list($devices) || count($devices) === 0 || count($devices) > 5000
         || ($request['nonce'] ?? null) !== $nonce
-        || ($assign && (array_key_exists('snmp', $request) || count($devices) !== 1))) {
+        || ($assign && (array_key_exists('snmp', $request) || count($devices) !== 1
+            || ! same_address($request['address'] ?? null, $request['address'] ?? null)))) {
     answer('failed', "The engine couldn't read patchbay's request. Nothing changed.");
 }
 foreach ($devices as $name) {
@@ -190,6 +205,11 @@ try {
         if ($same($dpm->secret)) {
             $done[] = $name;
             continue;
+        }
+        if ($assign && ! same_address($device->pollerTarget(), $request['address'])) {
+            answer('failed', "The engine polls $name at another address than $request[address], the one on Settings, "
+                . "so it sent nothing and changed nothing. Check the device's name in DNS and its IP override in the "
+                . 'engine, or delete the device on Settings and add it again.');
         }
         if ($assign && $version === 'v2c' && ($dpm->settings['version'] ?? null) === 'v1') {
             // set by hand for the credential before: patchbay's are never v1

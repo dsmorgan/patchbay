@@ -262,6 +262,11 @@ def rotate_snmp(s, args):
     found = [n for n in req["devices"] if n in have]
     absent = [n for n in req["devices"] if n not in have]
     new = [n for n in found if have[n]["secret"] != snmp]
+    if assign and new and have[new[0]].get("address", req["address"]) != req["address"]:
+        save(s)
+        print("failed")
+        print(f"The engine polls {new[0]} at another address than {req['address']}.")
+        return 1
     silent = [n for n in new if snmp not in have[n].get("answers", [])]
     if assign and (silent or absent):
         save(s)

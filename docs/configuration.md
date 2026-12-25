@@ -1154,7 +1154,9 @@ then outlives the engine: a new host gets its devices back from a backup.
     saved then, so save them again after that.
   - **If the device's address changed** after you opened the form, as when someone deleted
     the device and added it again, nothing is saved. The page names the new address,
-    and you save again if it is right.
+    and you save again if it is right. The engine also refuses to send the credential,
+    and the page says so, if it polls the device at another address than the one on
+    Settings, as when its IP override was changed.
   - **One change runs at a time,** counting **Change secret**. While one runs, you can't
     delete the credential that the device is getting. If you delete the device, its
     change is dropped.

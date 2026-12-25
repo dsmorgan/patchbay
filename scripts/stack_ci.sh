@@ -615,6 +615,15 @@ grep -q '<option value="cibad" selected>' <<< "$answer" && grep -q 'value="ci-no
 ! grep -q 'ci-note' <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/devices")" || fail "patchbay saved the note after a refused credential"
 # the device takes SNMPv3 too, and gets it with a note in one save
 sim_config simboth.example.net "$v3_get" "rocommunity cinewcommunity default\n$v3_user"
+# the engine polls it elsewhere, here by a name that leads to the same device, which
+# would answer: the engine sends nothing to an address that the form didn't show
+sql "update devices set overwrite_ip = 'snmp-sim' where device_id = $device_id"
+answer=$(edit_device ci ci3 "&was_note=&note=ci-note")
+[ "${answer##*$'\n'}" = "409 " ] && grep -q "polls snmp-sim at another address" <<< "$answer" \
+    || { echo "$answer" | sed 's/<[^>]*>//g' | grep -v '^\s*$' | tail -20; fail "the engine took a credential for another address"; }
+[ "$(sql "select secret_id from device_polling_methods where method_type = 'snmp' and device_id = $device_id")" = "$row" ] \
+    || fail "the engine changed a device that it polls at another address"
+sql "update devices set overwrite_ip = '$sim_ip' where device_id = $device_id"
 answer=$(edit_device ci ci3 "&was_note=&note=ci-note")
 case "${answer##*$'\n'}" in
     "303 $base/settings/devices?edit=saved&snmp=changed"*) ;;
