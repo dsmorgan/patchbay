@@ -7,6 +7,11 @@ you download once and never edit.
 
 ## Quick start
 
+You need Docker Engine 24.0 or later with Docker Compose 2.20.1 or later. Check
+with `docker version` and `docker compose version`. On a Synology NAS, Container
+Manager installs both. With Podman, follow
+[Run patchbay with Podman](podman.md) instead.
+
 ```sh
 mkdir patchbay && cd patchbay
 curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml
@@ -14,80 +19,28 @@ docker compose up -d
 docker compose logs patchbay
 ```
 
-You need no env file, no `chown`, and no `sudo`. The first lines that say
-what to do are the release, the stack revision, and a setup code. Your release,
-revision, and code can differ:
+You need no env file, no `chown`, and no `sudo`. The log shows an address and a
+setup code. Yours differ from this sample:
 
 ```text
 patchbay  | patchbay X.Y.Z, stack revision N
 patchbay  | This install has no password yet.
 patchbay  | Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
-patchbay  | (That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
 ```
 
-Lines from the web server follow, and end with
-`patchbay is ready on port 8113, unless you changed it (8080 is only inside the container)`.
-patchbay can't see which port the host gives its container.
+Open the address, [set the password](#set-the-first-password), and
+[finish the setup](#finish-the-setup) in the browser.
 
-The browser takes it from there, on `http://<this host>:8113/setup`, the port
-that the stack file publishes. A new install takes 8 steps in all: the 4
-commands above, and then 4 screens, or 3 if a UniFi controller runs your network.
-
-5. **A password.** Enter the setup code, and choose a password. Sign-in is on
-   from then. See [Set the first password](#set-the-first-password).
-6. **Your first switch.** Enter an SNMP credential, and then the switch's
-   hostname or IP address. patchbay looks up the other one and shows you both,
-   and **Add this device** adds the switch to the monitoring engine. If you want
-   its config backed up, enter a read-only login after that. If a UniFi controller
-   or console runs your network, select **UniFi** at the top instead: [its
-   screen](#set-up-with-a-unifi-controller) takes the place of this one and the next.
-7. **Its neighbors.** patchbay lists the devices that the switch hears over
-   LLDP or CDP and that nothing monitors yet, usually within a few minutes. You
-   don't have to wait for the list: it's on **Settings** too.
-8. **Platforms, key file, and backups.** Add what SNMP can't see, if you run it:
-   the firewall, the wireless controller, the hypervisor, and IPAM, each with
-   **Test connection**. Copy the key file off the host with the command that the
-   screen shows, and check the switch for scheduled backups.
-
-You edit no file, and you can skip any screen after the password. See
-[Finish the setup](#finish-the-setup) for each one.
-
-**Requirements:** Docker Engine 24.0 or later, with Docker Compose 2.20.1 or
-later (the `docker compose` plugin, not the old `docker-compose`). Check with
-`docker version` and `docker compose version`. On a Synology NAS, Container
-Manager installs both.
-
-**Podman:** the release also attaches the stack as Podman units
-(`patchbay-quadlet.tar.gz`), for Podman 4.9 or later with the netavark
-network backend. See [Run patchbay with Podman](podman.md) for the install,
-upgrade, going back, and a rootful install.
-
-**Upgrade:** `docker compose pull && docker compose up -d`, run where
-`compose.yaml` is. See [Upgrade](#upgrade).
-
-**Remove:** `docker compose down -v` removes the containers, the networks, and
-every named volume, and leaves the directory. It deletes the database, so
-[back it up](#back-up-and-restore) first if you want to keep anything.
-
-If you already run LibreNMS and Oxidized, use `compose.app.yaml` instead. It
-has only the two patchbay services, and you save it as `compose.yaml`, so
-every other command stays the same:
+**If you already run LibreNMS and Oxidized,** use `compose.app.yaml`, which has
+only the two patchbay services. Save it as `compose.yaml`, so that every other
+command stays the same. In place of the `curl` command above, run:
 
 ```sh
-mkdir patchbay && cd patchbay
 curl -fsSL -o compose.yaml https://github.com/dsmorgan/patchbay/releases/latest/download/compose.app.yaml
-docker compose up -d
-docker compose logs patchbay
 ```
 
-On a host with sign-in off, **Ops** can't switch a LibreNMS source that
-reaches the built-in engine by its older name to managed: the offer stays open
-without a **Switch to managed** button, because editing a source takes sign-in.
-Turn on sign-in, or set `PATCHBAY_OPEN_SOURCE_EDITING=on` in your env file for
-the change and turn it off afterward. Leave the item open until then:
-**Keep the source** closes it for good. Adopting the engine's devices also needs sign-in: the
-override doesn't cover devices. Managed mode only adds devices to the engine,
-so leaving them unadopted is safe until you sign in.
+Later, you can [back up](#back-up-and-restore), [upgrade](#upgrade), or
+[remove](#tearing-down) the install.
 
 ## The stack file
 
@@ -203,17 +156,17 @@ working copy when you finish.
 
 A new install keeps `/data`, `/share`, and the config backup engine's files
 in named volumes. Docker keeps a volume under its own directory, and you
-can't open it with a file manager or write to it as yourself. Commands in this
-guide that name `data/...` assume a folder on the host
-(`PATCHBAY_DATA=./data`). With a volume, use these routes instead. Run every
-command where `compose.yaml` is.
+can't open it with a file manager or write to it as yourself. Use these routes
+instead, where `compose.yaml` is. They also work with a
+[folder on the host](#move-a-volume-to-a-folder-on-the-host)
+(`PATCHBAY_DATA=./data`): `/data` in the container is then that folder. Its files
+belong to uid 10001, so you need `sudo` to open them on the host.
 
 **Copy a file out.** `docker compose cp` copies from a running or a stopped
 service, and the copy belongs to you:
 
 ```sh
-docker compose cp patchbay:/data/patchbay.key ./patchbay.key
-chmod 600 patchbay.key
+docker compose cp patchbay:/data/.env ./patchbay.env
 ```
 
 **Put a file in.** Don't use `docker compose cp` for this: it doesn't give the
@@ -226,19 +179,10 @@ docker compose run --rm --no-deps -T --entrypoint sh patchbay \
   -c 'umask 077; cat > /data/patchbay.key' < patchbay.key
 ```
 
-The same command puts back an env file (`/data/.env`). It runs whether or not
-the services run: restart them afterward.
-
-**Restore a backup of your own.** Put the file in with the same route, then
-name it as the container sees it. The restore needs the services stopped:
-
-```sh
-docker compose stop patchbay poller
-docker compose run --rm --no-deps -T --entrypoint sh patchbay \
-  -c 'umask 077; mkdir -p /data/backups; cat > /data/backups/restore.db' < patchbay-2026-01-01.db
-docker compose run --rm patchbay patchbay restore /data/backups/restore.db
-docker compose up -d
-```
+For another file, change both names: `/data/.env` for the env file, or
+`/data/restore.db` for a backup that you want to [restore](#restore). Never write to
+`/data/patchbay.db` this way. The command runs whether or not the services run:
+restart them after you put back the key file or the env file.
 
 **Copy the config history out and back.** The history is the git repository
 `repo/` in the `configs` volume, and the config backup engine owns it (uid and
@@ -443,40 +387,25 @@ move to a new major is supported only from the last minor before it.
 
 ## Set the first password
 
-A new install from the stack file starts in setup mode and needs no env file:
-patchbay serves only `/setup` until you set a password. The log shows the
-address and a setup code:
+Until you set a password, patchbay serves only its setup page. Enter the setup
+code from the log, and a password of at least 8 characters. Sign-in is on from
+then, and your browser goes on to the setup wizard. To move an install to this
+host instead, [restore its backup](#restore-on-a-new-host-from-the-setup-page) on
+the same page.
 
-```sh
-docker compose logs patchbay
-```
+- The address has the port that the stack file publishes, 8113. If you set
+  `PATCHBAY_PORT` in `.env`, use that one.
+- Each start makes a new code until someone uses one, so take the last one in
+  the log.
+- To set the password on the host instead, use the command in
+  [Reset a lost password](#reset-a-lost-password).
+- The log shows no code if the install already has a database, or if the
+  environment or the env file sets a password. See
+  [First-run setup and the stored password](configuration.md#first-run-setup-and-the-stored-password).
 
-```text
-patchbay X.Y.Z, stack revision N
-This install has no password yet.
-Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
-(That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
-```
-
-Open the address on the port that the stack file publishes (8113 unless
-`PATCHBAY_PORT` in `.env` says otherwise), enter the code
-and a password of at least 8 characters, and sign-in is on from then: the
-browser that set it is signed in, and goes on to the
-[setup wizard](#finish-the-setup). The log
-shows a new code at every start until someone uses one. To set the password
-from the command line instead, use the command in
-[Reset a lost password](#reset-a-lost-password). See
-[First-run setup and the stored password](configuration.md#first-run-setup-and-the-stored-password).
-This applies only to a database that the stack file creates: an install that
-already has a database, or a compose file of your own that doesn't set
-`PATCHBAY_STACK`, keeps the sign-in mode it has. An env file that sets a
-password (`PATCHBAY_PASSWORD_HASH` or `PATCHBAY_PASSWORD`) skips setup: sign-in
-is on with that password.
-
-If you turn sign-in off with `PATCHBAY_AUTH=none` in the env file
-(`/data/.env` in the container), also set `PATCHBAY_ALLOWED_HOSTS` there to
-the names you open patchbay by,
-for example `PATCHBAY_ALLOWED_HOSTS=patchbay.example.net`, and restart the
+If you turn sign-in off with `PATCHBAY_AUTH=none` in `/data/.env`, also set
+`PATCHBAY_ALLOWED_HOSTS` there to the names that you open patchbay by, for example
+`PATCHBAY_ALLOWED_HOSTS=patchbay.example.net`, and restart the
 `patchbay` service. Otherwise a malicious web page can reach the UI through
 your browser, and `/ops` shows a warning saying so.
 [configuration.md](configuration.md#allowed-hosts) covers reverse proxies.
@@ -519,109 +448,41 @@ provider.
 ## Finish the setup
 
 On its first start, the monitoring engine sets itself up for patchbay: it
-makes a service account and its API token, sets its discovery interval to one
-hour, and writes its address and the token into the `link` volume. See
-[What the engines share with patchbay](#what-the-engines-share-with-patchbay).
-patchbay reads that volume by itself and polls both engines, so you add no
-data source for them: **Settings** lists them as managed.
+takes a few minutes, and the wizard says so until then. You add no data source
+for the two engines that the stack runs.
 
-After the password, a new install goes on to the setup wizard. Each screen is
-a part of **Settings**, and saves through it, so anything that you skip is
-there later. Until you finish, **Settings** links back to the wizard, and
-**Stop offering setup** on any screen takes the "Continue setup" box away while
-leaving the screens open. An
-install that you upgraded, moved, or restored has its devices already, and
-doesn't show the wizard.
+The wizard explains each screen. You can skip any of them: everything on them is
+on **Settings** too, which links back to the wizard until you finish. An install
+that you upgraded or restored doesn't show the wizard. With `compose.app.yaml`, see
+[Set up with your own engines](#set-up-with-your-own-engines).
 
-The first screen asks **What runs your network?** If patchbay is to read your
-switches over SNMP, go on with the screen as it is. If a UniFi controller or
-console runs your network, select **UniFi (a controller or console)**, or **Both** if
-UniFi runs only some of it, such as your access points:
-see [Set up with a UniFi controller](#set-up-with-a-unifi-controller). You can change
-the answer there until you finish.
+Have this ready:
 
-1. **Your first switch.** The screen has three steps, which stay in view and
-   say when they are done:
+1. **What runs your network.** For switches over SNMP, go on with this screen.
+   From 0.51.0, you can select **UniFi (a controller or console)** or **Both**:
+   see [Set up with a UniFi controller](#set-up-with-a-unifi-controller).
+1. **Your first switch.** You need its hostname or IP address, and a read-only
+   SNMP v2c community or v3 user. Turn on LLDP or CDP on your switches: the
+   topology map gets its strongest evidence from them.
 
-   1. **SNMP credential:** a v2c community, or a v3 user. For v3, pick the level that
-      the switch requires; the form starts at `authPriv`.
-   2. **The switch:** enter its hostname or IP address. patchbay looks the other
-      one up in DNS and shows you both. The lookup adds nothing: check the name
-      and the address, and select **Add this device**. (Without JavaScript, or if
-      you are faster than the lookup, the first **Add this device** only looks up,
-      and the second one adds.) patchbay asks the monitoring engine to add the
-      switch, monitored by that address, and shows the operating system and the
-      hardware that the engine found. The engine checks the switch over SNMP
-      first, which can take up to a minute. If the switch answers a ping and not
-      SNMP, the form also takes the right community or password for the
-      credential, until a device uses it. If the switch answers and gives no name
-      and no type, the step isn't done: it names the likely cause, such as an SNMPv3
-      level that is too low, and lets you delete the switch and add it again.
-   3. **Config backup** (optional): a read-only login on the switch. patchbay
-      writes the config backup engine's device list, and the engine starts by
-      itself ([Config backup logins](configuration.md#config-backup-logins)). It
-      fills in the **Oxidized model**, which tells the engine which commands to
-      use, when it knows the one for the operating system. Otherwise, pick it
-      yourself: see [Choose an Oxidized
-      model](configuration.md#choose-an-oxidized-model). The engine checks each
-      device's SSH host key against the one it recorded, and trusts the first key
-      it sees, so add devices from a network that you trust, and use an account
-      that can do nothing else ([SSH host keys](configuration.md#ssh-host-keys)).
-      The step is done when a backup succeeded. If the switch refuses the login,
-      the step says so by itself, and you correct the login there, or the model
-      if that may be wrong. Without JavaScript, reload the page.
+   To back up the switch's config, also give patchbay a login. The engine
+   trusts the first SSH host key that it sees, so do this from a network that you
+   trust, with a read-only account that can do nothing else. See
+   [Config backup logins](configuration.md#config-backup-logins) and
+   [Choose an Oxidized model](configuration.md#choose-an-oxidized-model).
+1. **Its neighbors.** patchbay lists the devices that the switch hears and that
+   nothing monitors, usually within a few minutes. You don't have to wait.
+1. **Platforms, key file, and backups.** Add the firewall, wireless controller,
+   hypervisor, and IPAM that you run, each with **Test connection**.
+   [Least privilege per source](configuration.md#least-privilege-per-source) says
+   which account each one needs.
 
-   On a new install the monitoring engine can take a few minutes to set itself
-   up; until then the screen says that it is starting.
-2. **Its neighbors.** patchbay lists the devices that your switches hear over
-   LLDP or CDP and that match no device it knows. The list comes from the
-   polls, and usually fills within a few minutes of the add. While it is empty,
-   the screen polls by itself about every 30 seconds, for about 10 minutes
-   after you add a switch. Without JavaScript, or after that, select **Poll
-   now**. You can also go on and come back to the list on **Settings**. Add the
-   ones that you want, with the same SNMP credential or another, or dismiss
-   them. Enable LLDP or CDP on your switches: neighbor discovery is where the
-   topology map's strongest evidence comes from.
-3. **Platforms, key file, and backups.** The screen offers the other systems
-   that patchbay can read by what they are: a firewall (OPNsense or pfSense), a
-   wireless controller (UniFi), a hypervisor (vSphere), IP address management
-   (phpIPAM), and what your plugins add. Add the ones that you run, and use
-   **Test connection**, or skip this and add them later on **Settings**. The
-   stack's own engines aren't on this list unless one has a problem. When the
-   stack runs no monitoring engine, as with `compose.app.yaml`, your own
-   LibreNMS is first on the list: add it first, because the map comes from it.
-   Then copy the key file off the host. In the folder of your `compose.yaml`:
+Before you select **Finish setup**, do two things on the last screen. Together,
+they can restore the install:
 
-   ```sh
-   docker compose cp patchbay:/data/patchbay.key ./patchbay.key
-   chmod 600 patchbay.key
-   ```
-
-   With Podman, `podman cp patchbay:/data/patchbay.key ./patchbay.key`. Keep
-   the copy apart from the database backups ([Back up the key
-   file](#back-up-the-key-file)). patchbay offers no download of the key
-   file, because a download would send it across the network, unencrypted on
-   an install without HTTPS.
-
-   The key decrypts the stored credentials and webhook URLs. `patchbay backup`
-   leaves it out on purpose, so it's the one file that a backup can't replace:
-   without it, a restore asks you to enter every credential again. Keep the copy
-   off the host and apart from your backups, in a password manager for example,
-   and then delete the local `./patchbay.key`. You need it only to restore onto a
-   new volume or host ([Restore](#restore)). See
-   [Back up the key file](#back-up-the-key-file).
-
-   The screen asks you to confirm that you saved
-   it, and has the switch for [scheduled backups](#scheduled-backups), which
-   is on: one backup a day into the `backups` folder of the `data` volume
-   (`/data/backups` in the container).
-
-   When you have everything set up, select **Back up now**, and then **Download
-   a backup**. The backup has your password, devices, and settings, so with the
-   key file it restores the install. If you change something afterward, the
-   screen says that no backup has everything yet: make another one. The poller's
-   first backup can be from before you set anything up, so the screen doesn't
-   offer it. **Finish setup** takes you to the map.
+- [Copy the key file](#back-up-the-key-file) off the host. No backup holds it.
+- Select **Back up now**, and then **Download a backup** (from 0.51.0). In an
+  earlier release, [back up from the command line](#back-up).
 
 ### Set up with a UniFi controller
 
@@ -1628,399 +1489,251 @@ the read-only mount or the full disk, and start it again.
 
 ## Back up and restore
 
-`./data/patchbay.db` holds state that nothing can regenerate: your settings,
-such as data sources, aliases, and cables, notification webhook URLs, silences,
-alert rules, the key that redacts config history, and the config history of your
-firewall and plugins. With `compose.yaml`, the switches' config history is in
-the `configs` volume instead. With `compose.app.yaml`, it's in your own
-Oxidized. The next poll rebuilds the device model, but not these. Back the file
-up with `patchbay backup`, not with `cp`: while the poller writes, a plain copy
-can capture a half-finished transaction, but `backup` uses SQLite's backup API
-and always produces a consistent database.
+patchbay's database, `/data/patchbay.db`, holds what nothing can regenerate: your
+settings, data sources, alert rules, and password, and the config history of your
+firewall and plugins. patchbay backs it up every day, onto the same volume. The
+rest is yours to do:
 
-**The backup file contains secrets,** such as the key that signs sessions. The
-credentials of your data sources and the webhook URLs in it are encrypted, and the key
-for them is in another file, which you [back up separately](#back-up-the-key-file). Treat
-the backup like `data/.env`. `patchbay
-backup` creates it with mode 600 and refuses to write inside
-the share (`/share`) or `PATCHBAY_SNAPSHOT_DELIVER_DIR`, because the off-host share is meant to be
-read by a sync client. Encrypt a backup before it leaves your control. If someone else
-gets a copy of a backup, change the password or select **Sign out everywhere** on
-**Settings**.
+- Copy [the key file](#back-up-the-key-file) off the host once.
+- Copy [a backup](#back-up) off the host now and then, to another place than the
+  key file.
+- If you made one, copy [the env file](#move-files-into-and-out-of-a-volume),
+  `/data/.env`.
+- Copy [the switches' config history](#move-files-into-and-out-of-a-volume), which
+  is in the `configs` volume. With `compose.app.yaml`, it's in your own Oxidized.
+
+**A backup contains secrets,** such as the key that signs sessions. Encrypt it
+before it leaves your control. If someone else gets a copy, select **Sign out
+everywhere** on **Settings**, and change the password.
+
+Run the commands where `compose.yaml` is. With Podman, use `podman exec` and
+`podman cp` in place of `docker compose exec` and `docker compose cp`, and restore
+as in [Go back](podman.md#go-back).
 
 ### Back up
 
-With sign-in on, select **Back up now** on **Ops**, under **Backups**, and then
-**Download a backup**. **Ops** says when the newest backup was made, and whether
-it has your latest changes. [Back up now](configuration.md#back-up-now) has the
-details.
-
-To back up from the command line, or with sign-in off, run the command inside the container. It runs as uid 10001, the owner of
-`/data`, and the stack keeps running:
+On **Ops**, under **Backups**, select **Back up now** (from 0.51.0), and then
+**Download a backup**. Both need sign-in. From the command line, in any release:
 
 ```sh
-docker compose exec patchbay patchbay backup /data/backups/patchbay-$(date +%F).db
+docker compose exec patchbay patchbay backup /data/backups/
 ```
 
-The command creates `/data/backups` (mode 700) if needed, prints the path and
-size, and exits non-zero on failure. Pass a directory instead of a file to get
-a timestamped name, and `--force` to overwrite an existing file.
-
-With the stack file's `data` volume, copy the file out of the container. The
-copy keeps mode 600 and belongs to you, so you need no `sudo`:
+The command prints the name of the file. Copy it out:
 
 ```sh
-docker compose cp patchbay:/data/backups/patchbay-2026-01-01.db /safe/place/
+docker compose cp patchbay:/data/backups/NAME.db ./
 ```
 
-With a folder on the host (`PATCHBAY_DATA=./data`), the file appears at `data/backups/` owned by 10001 with mode 600,
-so copy it with `sudo`. The `cp` keeps mode 600, which keeps the copy private,
-and the `chown` makes it yours to read:
-
-```sh
-sudo cp data/backups/patchbay-2026-01-01.db /safe/place/
-sudo chown "$USER" /safe/place/patchbay-2026-01-01.db
-```
-
-To keep a readable copy of the settings alone, use
-[`patchbay settings export`](configuration.md#import-and-export-from-the-command-line).
-
-A backup of `patchbay.db` doesn't cover everything. Also back up
-[the key file](#back-up-the-key-file), `data/.env` (sign-in, and your data sources while
-sign-in is off), and the config backup engine's repository (`repo/` in the
-`configs` volume: device config history), per [Where the state
-lives](#where-the-state-lives). On the stack file's volumes, [Move files into
-and out of a volume](#move-files-into-and-out-of-a-volume) copies the env file
-and the repository. Run the commands in this section from the directory that
-holds `compose.yaml`.
+Don't copy `patchbay.db` itself: while patchbay writes, the copy can be damaged.
+patchbay never deletes a file that this command wrote, so remove old ones, and
+don't run it from a cron job.
 
 ### Scheduled backups
 
-patchbay backs up its database every day, so you need no cron job. The poller
-writes `scheduled-<UTC time>.db` into `data/backups/` at 03:00 in the container's
-`TZ`, keeps the newest seven, and never removes a backup that an upgrade took,
-one that **Back up now** made, or one that you wrote with `patchbay backup`. It is on
-unless you turn it off. **Settings**, under **Backups**, sets the time and the
-number to keep, shows when the last backup ran and how big it was, and, when you
-sign in, links to **Download a backup**. A failed backup, or one skipped because the disk is almost full, shows on
-**Settings** and **Ops**, and the next try comes an hour later.
-[Scheduled backups](configuration.md#scheduled-backups) has the details.
+The poller writes a backup to `/data/backups` at 03:00 in the container's time zone
+(`TZ`), and keeps the newest seven. If one fails, **Ops** and **Settings** say so.
+If you lose the volume, you lose these backups with the database, so keep a copy on
+another machine.
 
-A scheduled backup is a file in the `data` volume, beside the database, so
-losing that volume loses both. Keep a copy on another machine: use **Download a
-backup** on **Settings**, or copy the file out as above (from `data/backups/`
-with a folder on the host, `PATCHBAY_DATA`). Copy the key file separately. If a
-cron line of yours runs `patchbay backup /data/backups/`, delete it: patchbay
-never prunes those files.
+**Settings**, under **Backups**, has the time, the number to keep, and whether the
+schedule is on. Before 0.51.0, it can be off on an upgraded install until you turn it on.
+See [Scheduled backups](configuration.md#scheduled-backups).
 
 ### Back up the key file
 
-`data/patchbay.key` decrypts the credentials and webhook URLs in the database.
-`patchbay backup` doesn't copy it. Copy it once, after the first start. With
-the stack file's `data` volume:
+The key file decrypts the credentials and webhook URLs in the database. Without it,
+a restore brings back everything else, and you enter those again.
 
 ```sh
-docker compose cp patchbay:/data/patchbay.key /another/safe/place/
+docker compose cp patchbay:/data/patchbay.key ./patchbay.key
+chmod 600 patchbay.key
 ```
 
-With a folder on the host:
-
-```sh
-sudo install -m 600 -o "$USER" data/patchbay.key /another/safe/place/
-```
-
-Keep the copy away from the database backups, for example in a password manager: someone
-who has both can read every credential. A job that copies the whole `data` folder copies
-both, so leave the key file out of it. patchbay never changes the file. If you lose it and
-patchbay creates a new one, copy the new one.
-
-Without the key file, a backup still restores everything else, and you enter the
-credentials and webhook URLs again.
-
-Backups, disk snapshots, and copies of `data` from before 0.30.0 hold the webhook URLs as
-plain text. Delete them when you no longer need them, or replace the URLs.
+Move the copy to a password manager, for example, and delete the local file.
+**Keep it apart from the backups:** someone who has both can read every credential.
+If a job of yours copies the whole `data` folder, leave the key file out. patchbay
+never changes the key file, so one copy is enough, unless you
+[replace the key](configuration.md#the-key-file).
 
 ### Restore
 
-`patchbay restore` replaces the database with a backup. It's the way back after
-an upgrade: an older release doesn't run on a database that a newer one has
-migrated ([Supported moves](#supported-moves)), and you lose what changed since
-the backup. To go back:
+A restore replaces the database, and you lose what changed since the backup. The key
+file, the engines' data, and the switches' config history stay as they are.
 
-1. In the `.env` file beside `compose.yaml`, set `PATCHBAY_VERSION` to the
-   release that you go back to, and run `docker compose up -d`. It refuses the
-   newer database, and changes nothing.
-1. Read the commands in `docker compose logs patchbay`, and run them. They name
-   the newest backup that this release can open:
+1. Find the backup:
+
+   ```sh
+   docker compose run --rm patchbay ls /data/backups
+   ```
+
+   To restore a file that you kept elsewhere, first
+   [put it in](#move-files-into-and-out-of-a-volume) as `/data/restore.db`, and
+   use that path in the next step.
+
+1. Stop both services, restore, and start them. If you run `patchbay mcp`, stop it
+   too: the command can't detect it.
 
    ```sh
    docker compose stop patchbay poller
-   docker compose run --rm patchbay patchbay restore /data/backups/pre-upgrade-<from>-to-<to>-<time>.db
+   docker compose run --rm patchbay patchbay restore /data/backups/NAME.db
    docker compose up -d
    ```
 
-If the log names no backup, as in 0.50.0 and earlier, list them with
-`docker compose run --rm patchbay ls /data/backups`. Take the newest
-`pre-upgrade-<from>-to-...` file whose `<from>` is the release that you go back
-to, set `PATCHBAY_VERSION` to that `<from>`, and run the same three commands.
+1. Open **Ops**, and wait for a poll, which refreshes the device model.
 
-The engines stay on the newer release, and their data doesn't go back.
+The command checks the file before it replaces anything, and refuses while a service
+has the database open. It needs free space for one more copy of the backup. Always
+use it, and never copy a file over the database yourself.
 
-`patchbay restore --pre-upgrade` restores the newest backup that an upgrade
-took, in `data/backups/` ([the automatic backup](#the-automatic-backup)). After
-patch upgrades, that's the state from before the last patch, which an earlier
-minor still refuses, so name the file then. To restore a
-backup of your own, give its path as the container sees it, for example a
-file in a `./data` folder. On the stack file's volume, [put the file
-in](#move-files-into-and-out-of-a-volume) first:
+**Your password stays.** The restore keeps the present password and MCP token, not
+the backup's. To take the backup's instead, such as on a new host, add
+`--with-backup-signin` before the path.
 
-```sh
-docker compose run --rm patchbay patchbay restore /data/patchbay-2026-01-01.db
-```
+**The key file must be the one that the backup was made with.** If it isn't,
+[put your copy back](#move-files-into-and-out-of-a-volume) before you start the
+services. Otherwise, **Settings** lists what to enter again.
 
-If `data/patchbay.key` isn't the file that patchbay used when you made the backup, as on a
-new host, restore your copy of it before you start the services. With a folder
-on the host:
-
-```sh
-sudo install -m 600 -o 10001 -g 10001 /another/safe/place/patchbay.key data/patchbay.key
-```
-
-With the stack file's `data` volume:
-
-```sh
-docker compose run --rm --no-deps -T --entrypoint sh patchbay \
-  -c 'umask 077; cat > /data/patchbay.key' < /another/safe/place/patchbay.key
-```
-
-After the start, **Settings** lists any credential or webhook URL that patchbay can't
-read. See [The key file](configuration.md#the-key-file).
-
-The command refuses a backup that a release before 0.49.0 made, because no
-start of this release could use it, and leaves the database as it was. To
-restore one, see [A database from before 0.49.0](#a-database-from-before-0490).
-
-Open `/ops`. The next poll refreshes the device model, so the restored
-database is only as old as its backup for the state that polling can't
-rebuild.
+If the command refuses a backup from before 0.49.0, see
+[A database from before 0.49.0](#a-database-from-before-0490).
+[What a restore does](stack-internals.md#what-a-restore-does) has the details.
 
 ### Restore on a new host from the setup page
 
-A new install from the stack file starts in setup mode, and its setup page
-offers **Restore from a backup**: enter the setup code from the log and select
-**Continue**, and then choose the backup and the key file. patchbay doesn't need the services
-stopped for this. A backup that `patchbay backup` or a scheduled backup wrote
-works, from this release or an earlier one back to 0.49.0, up to 4 GiB.
+[Install patchbay](#quick-start) on the new host, open the setup page, and use
+**Restore from a backup**. Enter the setup code, and choose the backup and the key
+file. patchbay checks both before it replaces anything. The backup can be from this
+release or an earlier one, back to 0.49.0.
 
-Before it replaces anything, patchbay checks both files:
+The install then has the backup's settings, devices, and password, and the page says
+what is left to do. If the backup holds no password, the page asks for a new one.
 
-- The backup is a SQLite database that passes its integrity check, has
-  patchbay's tables, and comes from a release that this one can open, as in
-  [Supported moves](#supported-moves).
-- The key file is a patchbay key file and opens the credentials that the
-  backup holds. A backup with no saved credentials needs no key file.
+**A backup doesn't hold everything.** Bring these over yourself:
 
-After the restore, the install has the backup's data, settings, password,
-and MCP token, as `patchbay restore --with-backup-signin` takes them. A backup
-that holds no password (its install kept the password in the env file, or ran
-with sign-in off) leaves the install in setup mode, and the page asks for a
-password with the same code. patchbay then brings the engines that the stack
-runs up to date: it writes the config backup engine's device list at once,
-and the next poll adds each device on **Settings** to the monitoring engine.
-**Ops** shows that poll, and its **Poll** button starts one now. An engine
-that you run yourself is left as it is.
+- The switches' config history: [copy the repository](#move-files-into-and-out-of-a-volume).
+- The env file, `/data/.env`, and the certificate files in `/data/tls`, if you had them.
+  Data sources that were only in the env file are missing until you add them.
+- The monitoring engine's graphs, event log, and alert history, and the device types
+  that you set in LibreNMS. They are only in the engine's volumes.
 
-The page also names each source that the old install polled and this one
-doesn't, and says where the old install had it: in its env file or its
-services' environment, which you add on **Settings**, or as an engine of its
-own stack, which this install's stack doesn't have. What the old host's
-services and `patchbay poll` commands noted about [their
-environments](configuration.md#who-can-edit-data-sources) isn't kept: this
-host's own count.
-
-The roles that you [chose for devices](configuration.md#device-roles) are in the
-backup. A device type that you set in LibreNMS isn't: the new engine works out its own.
-
-A backup doesn't hold the engines' own history: the monitoring engine's
-graphs, port history, event log, and alert history, and the config history in
-the config backup engine's repository (`repo/` in the `configs` volume).
-Restore those from backups of the engines' volumes, if you
-kept them.
-
-When patchbay serves plain HTTP (TLS off, and no proxy in front that serves
-HTTPS), the page warns that the upload sends the key file across the network as
-plain text. On a network that you don't trust, restore from the host instead:
-put the backup and the key file into the data directory (on a volume, [with
-the one-off
-container](#move-files-into-and-out-of-a-volume)), stop the services, and run
-`patchbay restore --with-backup-signin`, as in [Restore](#restore).
-Do the same for a backup larger than 4 GiB.
+**Restore from the command line instead** if the page warns that the connection
+isn't encrypted and you don't trust the network, because the upload has the key file
+in it, or if the backup is larger than 4 GiB.
+[Put both files in](#move-files-into-and-out-of-a-volume), and
+[restore](#restore) with `--with-backup-signin`.
 
 ## Upgrade
 
-1. Optional: keep your own copy of `data/.env` and the key file
-   ([Back up the key file](#back-up-the-key-file)). patchbay backs up the
-   database itself before it migrates it, as [described below](#the-automatic-backup),
-   so you no longer back it up first. A backup of your own, as in
-   [Back up](#back-up), is still worth having if you want one off the host.
-1. Read the **Upgrade notes** in the [CHANGELOG](../CHANGELOG.md) for every
-   release between your version and the new one. Some releases change the
-   container user or migrate stored data on first start. From the release
-   that adds them, **Ops** also lists the notes of each release an upgrade
-   crossed, in a **To review** panel, until you dismiss them. If your version
-   is older than 0.49.0, upgrade to 0.49.x first: see
-   [A database from before 0.49.0](#a-database-from-before-0490).
-1. Pull the new images and recreate the containers, where `compose.yaml` is:
+1. Read the **Upgrade notes** in the [CHANGELOG](../CHANGELOG.md) for each release
+   between yours and the new one. If yours is older than 0.49.0,
+   [upgrade to 0.49.x first](#a-database-from-before-0490).
+1. If the `.env` beside `compose.yaml` holds the stack at a release, set
+   `PATCHBAY_VERSION` and `PATCHBAY_ENGINES` there to the new one. If you don't, the
+   next step pulls the release that you already run.
+1. Pull the images, and start them, where `compose.yaml` is:
 
    ```sh
    docker compose pull && docker compose up -d
    ```
 
-   If you added a [plugin](#install-a-plugin), build your image too, between
-   the two commands: `docker compose build --pull`.
+   If you added a [plugin](#install-a-plugin), run `docker compose build --pull`
+   between the two commands.
+1. Open **Ops**. The header shows the new release, each source reports `[ok]` after
+   the first poll, and **To review** lists what the upgrade changed and asks of you.
 
-   If you pin the image tags, set `PATCHBAY_VERSION` and `PATCHBAY_ENGINES`
-   in the `.env` beside `compose.yaml` to the new version first; without
-   that, the pull fetches the version you already run. **Ops** shows these
-   steps, and the Podman ones, in collapsed blocks, with your install's open.
-
-   The pull doesn't update MariaDB or Redis: `compose.yaml` pins them by
-   digest. To get their updates, download `compose.yaml` again after the
-   upgrade, as in [Refresh the stack file](#refresh-the-stack-file), even if
-   **Ops** doesn't ask. **Ops** asks only when the stack revision changes.
-
-1. Open `/ops`: the header shows the running version, and every source
-   should report `[ok]` after the first poll. After the first full poll on
-   the new release, the **To review** panel also holds a report of what the
-   upgrade changed: each source's last result before and after, and the links,
-   port VLANs, and alerts that were added, removed, or changed (ten rows of
-   each, then a count). patchbay takes the "before" from the backup that the
-   upgrade wrote; if it has been pruned or deleted, the report says so.
-   Dismiss it when you have read it. A new install, or a restart without an
-   upgrade, shows no report.
+Then [refresh the stack file](#refresh-the-stack-file), even if **Ops** doesn't ask for
+it: the file pins MariaDB and Redis, so a pull alone doesn't update them.
 
 ### The automatic backup
 
-When a start would migrate the database forward, patchbay first writes a
-backup with the method of `patchbay backup` (SQLite's backup API, mode 600),
-before it changes anything. That is the first start of a release on a database
-that an earlier release migrated, by the web service, the poller, or a command that migrates the
-database (`poll`, `show`, `snapshot`, `pin-ips`, `settings import`). A new
-database, a restart of the same release, a step back to an earlier patch
-release, and `settings import --dry-run` take no backup.
+Before a new release changes the database, patchbay writes a backup to
+`/data/backups`, so you don't have to:
 
-The backup lands in `data/backups/` (`/data/backups` in the container), named
-for the releases it spans and the UTC time:
-
-```
+```text
 pre-upgrade-<from>-to-<to>-20261212T214146Z.db
 ```
 
-A name with `unrecorded` for `<from>` is from a database whose release record was
-damaged ([Supported moves](#supported-moves)).
+patchbay keeps the last three. From 0.51.0, it also keeps the newest one from before a
+minor upgrade, such as 1.3.2 to 1.4.0. To keep one longer, copy it off the host.
 
-If the clock is behind the newest backup's time, the name takes the second after it, so the
-names sort in the order the backups were taken. patchbay keeps the last three
-of these after a migration succeeds, and removes older ones. It also keeps the
-newest one from before a minor upgrade, such as 1.3.2 to 1.4.0, however many patch
-releases you install after it. To go back that far, [restore it by its
-name](#restore). It counts the
-`unrecorded` ones apart and keeps the last two, so they never push out the
-backup of an upgrade. It never removes
-a file that `patchbay backup` or the daily schedule wrote: only names that
-start with `pre-upgrade-` and match this pattern.
-
-The backup contains secrets, like any other: treat `data/backups/` like `data/.env`.
+If patchbay can't write the backup, it doesn't touch the database, and doesn't start.
+If the upgrade fails or is cut off, patchbay puts the backup back. In both cases,
+`docker compose logs patchbay poller` says why. The data folder needs a file system that
+supports `flock`, such as a local disk. See
+[How a start migrates the database](stack-internals.md#how-a-start-migrates-the-database).
 
 ### Supported moves
 
-The database records the release that last migrated it, and patchbay checks
-that record before it changes anything: in the web service, in the poller, in
-every command that can migrate the database, and in a backup that you restore.
-
 | Move | Supported |
 |---|---|
-| 0.49.0 or later to this one, before 1.0 | yes, and you can skip releases |
-| 0.49.0 or later, before 1.0, to 1.x | yes, and you can skip releases |
-| A release before 0.49.0 to this one | no: [run 0.49.x first](#a-database-from-before-0490) |
-| An earlier release to a later one: a patch, or any later minor, from 1.0 | yes |
-| Back to an earlier patch release of the same minor, from 1.0 | yes |
-| Back to an earlier minor, or across a major | no: restore your backup |
-| Back to an earlier release, before 1.0 | no: restore your backup |
+| From 0.49.0 or later to any later release before 1.0, or to 1.x | yes, and you can skip releases |
+| From before 0.49.0 | no: [run 0.49.x first](#a-database-from-before-0490) |
+| From 1.x to a later 1.x | yes, and you can skip releases |
 | From 1.x on, to the next major | yes, from the last minor of the current major only |
+| Back to an earlier patch release of the same minor, from 1.0 | yes |
+| Back to any other earlier release | no: [restore a backup](#go-back-after-an-upgrade) |
 
-A database from before 0.35.0 has no record, so patchbay refuses it as one
-from before 0.49.0. A new, empty database has none either, and starts.
+### Go back after an upgrade
 
-Whatever the record says, patchbay refuses a database that is damaged so that it
-lacks columns, and a backup of one. [Restore](#restore) a backup from before the
-damage.
+An earlier release doesn't open a database that a later one has upgraded, except the
+patch releases in the table. To go back, restore a backup from before the upgrade. You
+lose what changed since then.
 
-### When patchbay refuses
-
-A refused move changes nothing in the database. Both services log one line
-and exit with status 1, for example:
-
-```
-[fail] web: the database was last migrated by patchbay NEWER, and this release (OLDER) can't go back to it. Install patchbay NEWER or a later release, or restore a backup of the database made before that upgrade. Nothing was changed. To go back instead, and lose what changed since the newest backup that this release can open: `docker compose stop patchbay poller`, `docker compose run --rm patchbay patchbay restore /data/backups/pre-upgrade-OLDER-to-NEWER-20261212T214146Z.db`, then `docker compose up -d`.
-```
-
-Install the release that the message names, or a later one (set the image tag
-to it). Or go back: run the commands that the line gives, which are for how your
-install runs, and lose what changed since that backup. The line names the newest
-backup in `data/backups/` that the running release can open, so one restore is
-enough. If there's none, it says so: install the later release, or
-[restore](#restore) a backup of your own. If Compose restarts the service, the
-line repeats; `docker compose logs patchbay poller` shows the line.
-
-### A database from before 0.49.0
-
-This release upgrades only a database that 0.49.0 or later has run on (#441).
-It refuses an older one before it changes anything, and the log line says what
-to do. Nothing is lost: run 0.49.x once, then come back.
-
-1. In the `.env` file beside `compose.yaml`, set `PATCHBAY_VERSION=0.49`. If the
-   file already has the key, note its value. Leave `PATCHBAY_ENGINES` as it is.
-   Then start that release:
+1. In the `.env` beside `compose.yaml`, set `PATCHBAY_VERSION` to the earlier release.
+   Leave `PATCHBAY_ENGINES` as it is: the engines stay on the newer release. If you
+   added a plugin, choose its version for that release, and run
+   `docker compose build --pull`.
+1. Start the earlier release. It refuses the database, and changes nothing:
 
    ```sh
    docker compose up -d
    ```
 
-1. Open `/ops`, and wait until it shows a finished poll.
+1. Run the three commands that `docker compose logs patchbay` shows. They
+   [restore](#restore) the newest backup that this release can open.
 
-1. Put the `.env` file back as it was, and run `docker compose up -d` again.
-
-With a compose file of your own, set the image tag of both patchbay services to
-`0.49` instead. With the Podman units, set `Image=` in the `patchbay`,
-`patchbay-poller`, and `patchbay-init` units, as in step 3 of
+A release before 0.51.0 names no backup. In `/data/backups`, take the newest
+`pre-upgrade-<from>-to-...` file whose `<from>` is the release that you go back to,
+and [restore](#restore) it. Don't use `--pre-upgrade`: after several upgrades, it can
+restore a state that the earlier release refuses. With Podman, see
 [Go back](podman.md#go-back).
 
-A backup from before 0.49.0, including a pre-upgrade backup, goes the same way:
-`patchbay restore` refuses it and prints the steps. In short, set the version to
-`0.49`, stop the two services, run the same `patchbay restore` command, start
-them, wait for a poll, and put the version back.
+### When patchbay refuses
 
-The setup page refuses such a backup too. If the install that made it still
-runs, upgrade that install to 0.49.x, let it poll once, and use a new backup of
-it. If not, make a new install with `PATCHBAY_VERSION=0.49` and an empty data
-directory, restore the backup on its setup page, let it poll once, and then
-upgrade it.
+If a release can't open the database, it changes nothing, and both services stop with
+a line that starts with `[fail]`. Compose starts them again, so the line repeats:
 
-`patchbay backup` and `patchbay settings export` still read an older database,
-because they change nothing in it. The MCP tools answer with the refusal.
+```sh
+docker compose logs patchbay poller
+```
+
+The line says which release to install. Install that one or a later one, or
+[go back](#go-back-after-an-upgrade).
+
+### A database from before 0.49.0
+
+From 0.51.0, patchbay upgrades only a database that 0.49.0 or later has run on, and
+refuses an older one. Nothing is lost: run 0.49.x once, then come back.
+
+1. In the `.env` beside `compose.yaml`, note the value of `PATCHBAY_VERSION` if it's
+   there, and set it to `0.49`. Leave `PATCHBAY_ENGINES` as it is. Then run
+   `docker compose up -d`.
+1. Open **Ops**, and wait until it shows a finished poll.
+1. Put `.env` back as it was, and run `docker compose up -d` again.
+
+With a compose file of your own, set the image tag of both patchbay services instead.
+With Podman, set `Image=` in three units, as in step 4 of [Go back](podman.md#go-back).
+
+For a **backup** from before 0.49.0, set the version to `0.49` as in step 1,
+[restore the backup](#restore), and go on with step 2. On a new host, install with
+`PATCHBAY_VERSION=0.49`, and restore on its setup page.
 
 ### Image tags
 
-Each release publishes `X.Y.Z` and `X.Y`; from 1.0.0 it also publishes the
-major tag, such as `1`. A prerelease publishes only `X.Y.Z`.
-
-The tag `latest` is the most recent non-prerelease build, and it can cross a
-major: pulling it can take you from 1.x to 2.0, which supports upgrades from
-the last 1.x minor only. Before 1.0.0, the stack files use `latest`, and
-the 1.0.0 release switches them to `1`, so a pull stays within the major. If
-you run `latest` in a compose file of your own, change the tag to `1` when
-1.0.0 is out.
+Each release has the tags `X.Y.Z` and `X.Y`, and from 1.0.0 also the major tag, such as
+`1`. `latest` is the newest release, and can cross a major, which needs the last minor
+before it. The stack files use `latest` before 1.0.0, and `1` from then on. If a compose
+file of your own uses `latest`, change it to `1` when 1.0.0 is out.
 
 ### Engine images
 

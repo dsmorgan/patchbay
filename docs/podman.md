@@ -255,7 +255,7 @@ mkdir -p ~/.config/patchbay
 
 Don't put it in `.env`. Once the engine is back, remove the line and rotate
 the password on **Ops**. If nobody knows it, use the reset that **Ops** shows;
-see [Rotate the engine's credentials](deployment.md#rotate-the-engines-credentials).
+see [Rotate the engine's credentials](stack-internals.md#rotate-the-engines-credentials).
 
 ## Upgrade
 
