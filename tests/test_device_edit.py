@@ -5,6 +5,7 @@ answer with the credential. The engine is a fake that answers through its
 state file; tests/test_engine_snmp.py covers the engine's script, and
 scripts/stack_ci.sh the real one."""
 
+import html
 import json
 import logging
 import os
@@ -69,6 +70,16 @@ def expire(seconds):
         p["requested"] = time.time() - seconds
         db.set_state(c, snmp_rotation.PENDING_KEY, json.dumps(p))
         c.commit()
+
+
+def failed_lines(client):
+    """History's lines on SNMP secrets that name a device, as Settings shows them."""
+    with conn() as c:
+        said = [(h["who"], h["new"]) for h in store.history(c, 50) if f" for {NAME}:" in h["new"]]
+    page = client.get("/settings/file").text
+    assert all(html.escape(text) in page for _, text in said)
+    assert_no_secret(page)
+    return said
 
 
 def finish():
@@ -165,6 +176,7 @@ def test_a_device_that_doesnt_answer_changes_nothing_and_the_form_keeps_the_pick
     assert (kept["snmp"], kept["was_snmp"], kept["login"], kept["model"], kept["note"]) == (
         "core", "switches", "backup", "ios", "rack 2")
     assert os.listdir(rotation.REQUESTS_DIR) == [] and pending() is None
+    assert failed_lines(client) == [("operator", f"SNMP credential core for {NAME}: change failed")]
     page = client.get("/settings/devices").text
     assert "unchanged</span> The SNMP credential of sw1.example.net" in page
     assert "unchanged</span> The monitoring engine kept the old secret" not in client.get(
@@ -215,6 +227,7 @@ def test_a_request_that_cant_be_written_ends_the_change(client, clean_env):
     r = edit(client, snmp="core", note="rack 2")
     assert r.status_code == 503 and "No space left on device" in r.text
     assert pending() is None and device() == DEVICE
+    assert failed_lines(client) == [("operator", f"SNMP credential core for {NAME}: change failed")]
 
 
 def test_a_credential_without_a_readable_secret_is_refused(client, answers):
@@ -351,6 +364,8 @@ def test_a_change_meanwhile_isnt_saved_over(client, answers, what):
     assert last["state"] == "unsaved" and "didn't save it" in last["reason"]
     assert device()["snmp"] == "switches"
     assert "not saved" in client.get("/settings/devices").text
+    assert failed_lines(client) == [
+        ("operator", f"SNMP credential core for {NAME}: changed in the engine only")]
 
 
 def test_the_rest_that_cant_be_saved_after_a_yes_is_said(client, answers, clean_env):

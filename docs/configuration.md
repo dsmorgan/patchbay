@@ -1149,10 +1149,10 @@ then outlives the engine: a new host gets its devices back from a backup.
     it, and only then changes the device, which keeps its graphs, event log, and alert
     history. The two credentials can have different versions. Devices that
     share the old credential keep it.
-  - **If the device doesn't answer,** nothing changes, the login and the note
+  - **If the device doesn't answer,** or answers only with an error, nothing changes, the login and the note
     included. The page gives the engine's reason and keeps what you picked. The
     device must answer also while its polling is paused.
-  - **The check** usually takes a few seconds. If it takes longer than about two minutes,
+  - **The check** usually takes about 10 seconds. If it takes longer than about two minutes,
     the page says so: patchbay finishes the credential change by itself, and
     **Settings** shows how it ended. The login and the note aren't
     saved then, so save them again after that.
@@ -1200,11 +1200,11 @@ then outlives the engine: a new host gets its devices back from a backup.
 
 - **Change secret** gives a credential a new secret (#415). For a credential that
   devices use, the engine checks each of those devices over SNMP with the new
-  secret first, and only when every one answers does it change the secret, for all
+  secret first, and only when every one gives a valid answer does it change the secret, for all
   of them at once. Each device keeps its graphs and history. patchbay saves the new
   secret only after the engine says it's done, and the page waits for that, which
-  can take a minute or two. If a device doesn't answer, nothing changes, in the
-  engine or in patchbay, and **Settings** shows the engine's reason. So give the
+  can take a minute or two. If a device doesn't answer, or answers only with an error such as
+  `authorizationError`, nothing changes, in the engine or in patchbay, and **Settings** shows the engine's reason. So give the
   devices the new secret first, or let them take both for a while. For SNMPv3, a
   password that you leave empty stays as saved. One change runs
   at a time, and meanwhile **Settings** adds no device with that credential. A

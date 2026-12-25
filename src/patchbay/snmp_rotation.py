@@ -297,6 +297,14 @@ def _ended(conn: sqlite3.Connection, p: Mapping[str, Any], state: str, reason: s
     return last
 
 
+def _record_device(conn: sqlite3.Connection, p: Mapping[str, Any], outcome: str) -> None:
+    """History's line for a device's change that patchbay didn't save, by who
+    asked for it, as for a saved one."""
+    store._record(conn, p.get("who") or rotation.HISTORY_ENGINE, [(store.SNMP_SECRET, None, {
+        "name": p["credential"], "device": device_of(p),
+        "what": "changed in the engine only" if outcome == "unsaved" else "change failed"})])
+
+
 def _abandon(conn: sqlite3.Connection, nonce: str, who: str, why: BaseException) -> None:
     """The request for `nonce` wasn't written: the change ends as failed."""
     try:
@@ -309,7 +317,9 @@ def _abandon(conn: sqlite3.Connection, nonce: str, who: str, why: BaseException)
     try:
         p = pending(conn)
         if p is not None and p["nonce"] == nonce:
-            if "device" not in p:
+            if "device" in p:
+                _record_device(conn, p, "failed")
+            else:
                 store._record(conn, who, [(store.SNMP_SECRET, None, {
                     "name": p["credential"], "what": "rotation failed"})])
             text = why.strerror if isinstance(why, OSError) and why.strerror else type(why).__name__
@@ -356,6 +366,8 @@ def finish(conn: sqlite3.Connection) -> dict | None:
                     p.get("shape") or {}, p.get("revision")):
                 outcome = "unsaved"
                 reason += UNSAVED_DEVICE
+            if outcome != "done":       # save_device_snmp recorded a saved one
+                _record_device(conn, p, outcome)
         else:
             if outcome == "done" and not store.save_rotated_snmp(conn, name, p.get("shape") or {},
                                                                  p["sealed"]):

@@ -1158,6 +1158,8 @@ def describe(name: str, value: Any) -> str:
     if name == LOGIN_SECRET:
         return f"login {value['login']}: {value.get('secret', 'password')} {value['what']}"
     if name == SNMP_SECRET:
+        if "device" in value:       # another credential for one device (#748)
+            return f"SNMP credential {value['name']} for {value['device']}: {value['what']}"
         return f"SNMP credential {value['name']}: secret {value['what']}"
     if spec is None or not isinstance(value, dict):
         return json.dumps(value)

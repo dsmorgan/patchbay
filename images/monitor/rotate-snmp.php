@@ -15,19 +15,20 @@
 // exception's class. It runs as the engine's own user, as lnms does.
 //
 // First it checks each device that the engine has over SNMP with the new
-// secret. Only when every one of them answers does it change anything: for
-// all of them, in one transaction. A device keeps its own secret row when no
-// other device uses that row; one that shares its row with a device that
-// isn't in the request, or with the engine's default credentials, moves to a
-// new row, so nothing outside the request changes. A device that already has
-// the new secret needs no check: a run that a stop cut off after its commit
-// ends as done the next time.
+// secret. Only when every one of them gives a valid answer does it change
+// anything: for all of them, in one transaction. A device keeps its own
+// secret row when no other device uses that row; one that shares its row with
+// a device that isn't in the request, or with the engine's default
+// credentials, moves to a new row, so nothing outside the request changes. A
+// device that already has the new secret needs no check: a run that a stop cut
+// off after its commit ends as done the next time.
 //
 // A request with `assign` in place of `snmp` (#748) gives its one device
 // another of patchbay's credentials, which can be of another version. The
 // steps are the same, but nothing is sent when the engine polls the device at
-// another address than the request's `address`, which the form showed. The engine's API can change a device's credential too
-// (PATCH /devices), but without a check, so a wrong one would stop the graphs.
+// another address than the request's `address`, which the form showed. The
+// engine's API can change a device's credential too (PATCH /devices), but
+// without a check, so a wrong one would stop the graphs.
 ini_set('display_errors', '0');
 error_reporting(0);
 
@@ -207,9 +208,15 @@ try {
             continue;
         }
         if ($assign && ! same_address($device->pollerTarget(), $request['address'])) {
+            if (! $device->overwrite_ip && filter_var($bare, FILTER_VALIDATE_IP) === false) {
+                answer('failed', "$name has no IP override in the engine, so the engine polls it at the address that "
+                    . "its name has in DNS, which can be another one than $request[address], the one on Settings. The "
+                    . "engine sent nothing and changed nothing. Set the device's IP override in the engine to "
+                    . "$request[address], or delete the device on Settings and add it again.");
+            }
             answer('failed', "The engine polls $name at another address than $request[address], the one on Settings, "
-                . "so it sent nothing and changed nothing. Check the device's name in DNS and its IP override in the "
-                . 'engine, or delete the device on Settings and add it again.');
+                . "so it sent nothing and changed nothing. Check the device's IP override in the engine, or delete "
+                . 'the device on Settings and add it again.');
         }
         if ($assign && $version === 'v2c' && ($dpm->settings['version'] ?? null) === 'v1') {
             // set by hand for the credential before: patchbay's are never v1
@@ -218,8 +225,9 @@ try {
         $found[$name] = [$device, $dpm];
     }
 
-    // every device answers with the new secret before anything changes
+    // every device gives a valid answer with the new secret before anything changes
     $silent = [];
+    $refused = [];    // answered, but only with an error, or with nothing
     foreach ($found as $name => [$device, $dpm]) {
         $candidate = $dpm->replicate();
         $candidate->setRelation('secret', new Secret(['secret_type' => $type, 'description' => $credential, 'data' => $data]));
@@ -227,26 +235,26 @@ try {
             $probe = $method->probe($device, $method->config($device, $candidate));
             $ok = $probe->isSuccess();
         } catch (Throwable $e) {
-            $probe = null;
             $ok = false;
-        }
-        // the engine takes an SNMP error, such as authorizationError, as an
-        // answer: with such a credential, the device's graphs would stop
-        if ($assign && $ok && $probe->stat('response')?->isValid() !== true) {
-            answer('failed', "$name answered over SNMP with the credential $credential, but only with an error, "
-                . 'or with nothing. The engine kept the present one. Check what the credential may read on the device.');
         }
         if (! $ok) {
             $silent[] = $name;
+            continue;
+        }
+        // the engine takes an SNMP error, such as authorizationError, as an
+        // answer: with such a credential, the device's graphs would stop
+        if ($probe->stat('response')?->isValid() !== true) {
+            $refused[] = $name;
         }
     }
-    if ($silent && $assign) {
-        answer('failed', names($silent) . " didn't answer over SNMP with the credential $credential, so the engine "
-            . 'kept the present one.');
-    }
-    if ($silent) {
-        answer('failed', names($silent) . " didn't answer over SNMP with the new secret, so the engine "
-            . 'kept the old one for every device.');
+    if ($silent || $refused) {
+        $with = $assign ? "the credential $credential" : 'the new secret';
+        $said = $silent ? names($silent) . " didn't answer over SNMP with $with. " : '';
+        if ($refused) {
+            $said .= names($refused) . " answered over SNMP with $with, but only with an error, or with nothing: "
+                . 'check what the credential may read there. ';
+        }
+        answer('failed', $said . 'Nothing changed: the engine kept the ' . ($assign ? 'present one.' : 'old one for every device.'));
     }
 
     if ($found) {
