@@ -802,7 +802,7 @@ the monitoring engine has read it, usually within a few minutes. Until then,
 is. Port graphs can take about 15 minutes, because LibreNMS fills them in on its
 own schedule. Declare what no protocol can
 discover (cables to dumb devices, patch panels, internet connections) on the
-**Settings** page as you go; the [README](../README.md#operator-declarations)
+**Settings** page as you go; [Operator declarations](configuration.md#operator-declarations)
 lists what you can add. To load them all from a file instead, see
 [The settings file](configuration.md#the-settings-file).
 
