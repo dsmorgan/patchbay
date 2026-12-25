@@ -1482,6 +1482,40 @@ def test_a_new_password_never_drops_a_moved_logins_enable_password(client, conn,
     assert _opened(conn, env) == ([["sw1", "192.0.2.99"], ["sw2", "2001:db8::2"]], SECRET2, ENABLE_PW)
 
 
+@pytest.mark.parametrize("enable", [None, ENABLE_PW])
+def test_a_login_form_is_stale_once_a_waiting_devices_address_changes(client, conn, env, engine, enable):
+    """The form says where a password goes, so it counts only for those addresses."""
+    _two(conn, env)
+    _set(conn, env, {}, {"switches": st.Typed(SECRET, enable)})
+
+    def move(address):
+        _set(conn, env, {"devices": [dict(d, address=address) if d["name"] == "sw2" else d
+                                     for d in DEVICES]})
+    move("192.0.2.98")
+    page = client.get("/settings/logins").text
+    assert "sw2 (waiting for it, at 192.0.2.98)" in page
+    rid = re.search(r'name="rid" value="(\w+)"', page).group(1)
+    move("192.0.2.99")
+    before = st.read(conn)
+    r = client.post("/settings/logins", headers=SAME, data={
+        "old": "switches", "rid": rid, "devices": "keep", "name": "switches", "user": "backup",
+        "password": SECRET2})
+    now = st.read(conn)
+    assert r.status_code == 409 and SECRET2 not in r.text
+    assert (now.doc, now.login_secrets) == (before.doc, before.login_secrets)
+    assert _opened(conn, env) == ([["sw1", "192.0.2.10"]], SECRET, enable)
+
+
+def test_one_waiting_devices_form_leaves_the_other_waiting(client, conn, env, engine):
+    _two(conn, env)
+    _set(conn, env, {"devices": [dict(d, address=f"192.0.2.9{i}") for i, d in enumerate(DEVICES)]})
+    assert _opened(conn, env)[0] == []
+    r = client.post("/settings/devices/login", headers=SAME, data={
+        "device": "sw1", "login": "switches", "model": "ios", "seen": "192.0.2.90"})
+    assert r.status_code == 303 and _opened(conn, env)[0] == [["sw1", "192.0.2.90"]]
+    assert "This device waits for" in _asks(_edit_form(_devices_page(client), "sw2"))[0]
+
+
 def test_a_key_file_that_goes_during_a_save_loses_no_password(conn, env, engine):
     """The form said that it keeps the saved password: the save fails whole."""
     _two(conn, env)
