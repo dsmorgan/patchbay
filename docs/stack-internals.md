@@ -90,8 +90,9 @@ command says which password and token it kept:
 - If the live database can't be read, the command changes nothing, and asks for
   `--with-backup-signin`.
 
-`--with-backup-signin` takes all of it from the backup. If the backup has no password, only the
-MCP token is the backup's, and the rest depends on the live database:
+`--with-backup-signin` takes all of it from the backup. Sign-ins that you ended after the backup
+can then work again: use **Sign out everywhere** after the restore. If the backup has no
+password, only the MCP token is the backup's, and the rest depends on the live database:
 
 - If it has a password or is in setup mode, that stays.
 - If it has neither, sign-in stays as it was, or is in setup mode if the backup is.

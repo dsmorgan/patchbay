@@ -471,15 +471,20 @@ def _no_live_state(conn: sqlite3.Connection, unreadable: bool) -> list[str]:
     """The sign-in state in `conn`, the backup's copy, when there is no live
     one to go by. A backup with no password must not open an install that
     would have asked for one. With no live database, the next start would
-    have made one, so setup mode is on where that start turns it on. One that
+    have made one, so setup mode is on where that start turns it on. The
+    Podman guide runs the restore in a container of its own, without the
+    units' PATCHBAY_STACK, so any Podman counts as the stack. A database that
     can't be read may have held a password: setup mode, unless the env file
     sets the mode. Returns the notes."""
+    from . import stack
     from .config import environment
+    env = environment()
     why = ("the live database can't be read" if unreadable
            else "there is no live database, or it has no sign-in table")
     rows = _signin_rows(conn)
     if not rows.get(access.HASH_KEY) and (access.CODE_KEY in rows or (
-            not access.env_mode(environment()) if unreadable else _first_run_of_a_stack())):
+            not access.env_mode(env) if unreadable or stack.under_podman(env)
+            else _first_run_of_a_stack())):
         access.mark_setup(conn)     # leaves a row that is there
         return [f"{why}, and the backup has no password, so patchbay is in setup mode "
                 f"({SETUP_NEXT})"]
