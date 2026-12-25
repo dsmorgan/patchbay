@@ -345,6 +345,19 @@ poll before the next one starts: 300 seconds by default, and from 1 second to a
 day (86400). A sleeping poller notices a change within 15 seconds. `/healthz`
 reports the poller stale after three intervals.
 
+One poll runs at a time, across processes. A `patchbay poll` that starts while
+another poll runs waits for it to finish, and the **Poll** button on **Ops**
+answers "a poll is already running" instead of starting a second one. A lease in
+the database enforces this. A running poll renews it every minute, and within
+seconds if the database was busy, so a poller that dies holding it, even killed
+outright, frees it within three minutes. The **Poll** button and `patchbay poll`
+run the same cycle.
+
+If you run from a checkout without `patchbay poller`, nothing polls until you
+run or schedule `patchbay poll`, such as with cron, systemd, or launchd.
+`patchbay poll` also takes the daily backup and snapshot when they're due, so
+both follow that schedule.
+
 ### Time zone
 
 The UI and the HTML snapshot show clock times in the server's local time, with the
@@ -2066,6 +2079,18 @@ device, different name** and the merge aliases, then by its canonical name, so
 device stays as written. Two trunk entries whose names resolve to one port pass the
 VLANs of both. The other settings need the device's own name, and the page says so
 when an entry uses another one.
+
+patchbay checks your entries against the network on every poll. A port carries
+one cable, so patchbay never draws both. When a current report shows that a port
+leads somewhere other than your cable says, the report wins, and **Settings**
+tells you that the entry is stale. An old report that patchbay keeps only
+because the host is powered off gives way to your entry instead.
+
+One kind of port no protocol can describe: a mirror (SPAN) destination gets
+copies of other ports' traffic, so its MAC table describes the rest of the
+network instead of what it's cabled to. patchbay finds these ports in the device
+config, doesn't infer anything from their MAC tables, and labels them on the
+map. Only a cable that you add says where such a port leads.
 
 When you delete an entry from **Same device, different name**, the next poll removes
 its alias, and the old name stops resolving to the device. If you removed an entry
