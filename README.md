@@ -182,10 +182,9 @@ or launchd, or run `patchbay poller`. See the
 
 ## Roadmap
 
-Each release upgrades from 0.49.0 or later. 0.52.0 is the next one, and it
-removes the upgrade code that nothing uses anymore. When patchbay is
-feature complete for 1.0, 0.90.0 is the release candidate, which gets fixes
-only, and 1.0 follows it. The [1.0
+Each release upgrades from 0.49.0 or later. When patchbay is feature complete
+for 1.0, 0.90.0 is the release candidate, which gets fixes only, and 1.0
+follows it. The [1.0
 milestone](https://github.com/dsmorgan/patchbay/milestone/1) lists the open
 work. After 1.0, the plan is for native config backup and native SNMP collection
 to replace the engines.

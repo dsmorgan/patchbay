@@ -8,6 +8,54 @@ put.
 
 ## [Unreleased]
 
+## [0.52.0] — 2026-12-25
+
+### Upgrade notes
+- If patchbay reads pfSense, give the API key's user the new optional privileges: `status/dhcp_server/leases`, `diagnostics/arp_table`, `routing/gateway/default`, `system/hostname`, `system/version`, `status/openvpn/servers`, `status/openvpn/clients`, and `status/ipsec/sas`. The [configuration guide](docs/configuration.md) lists each one and what it is for. Without them, patchbay reads what it read before, and the poll names what it couldn't read. patchbay now also counts pfSense's VPN gateways, so one that is already down raises an alert after the upgrade. (#765, #255)
+
+### Added
+- **Edit** on **Settings > Devices** can rename a device. The managed monitoring engine renames it too and keeps its graphs, event log, and alert history, and **Configs** shows the backups from before and after the rename as one history. A new device can't take a name that another device had before. (#747)
+- **Edit** also changes a device's SNMP credential, in one form with its name, config backup login, model, and note. The monitoring engine first checks that the device answers with the new credential. If it doesn't, nothing changes. The device keeps its graphs and history. This needs the monitoring engine's image from the same release. (#748)
+- **Overview** has a **Gateways** section: a card for each firewall gateway, VPN gateways included, with its status, address, delay, loss, and device. The menu counts the gateways above devices and VMs, shows the worst state, and links to the section. A gateway that loses packets over the alert threshold shows as amber. Snapshots count them in the header. (#767)
+- The **Routed** map connects a router or firewall that patchbay knows only through LibreNMS, such as VyOS, MikroTik, or EdgeOS, to the networks that it has an address on. (#758)
+- pfSense: the **Routed** map shows the firewall's networks and its internet side without another source, and patchbay reads the ARP table, active DHCP leases, and the pfSense version. A pfSense that you newly set up by its IP address gets its hostname as its name. One that patchbay already shows by its address keeps that name. (#765)
+- The deployment guide explains how to set up HTTPS or a reverse proxy, and how to reset a lost password. (#728)
+
+### Changed
+- When you pick a saved config backup login for another device, or rename a login, you no longer enter its password and enable password again: patchbay uses the saved ones. An internet address still needs your confirmation, and a settings file import still never sends a saved password to another device or address. (#746)
+- **Add a source** on **Settings > Data sources** always asks for the type of source, lists every type, and marks the ones that are set up. A second source of a type is refused and never replaces the one that you have. (#750)
+- A device that gave no system name and no type now leads to **Edit** on **Settings**, where you pick another SNMP credential, instead of deleting the device and adding it again. (#748)
+- When a device has no IP override in the monitoring engine, **Edit** says that the engine polls it at the address that its name has in DNS. (#754)
+- The settings history records a failed change of a device's SNMP credential. (#754)
+- When a firewall and an address manager both report a network, the address manager's name and VLAN win, whichever source polled first. (#765)
+- With pfSense and IPAM, **Drift** lists a live address in a pfSense network that IPAM lacks as "live, undocumented", and no longer as an external address. (#765)
+- The pfSense setup steps say to turn on **Key** authentication and **Read Only**, list each privilege, and use the current menu names. (#765)
+- `patchbay restore --with-backup-signin` keeps the present password, or setup mode, when the backup has no password. A restore of such a backup into an empty data folder starts the stack in setup mode, with or without the option. (#744)
+- patchbay no longer carries the code that converted databases from before 0.49.0, which it already refused. (#441)
+- patchbay refuses a damaged database that lacks columns, and a backup of one, before it changes anything. The message says which columns are missing, and how to restore the newest backup that works. (#441)
+- The raw source replies that patchbay keeps for debugging leave out more credential-like fields, such as `apiKey`. (#745)
+- The README and the deployment guide's install, backup, restore, and upgrade sections are much shorter, and going back to an earlier release has a section of its own. What the stack does inside is in `docs/stack-internals.md`. (#728)
+
+### Fixed
+- **Change secret** on an SNMP credential refuses a new secret that a device answers only with an error, such as `authorizationError`. It names each such device, and each one that didn't answer, and nothing changes. (#754)
+- While the stack's monitoring or config backup engine is still starting, patchbay no longer lets you add a source that would take its place. (#755)
+- **Test connection** under **Data sources** also refreshes the list of sources. (#755)
+- Setup says that saving the UniFi controller again replaces it, and its last screen no longer offers **Add a source** when every type is set up. (#755)
+- A restore keeps people signed out after **Sign out everywhere** or a shorter sign-in lifetime. (#744)
+- The **Routed** map no longer draws a router with no known network on top of another router. (#758)
+- pfSense: OpenVPN and IPsec tunnels are collected. patchbay asked for them at paths that the REST API package doesn't have. (#226)
+- pfSense: gateways on GIF, GRE, OpenVPN, IPsec, and WireGuard interfaces count as gateways, with their status on **Overview** and their alerts. Before, patchbay left them out. (#255)
+- pfSense: a WireGuard tunnel whose gateway isn't monitored shows as "not monitored" instead of up, without the firewall's own address as its peer. An expected tunnel in that state raises no alert, and **Overview** no longer counts it as up. (#255)
+- pfSense: a gateway that monitors one of the firewall's own addresses, which is what pfSense does for a tunnel gateway without a **Monitor IP**, shows as "not monitored" instead of up. (#255)
+- pfSense: a WireGuard gateway with a name of your own, such as `SITE_B`, now shows its tunnel. Before, the name had to contain `WG`. (#255)
+
+### For plugin authors
+- The plugin contract is now version 5, and version 4 plugins still load without a change. (#766)
+- `db.save_links` replaces the links under your own name, and `db.retire_interfaces` works without a port name prefix, so these go without SQL once your source no longer reports them. Shared LLDP links still age out. (#766)
+- `device=` on `db.save_gateways` names the firewall that the gateways are on. (#767)
+- `db.save_subnets` lets an address manager win over a firewall, whichever saved first. (#765)
+- [Writing a collector](docs/collectors.md) says not to write a bridge-wide MAC list, such as a powerline adapter's, as a MAC table, and shows what to write instead. (#763)
+
 ## [0.51.0] — 2026-12-24
 
 ### Upgrade notes
