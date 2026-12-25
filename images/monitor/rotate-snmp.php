@@ -22,6 +22,11 @@
 // new row, so nothing outside the request changes. A device that already has
 // the new secret needs no check: a run that a stop cut off after its commit
 // ends as done the next time.
+//
+// A request with `assign` in place of `snmp` (#748) gives its one device
+// another of patchbay's credentials, which can be of another version. The
+// steps are the same. The engine's API can change a device's credential too
+// (PATCH /devices), but without a check, so a wrong one would stop the graphs.
 ini_set('display_errors', '0');
 error_reporting(0);
 
@@ -67,12 +72,14 @@ if (! is_string($raw) || strlen($raw) > MOST_BYTES || preg_match('/^[0-9a-f]{32}
     answer('failed', "The engine couldn't read patchbay's request. Nothing changed.");
 }
 $request = json_decode($raw, true, 8);
-$snmp = is_array($request) ? ($request['snmp'] ?? null) : null;
+$assign = is_array($request) && array_key_exists('assign', $request);
+$snmp = is_array($request) ? ($request[$assign ? 'assign' : 'snmp'] ?? null) : null;
 $devices = is_array($request) ? ($request['devices'] ?? null) : null;
 if (! is_array($request) || ($request['format'] ?? null) !== 1 || ($request['rotate'] ?? null) !== 'monitor-snmp'
         || ! text($request['credential'] ?? null, 64) || ! is_array($snmp) || ! is_array($devices)
         || ! array_is_list($devices) || count($devices) === 0 || count($devices) > 5000
-        || ($request['nonce'] ?? null) !== $nonce) {
+        || ($request['nonce'] ?? null) !== $nonce
+        || ($assign && (array_key_exists('snmp', $request) || count($devices) !== 1))) {
     answer('failed', "The engine couldn't read patchbay's request. Nothing changed.");
 }
 foreach ($devices as $name) {
@@ -164,6 +171,11 @@ try {
         }
         $device = $matches->first();
         if ($device === null) {
+            if ($assign) {
+                answer('failed', "The engine doesn't have $name, so there was nothing to change. patchbay adds "
+                    . 'a missing device at the next poll. If the engine refuses it with its present '
+                    . 'credential, delete it on Settings and add it again.');
+            }
             $absent[] = $name;
             continue;
         }
@@ -172,12 +184,16 @@ try {
         if ($dpm === null) {
             answer('failed', "$name has no SNMP in the engine, so the engine changed nothing.");
         }
-        if ($dpm->secret !== null && $dpm->secret->secret_type !== $type) {
+        if (! $assign && $dpm->secret !== null && $dpm->secret->secret_type !== $type) {
             answer('failed', "$name uses another kind of SNMP credential in the engine, so the engine changed nothing.");
         }
         if ($same($dpm->secret)) {
             $done[] = $name;
             continue;
+        }
+        if ($assign && $version === 'v2c' && ($dpm->settings['version'] ?? null) === 'v1') {
+            // set by hand for the credential before: patchbay's are never v1
+            $dpm->settings = [...$dpm->settings, 'version' => 'v2c'];
         }
         $found[$name] = [$device, $dpm];
     }
@@ -188,13 +204,25 @@ try {
         $candidate = $dpm->replicate();
         $candidate->setRelation('secret', new Secret(['secret_type' => $type, 'description' => $credential, 'data' => $data]));
         try {
-            $ok = $method->probe($device, $method->config($device, $candidate))->isSuccess();
+            $probe = $method->probe($device, $method->config($device, $candidate));
+            $ok = $probe->isSuccess();
         } catch (Throwable $e) {
+            $probe = null;
             $ok = false;
+        }
+        // the engine takes an SNMP error, such as authorizationError, as an
+        // answer: with such a credential, the device's graphs would stop
+        if ($assign && $ok && $probe->stat('response')?->isValid() !== true) {
+            answer('failed', "$name answered over SNMP with the credential $credential, but only with an error, "
+                . 'or with nothing. The engine kept the present one. Check what the credential may read on the device.');
         }
         if (! $ok) {
             $silent[] = $name;
         }
+    }
+    if ($silent && $assign) {
+        answer('failed', names($silent) . " didn't answer over SNMP with the credential $credential, so the engine "
+            . 'kept the present one.');
     }
     if ($silent) {
         answer('failed', names($silent) . " didn't answer over SNMP with the new secret, so the engine "
@@ -204,7 +232,11 @@ try {
     if ($found) {
         $defaults = array_map('intval', (array) LibrenmsConfig::get('snmp.default_credentials', []));
         $ids = array_map(fn ($pair) => $pair[1]->id, array_values($found));
-        DB::transaction(function () use ($found, $ids, $defaults, $type, $data, $credential): void {
+        $changed = DB::transaction(function () use ($found, $ids, $defaults, $type, $data, $credential, $assign): bool {
+            // the check takes a while: a device can be deleted meanwhile
+            if (DevicePollingMethod::whereIn('id', $ids)->lockForUpdate()->get()->count() !== count($ids)) {
+                return false;
+            }
             $bySecret = [];
             foreach ($found as [$device, $dpm]) {
                 $bySecret[$dpm->secret_id ?? 0][] = $dpm;
@@ -215,15 +247,20 @@ try {
                     ->whereNotIn('id', $ids)->count();
                 if ($secret !== null && $others === 0 && ! in_array((int) $secretId, $defaults, true)) {
                     // only these devices use it: the row itself changes
+                    $secret->secret_type = $type;
                     $secret->data = $data;
                     $secret->save();
+                    foreach ($methods as $dpm) {
+                        $dpm->save();
+                    }
                     continue;
                 }
                 // shared with a device outside the request, or with the
                 // default credentials, or none at all: a row of their own
                 $own = new Secret([
                     'secret_type' => $type,
-                    'description' => Secret::uniqueDescription('SNMP ' . $credential),
+                    // a device's own row has the device's name, as the engine's add gives it
+                    'description' => Secret::uniqueDescription('SNMP ' . ($assign ? array_key_first($found) : $credential)),
                     'data' => $data,
                 ]);
                 $own->save();
@@ -232,12 +269,20 @@ try {
                     $dpm->save();
                 }
             }
+
+            return true;
         }, 3);   // the pollers keep running: try again after a deadlock
+        if (! $changed) {
+            answer('failed', 'A device was deleted from the engine meanwhile, so the engine changed nothing.');
+        }
     }
 } catch (Throwable $e) {
     answer('failed', 'The engine couldn\'t change it (' . short($e) . '). Nothing changed.');
 }
 
+if ($assign) {
+    answer('done', "$devices[0] uses the SNMP credential $credential now.");
+}
 $changed = count($found) + count($done);
 $said = $changed === 1 ? 'Changed it for 1 device.' : "Changed it for $changed devices.";
 if ($absent) {

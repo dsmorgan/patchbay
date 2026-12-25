@@ -1794,15 +1794,17 @@ def _snmp_shape(e: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _device_edits(old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
-    """Refuse an edit of a device, and a new device with problems: a device is
-    added and removed, never changed, because the engine would keep the old
-    address and credential. Its note and its `polling` (#552) may change."""
+    """Refuse an edit of a device, and a new device with problems: the engine
+    would keep the old address and credential. Its note and its `polling`
+    (#552) may change. Its credential changes only after the engine changed it
+    (save_device_snmp, #748)."""
     was = {d["name"]: d for d in old.get("devices", ())}
     loose = {"note": None, "polling": None}
     for d in new.get("devices", ()):
         if d["name"] in was and {**was[d["name"]], **loose} != {**d, **loose}:
             raise DevicesRefused(f"The device {d['name']} would change its address or its SNMP "
-                                 "credential. Delete it, and add it again.")
+                                 "credential. To change its credential, select Edit on Settings > "
+                                 "Devices. To change its address, delete it, and add it again.")
     if problems := device_problems(new):
         raise DevicesRefused(problems[0].partition(": ")[2].capitalize() + ".")
 
@@ -1860,6 +1862,29 @@ def save_rotated_snmp(conn: sqlite3.Connection, name: str, shape: Mapping[str, A
         return False
     conn.execute("INSERT OR REPLACE INTO snmp_secrets (name, sealed, revision) VALUES (?, ?, ?)",
                  (name, sealed, secrets.token_hex(8)))
+    return True
+
+
+def save_device_snmp(conn: sqlite3.Connection, who: str, was: Mapping[str, Any], name: str,
+                     shape: Mapping[str, Any], revision: str | None) -> bool:
+    """Save the SNMP credential `name` that the monitoring engine gave a device
+    (#748, snmp_rotation.py), and history's line, in the caller's transaction.
+    Only while the device still has the name, address, and credential in `was`,
+    and the credential the shape and secret that the engine got. Returns
+    whether it saved it."""
+    stored = read(conn)
+    doc = stored.doc
+    entry = next((e for e in doc.get("snmp_credentials", ()) if e["name"] == name), None)
+    if (entry is None or _snmp_shape(entry) != dict(shape)
+            or stored.snmp_secrets.get(name, (None, None))[1] != revision):
+        return False
+    new = {**doc, "devices": [
+        {**d, "snmp": name} if all(d.get(k) == was[k] for k in ("name", "address", "snmp")) else d
+        for d in doc.get("devices", ())]}
+    if new["devices"] == doc.get("devices"):
+        return False
+    _store(conn, doc, new)
+    _record(conn, who, _lines(doc, new, diff(doc, new)))
     return True
 
 

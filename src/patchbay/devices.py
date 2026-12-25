@@ -486,8 +486,9 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
     # while the engine changes a credential's secret (#415), its devices wait:
     # an add now would take the secret that the change replaces
     held = snmp_rotation.busy(conn)
+    moving = snmp_rotation.device_of(snmp_rotation.pending(conn))   # to another one (#748)
     missing = [d for d in missing if not _busy(busy.get(d["name"]), since, now)
-               and d["snmp"] != held]
+               and d["snmp"] != held and d["name"] != moving]
     added, waiting, lines = [], 0, []
     paused = {d["name"] for d in stored.doc.get("devices", ()) if d.get("polling") == "paused"}
     unpaused = {k: v for k, v in _refusals(conn, PAUSE_KEY).items() if k in paused}

@@ -242,7 +242,8 @@ def rotate_snmp(s, args):
     `snmp_devices` has its `secret` and the secrets it `answers` to; the
     change happens only when every device that the engine has answers to
     the new one. `snmp_php` picks a stop: "die-before", or "die-after" the
-    change (no output, as a killed process)."""
+    change (no output, as a killed process). With `assign` in place of `snmp`
+    (#748), the one device gets another credential."""
     assert len(args) == 2, "the request goes on stdin, never in the arguments: only its nonce"
     assert os.environ.get("RUN_AS") == "librenms:librenms", "the script runs as the engine's user"
     raw = sys.stdin.read()
@@ -250,7 +251,9 @@ def rotate_snmp(s, args):
     req = json.loads(raw)
     assert req["nonce"] == args[1], "the nonce in the arguments is the request's"
     call(s, "php", "rotate-snmp", req["nonce"])
-    snmp = {k: v for k, v in req["snmp"].items()}
+    assign = "assign" in req
+    assert ("snmp" in req) != assign and (not assign or len(req["devices"]) == 1)
+    snmp = {k: v for k, v in req["assign" if assign else "snmp"].items()}
     mode = s.get("snmp_php")
     if mode == "die-before":
         save(s)
@@ -260,6 +263,13 @@ def rotate_snmp(s, args):
     absent = [n for n in req["devices"] if n not in have]
     new = [n for n in found if have[n]["secret"] != snmp]
     silent = [n for n in new if snmp not in have[n].get("answers", [])]
+    if assign and (silent or absent):
+        save(s)
+        print("failed")
+        print(f"{silent[0]} didn't answer over SNMP with the credential {req['credential']}, so the "
+              "engine kept the present one." if silent else
+              f"The engine doesn't have {absent[0]}, so there was nothing to change.")
+        return 1
     if silent:
         save(s)
         print("failed")
@@ -272,6 +282,9 @@ def rotate_snmp(s, args):
     if mode == "die-after":
         return 137
     print("done")
+    if assign:
+        print(f"{found[0]} uses the SNMP credential {req['credential']} now.")
+        return 0
     print(f"Changed it for {len(found)} devices." + (f" The engine doesn't have {', '.join(absent)}."
                                                     if absent else ""))
     return 0

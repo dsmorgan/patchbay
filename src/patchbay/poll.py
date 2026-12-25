@@ -227,7 +227,12 @@ def _snmp_rotation(conn: sqlite3.Connection, report: Report) -> None:
         return
     if last is None:
         return
-    if last["state"] == "done":
+    if device := last.get("device"):        # another credential for one device (#748)
+        ok = last["state"] == "done"
+        report.say(f"[{'ok]  ' if ok else 'warn]'} devices: the change of {device} to the SNMP "
+                   f"credential {last['credential']} "
+                   f"{'ended' if ok else 'failed'}: {last['reason']}", err=not ok)
+    elif last["state"] == "done":
         report.say(f"[ok]   devices: the monitoring engine changed the secret of the SNMP "
                    f"credential {last['credential']}: {last['reason']}")
     elif last["state"] == "unsaved":

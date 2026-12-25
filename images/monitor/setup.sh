@@ -8,7 +8,8 @@
 #   patchbay-setup start   the engine's own container, in the background of
 #                          the startup script: setup, then serves rotation
 #                          requests for the API token (#353) and changes of
-#                          an SNMP credential that devices use (#415)
+#                          an SNMP credential that devices use (#415), or of
+#                          the credential that one device uses (#748)
 #   patchbay-setup rotate-token
 #                          one step of the API token's rotation, at once
 #   patchbay-setup rotate-snmp
@@ -73,7 +74,8 @@
 #     after each device answered over SNMP with the new secret; a state file
 #     in the link folder, with the link file's owner and mode; and the
 #     removal of the request, the one file that holds a secret, once the
-#     state file says how it ended.
+#     state file says how it ended. In the same way (#748), another SNMP
+#     credential for one device.
 #   - at a start, the owner and mode of the requests folder, when they aren't
 #     patchbay's (#671): the folder itself, never anything in it.
 #   - at a start, when the engine's database refuses the password file
@@ -527,7 +529,9 @@ wait_discovery() {
 #             password file (#404) says so; nothing otherwise
 #   snmp      a request to change an SNMP credential (#415), at most 256 KiB,
 #             which <owner> owns with mode 0600: "ok <nonce> <age in seconds>"
-#             and, on a second line, the whole request, every field checked,
+#             and, after the age, "assign" for one that gives one device
+#             another credential (#748), else "secret"; and,
+#             on a second line, the whole request, every field checked,
 #             for rotate-snmp.php, which never opens the file; "bad <nonce>"
 #             for one whose fields fail a check; nothing for any other file
 jread() {
@@ -601,7 +605,12 @@ elif what == "snmp":
     def text(v, most, least=1):
         return isinstance(v, str) and least <= len(v) <= most and v.isprintable()
 
-    names, snmp = d.get("devices"), d.get("snmp")
+    # `assign` in place of `snmp` (#748): an engine from before it finds no
+    # `snmp`, and refuses the request
+    task = "assign" if "assign" in d else "secret"
+    names, snmp = d.get("devices"), d.get("assign" if task == "assign" else "snmp")
+    if task == "assign" and ("snmp" in d or not isinstance(names, list) or len(names) != 1):
+        bad()
     if not text(d.get("credential"), 64) or not isinstance(names, list) \
             or not 0 < len(names) <= 5000 or not isinstance(snmp, dict):
         bad()
@@ -626,7 +635,7 @@ elif what == "snmp":
         then = calendar.timegm(time.strptime(when, "%Y-%m-%dT%H:%M:%SZ"))
     except (ValueError, OverflowError):
         bad()
-    print("ok", nonce, int(time.time() - then))
+    print("ok", nonce, int(time.time() - then), task)
     print(json.dumps(d, ensure_ascii=True, separators=(",", ":")))
 PY
 }
@@ -769,6 +778,10 @@ note_db_request() {
 # stop cut off (in progress, the request still there) runs again: a device
 # that already has the new secret counts as done, so a stop after the commit
 # finishes as done.
+#
+# A request with `assign` in place of `snmp` (#748) gives one device another
+# of patchbay's SNMP credentials, by the same steps: checked over SNMP first,
+# and with nothing changed for the devices that share its row.
 
 # rotate_snmp: one step of a change of an SNMP credential's secret, when
 # patchbay asked for one. Holds the lock on the link folder while it works.
@@ -796,8 +809,10 @@ rotate_snmp_locked() {
     # script is those bytes, from this variable, never the path again.
     got=$(jread snmp "$req" "$kind" "$requester")
     # shellcheck disable=SC2046
-    set -- $(printf '%s\n' "$got" | sed -n 1p) - - -
+    set -- $(printf '%s\n' "$got" | sed -n 1p) - - - -
     verdict=$1 nonce=$2 age=$3
+    what="the secret of an SNMP credential"
+    [ "$4" != assign ] || what="the SNMP credential of a device"
     case "$verdict" in
         ok|bad) ;;
         *)
@@ -832,7 +847,7 @@ rotate_snmp_locked() {
             return 0
         fi
         write_state "$kind" "$nonce" in-progress "" || { got=; return 0; }
-        log "changing the secret of an SNMP credential for its devices, as patchbay asked"
+        log "changing $what, as patchbay asked"
     fi
     # the checked request goes to the script on stdin (printf is the shell's
     # own, so the secret is in no program's arguments); the script runs as the
@@ -844,11 +859,11 @@ rotate_snmp_locked() {
     case "$result" in
         done)
             write_state "$kind" "$nonce" done "$reason" || return 0
-            log "changed the secret of the SNMP credential: $reason"
+            log "changed $what: $reason"
             forget_request ;;
         failed)
             write_state "$kind" "$nonce" failed "$reason" || return 0
-            log "didn't change the secret of the SNMP credential: $reason"
+            log "didn't change $what: $reason"
             forget_request ;;
         *)
             # the script stopped without a word: the next look runs it again,
