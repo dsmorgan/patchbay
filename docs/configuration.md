@@ -2100,30 +2100,69 @@ use it only on a management network you trust end to end.
 
 ### pfSense REST API package
 
-pfSense does not ship a usable REST API by default. This collector requires
-the **pfSense REST API** package from [pfrest](https://github.com/pfrest/pfsense-restapi)
-(distinct from the legacy `pfsense-api` package). Install the package build
-matching your pfSense version — the
-[pfrest install docs](https://pfrest.org/INSTALL_AND_CONFIG/) own that
-version matrix — then restart the web GUI.
+pfSense CE has no REST API of its own that patchbay can read. This collector requires
+the **pfSense REST API** package, [pfrest](https://github.com/pfrest/pfSense-pkg-RESTAPI)
+(distinct from the older `pfsense-api` package). Install the package build
+that matches your pfSense version, as the
+[pfrest install docs](https://pfrest.org/INSTALL_AND_CONFIG/) say. The package is in
+maintenance mode, and it will stop working once pfSense drops PHP: see
+[its announcement](https://github.com/pfrest/pfSense-pkg-RESTAPI/discussions/962).
 
-Navigate to **System > API**, enable the API, and create a key under
-**API Keys**. The collector sends it as the `x-api-key` request header on every
-call. (In the env file it's `PFSENSE_API_KEY`; `PFSENSE_API_SECRET`, from this
+Then, in pfSense:
+
+1. In **System > User Manager**, add a user for patchbay, and give it the privileges in
+   the table below. To make the key, the user also needs the privilege for the
+   **System > REST API > Keys** page, which you can remove afterwards.
+2. In **System > REST API > Settings**, under **Authentication Methods**, select **Key**.
+   It's off by default, and without it pfSense refuses every key.
+3. On the same page, select **Read Only**, unless something else changes pfSense through
+   this API. The API then answers reads only, whatever a key may do. Save.
+4. Sign in to pfSense as the new user, and add a key in **System > REST API > Keys**. A key
+   has the privileges of the user who makes it. pfSense shows the key only once.
+5. In patchbay, enter the firewall's address and the key on **Settings**, under
+   **Data sources**.
+
+| Privilege | Need | What patchbay reads |
+|---|---|---|
+| REST API - /api/v2/interfaces GET | Required | Interfaces and VLAN sub-interfaces |
+| REST API - /api/v2/status/interfaces GET | Required | Their status and addresses, and from those the networks on the **Routed** map. **Test connection** reads it too |
+| REST API - /api/v2/status/gateways GET | Required | Gateway health, and how each WireGuard tunnel is |
+| REST API - /api/v2/services/dhcp_servers GET | Required | DHCP static mappings |
+| REST API - /api/v2/status/dhcp_server/leases GET | Optional | Active DHCP leases → hostname/IP mapping |
+| REST API - /api/v2/diagnostics/arp_table GET | Optional | ARP table → endpoint MAC/IP mapping |
+| REST API - /api/v2/routing/gateway/default GET | Optional | Which gateway is the default, if several interfaces have one: the maps draw the internet there |
+| REST API - /api/v2/system/hostname GET | Optional | The firewall's name |
+| REST API - /api/v2/system/version GET | Optional | The pfSense version |
+| REST API - /api/v2/status/openvpn/servers GET | Optional | OpenVPN tunnels, with the next one |
+| REST API - /api/v2/status/openvpn/clients GET | Optional | OpenVPN tunnels: patchbay needs both |
+| REST API - /api/v2/status/ipsec/sas GET | Optional | IPsec tunnels |
+
+If the key can't read something, or an older package doesn't have it, the poll says so,
+and goes on with the rest. What patchbay read before stays until it ages out.
+**WebCfg - All pages** also covers all of this, but it gives the key every right there is.
+
+The address can be a URL (`https://firewall.example.internal`) or a bare hostname or IP
+address, which defaults to HTTPS. A new pfSense has a self-signed certificate, so
+patchbay refuses it until you choose a file with that certificate, or `off`, under
+**Certificate check** on the source's form. Over `http://`, the API key travels in cleartext on every
+poll, so use it only on a management network that you trust end to end.
+(In the env file the key is `PFSENSE_API_KEY`; `PFSENSE_API_SECRET`, from this
 collector's first round, is still read as a fallback.)
 
-The address can be a URL (`https://firewall.example.internal`) or a bare hostname,
-which defaults to HTTPS.
+**The name.** With a hostname as its address, the firewall has that name. With an IP
+address, a firewall that is new to patchbay gets its pfSense hostname and keeps it, also if
+you change the hostname later. So set the hostname in pfSense first: it's `pfSense` by
+default. A firewall that patchbay already shows by its address keeps the address as its
+name, because its history, alerts, and settings are kept by name.
 
-The API user needs read access to interfaces, gateways, and DHCP services —
-plus OpenVPN and IPsec status for VPN tunnel objects (WireGuard tunnel
-health comes from its VPN gateway, since pfrest has no WireGuard status
-endpoint). A 403 on any endpoint is logged and skipped rather than aborting
-the poll, so partial privilege grants degrade gracefully.
+**WireGuard tunnels** come from their gateways in **System > Routing**: pfSense's own status
+of a tunnel says only that its interface is on. If monitoring is off for that gateway, or
+nobody set an address at the far end as its **Monitor IP**, pfSense can't tell whether the
+tunnel is up. With monitoring off, patchbay shows the tunnel as "not monitored", and an
+expected tunnel raises no alert for that.
 
-The address lists on **All AP clients** and **All guests** get only IPv4
-addresses from pfSense, those of its DHCP static mappings: the pfSense REST
-API has no NDP (IPv6 neighbor) table to read.
+pfSense gives patchbay only IPv4 addresses of clients: the REST API has no NDP (IPv6
+neighbor) table. patchbay doesn't read its routes, NAT, or firewall rules.
 
 ## Operator declarations
 

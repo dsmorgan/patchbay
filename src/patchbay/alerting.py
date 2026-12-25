@@ -149,7 +149,9 @@ RULES: dict[str, Rule] = {
         category="tunnel", params={"for": 1, "remind": 0, "idle_is_down": True},
         summary="A tunnel declared on the Tunnels tab is absent, not up, or "
                 "has not been reported for two hours. A WireGuard tunnel with a stale "
-                "handshake (idle) counts as down, unless you set that to no below."),
+                "handshake (idle) counts as down, unless you set that to no below. "
+                "A pfSense WireGuard tunnel whose gateway isn't monitored raises nothing: "
+                "patchbay can't tell whether it's up."),
     "stale-source": Rule(
         category="source",
         summary="A configured data source has had no successful collection "

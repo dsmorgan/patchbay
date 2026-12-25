@@ -7,6 +7,9 @@
 <p class="muted et-note">Declare the tunnels that should always be up. A
 declared tunnel that is absent from the firewall's report, not up, or not
 refreshed for two hours raises <span class="mono">expected-tunnel-missing</span>.
+A pfSense WireGuard tunnel shows as "not monitored", and never alerts for that,
+while monitoring is off for its gateway: turn it on in pfSense, under
+<b>System &gt; Routing &gt; Gateways</b>, with an address at the far end as the monitor IP.
 A tunnel not listed here never alerts. Enter names only: never keys. Names match literally. A device that you rename on Settings &gt; Devices keeps its tunnels; after another rename, declare them again.</p>
 {% if expected %}
 <div class="scroll" style="max-width: 700px">

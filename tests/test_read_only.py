@@ -53,8 +53,9 @@ PATHS = {
                 r"|openvpn/service/searchSessions|ipsec/sessions/searchPhase1"
                 r"|diagnostics/interface/(get_arp|getArp|get_ndp|getNdp|get_routes)"
                 r"|dhcpv4/leases/searchLease|core/backup/download/this)",
-    "pfsense": r"/api/v2/(status/(system|interfaces|gateways|openvpn|ipsec)"
-               r"|interfaces|services/dhcp_servers)",
+    "pfsense": r"/api/v2/(status/(interfaces|gateways|openvpn/(servers|clients)|ipsec/sas"
+               r"|dhcp_server/leases)|interfaces|services/dhcp_servers"
+               r"|system/(version|hostname)|routing/gateway/default|diagnostics/arp_table)",
     # the first three find out which kind of controller it is (#686)
     "unifi": r"/|/api/login|/api/auth/login"
              r"|(/proxy/network)?/api/(self/sites|s/default/stat/(device|sta))",
@@ -139,7 +140,7 @@ def _answer(name: str, request: httpx.Request) -> httpx.Response:
 # fake that stops short can't pass for one that covers the collector
 DEEPEST = {
     "opnsense": "GET /api/dhcpv4/leases/searchLease?current=2&rowCount=500",
-    "pfsense": "GET /api/v2/services/dhcp_servers?",
+    "pfsense": "GET /api/v2/diagnostics/arp_table?",
     "unifi": "GET /api/s/default/stat/sta?",
     "librenms": "GET /api/v0/ports/7?with=statistics",
     "phpipam": "GET /api/app/subnets/3/addresses/?",

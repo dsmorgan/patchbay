@@ -659,11 +659,16 @@ class Guest(BaseModel):
     addresses: list[Address] = Field(default_factory=list, description=ADDRESSES)
 
 
+TUNNEL_STATUS = (
+    "up, down, or idle (a WireGuard peer with a stale handshake), or what else the "
+    f"firewall says; \"{db.GATEWAY_UNMONITORED}\" when the firewall doesn't monitor the "
+    "tunnel's gateway, so nobody knows whether it's up")
+
+
 class Tunnel(BaseModel):
     name: str
     type: str = Field(description="wireguard, openvpn, ipsec, or vpn")
-    status: str | None = Field(description="up, down, or idle (a WireGuard "
-                               "peer with a stale handshake)")
+    status: str | None = Field(description=TUNNEL_STATUS)
     peer: str | None = Field(description="The remote endpoint")
     interface: str | None
     last_handshake: str | None
@@ -1569,7 +1574,7 @@ class Box(BaseModel):
 class RoutedTunnel(BaseModel):
     name: str
     type: str
-    status: str | None
+    status: str | None = Field(description=TUNNEL_STATUS)
     router: str
     peer: str | None
     detail: str | None

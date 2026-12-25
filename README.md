@@ -118,9 +118,9 @@ The table lists what the reference deployment runs, and has been tested on:
 Two things need more than LibreNMS. Per-port VLANs come from the config
 backups, which patchbay reads for the two switch families above. A firewall's
 gateways, tunnels, and routes come from its own API. pfSense isn't in the
-table, because the reference deployment doesn't run it: patchbay doesn't read
-its routes, or [its OpenVPN and IPsec tunnels
-yet](https://github.com/dsmorgan/patchbay/issues/226).
+table, because the reference deployment doesn't run it. patchbay reads it
+through [its REST API package](docs/configuration.md#pfsense-rest-api-package),
+except for its routes.
 
 ## What it never does
 

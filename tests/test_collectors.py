@@ -893,8 +893,8 @@ class PfClient:
         return False
 
     def get(self, url, **kw):
-        if url.endswith("status/system"):
-            return PfResponse({"pfsense_version": "2.8.0"})
+        if url.endswith("system/version"):
+            return PfResponse({"version": "2.8.0-RELEASE"})
         if url.endswith("status/interfaces"):
             # pfrest v2 keys the physical name as "hwif", not "if" (PR #15)
             return PfResponse([
@@ -4277,20 +4277,22 @@ class _PfClientVpn(PfClient):
                 {"name": "WAN_DHCP", "interface": "igc0", "status": "online",
                  "monitorip": "203.0.113.1", "loss": "0.0", "stddev": "1.2"},
                 {"name": "WG_HOME_VPNV4", "interface": "tun_wg0",
-                 "status": "online", "monitorip": "172.16.44.1"},
+                 "status": "online", "monitorip": "172.16.44.1", "loss": 0, "delay": 9.1},
                 {"name": "HOME_VPNV4", "interface": "ovpnc1", "status": "online"},
             ])
-        if url.endswith("status/openvpn"):
+        if url.endswith("status/openvpn/servers"):
             return PfResponse([{"name": "site-a", "conns": [{}, {}]}])
-        if url.endswith("status/ipsec"):
+        if url.endswith("status/openvpn/clients"):
+            return PfResponse([])
+        if url.endswith("status/ipsec/sas"):
             return PfResponse([{"con_id": "con1", "state": "ESTABLISHED",
                                 "remote_host": "203.0.113.5", "version": 2}])
         return super().get(url, **kw)
 
 
 def test_pfsense_vpn_gateways_and_status_become_tunnels(conn, clean_env, monkeypatch):
-    """The WireGuard gateway (pfrest has no WG status endpoint) becomes
-    tunnel health instead of being dropped; OpenVPN/IPsec come from their
+    """The WireGuard gateway (pfrest's WG status says only that the
+    interface is on) becomes tunnel health instead of being dropped; OpenVPN/IPsec come from their
     status endpoints; VPN gateways still stay out of the gateways table."""
     from patchbay.collectors.pfsense import PfsenseCollector
     monkeypatch.setattr(httpx, "Client", _PfClientVpn)
@@ -4307,7 +4309,7 @@ def test_pfsense_vpn_gateways_and_status_become_tunnels(conn, clean_env, monkeyp
 
 
 def test_pfsense_absent_vpn_status_endpoints_keep_rows(conn, clean_env, monkeypatch):
-    """Base stub 404s status/openvpn and status/ipsec: previously stored
+    """Base stub 404s the OpenVPN and IPsec listings: previously stored
     rows of those types survive the poll."""
     from patchbay.collectors.pfsense import PfsenseCollector
     conn.execute("INSERT INTO tunnels (device, type, name, status, source, "
@@ -4317,11 +4319,9 @@ def test_pfsense_absent_vpn_status_endpoints_keep_rows(conn, clean_env, monkeypa
     summary = PfsenseCollector().collect(_pf_settings(clean_env), conn)
     assert conn.execute("SELECT COUNT(*) FROM tunnels WHERE type='openvpn'"
                         ).fetchone()[0] == 1
-    # #51: a VPN status endpoint 404s on a firewall where that feature is
-    # not configured, pfrest installed and current — the note must not send
-    # the operator after the package
-    assert "status/openvpn: 404 (feature not configured, or pfrest too old?)" in summary
-    assert "status/ipsec: 404 (feature not configured" in summary
+    # #51: the package is there, and only lacks an endpoint
+    assert "status/openvpn/servers: 404 (pfrest too old?)" in summary
+    assert "status/ipsec/sas: 404 (pfrest too old?)" in summary
     assert "pfrest package missing" not in summary
 
 
@@ -6155,8 +6155,9 @@ def test_opnsense_wrong_shape_tunnel_listing_keeps_rows(conn, clean_env,
 
 
 @pytest.mark.parametrize("path, what", [
-    ("status/openvpn", "openvpn"),
-    ("status/ipsec", "ipsec"),
+    ("status/openvpn/servers", "openvpn"),
+    ("status/openvpn/clients", "openvpn"),
+    ("status/ipsec/sas", "ipsec"),
 ])
 @pytest.mark.parametrize("shape", [{"items": []}, "error", {}])
 def test_pfsense_wrong_shape_tunnel_listing_keeps_rows(conn, clean_env,
@@ -6176,7 +6177,7 @@ def test_pfsense_wrong_shape_tunnel_listing_keeps_rows(conn, clean_env,
     def get(self, url, **kw):
         if url.endswith(path):
             return PfResponse(shape)
-        if url.endswith(("status/openvpn", "status/ipsec")):
+        if url.endswith(("status/openvpn/servers", "status/openvpn/clients", "status/ipsec/sas")):
             return PfResponse([])
         return real_get(self, url, **kw)
     monkeypatch.setattr(_PfClientVpn, "get", get)

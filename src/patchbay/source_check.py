@@ -134,7 +134,7 @@ def _opnsense(client: httpx.Client, s: Settings) -> None:
 
 def _pfsense(client: httpx.Client, s: Settings) -> None:
     host = s.pfsense_host.rstrip("/")
-    body = _json(client.get(f"{host if '://' in host else f'https://{host}'}/api/v2/status/system",
+    body = _json(client.get(f"{host if '://' in host else f'https://{host}'}/api/v2/status/interfaces",
                             headers={"x-api-key": s.pfsense_api_key}))
     _need(isinstance(body, dict) and "data" in body)
 
