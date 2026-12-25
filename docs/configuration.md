@@ -988,12 +988,15 @@ goes with the next snapshot.
 
 ## Data sources
 
-Under **Data sources** on **Settings**, select **Add a source**, choose its kind,
-and enter its address and credential. patchbay polls the sources you add, starting
-with the next poll, and none is required. **Last poll** says how each source's last
-poll ended: ok and how long ago, or the error, which has the source's own credential
-hidden, with a link to **Ops**. The overview counts the sources that poll well: fresh,
-and not failed in the last poll.
+Under **Data sources** on **Settings**, select **Add a source**, choose its type under
+**Type of source**, and enter its address and credential. The menu lists every type, and
+marks the ones that are **already set up**. patchbay supports one source of each type: for
+one that's set up, there's no form, and **Edit** opens the one you have. For LibreNMS and
+Oxidized that the stack runs, there's nothing to add. patchbay polls the sources you add,
+starting with the next poll, and none is required. **Last poll** says how each source's
+last poll ended: ok and how long ago, or the error, which has the source's own credential
+hidden, with a link to **Ops**. The overview counts the sources that poll well: fresh, and
+not failed in the last poll.
 
 **Test connection** tries what you typed without saving it. It signs in and makes one
 read, as a poll does, and says what went wrong within about 15 seconds.

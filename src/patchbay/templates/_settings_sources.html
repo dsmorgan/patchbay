@@ -157,13 +157,12 @@
       <p role="group" aria-labelledby="offer-{{ loop.index }}">{% for k in o.kinds %}<button type="button" class="go" data-do="add" data-kind="{{ k.name }}" aria-label="Add {{ k.title }}">{{ k.title }}</button> {% endfor %}</p></div>
     {% endfor %}</div>
     <noscript><style>.offer button { display: none; }</style><p class="help">Adding a source takes JavaScript.</p></noscript>
-    <select data-kinds hidden aria-label="Source to add">{% for k in sources.kinds if not k.here %}
-      <option value="{{ k.name }}">{{ k.title }}</option>{% endfor %}</select>
-    {% elif sources.kinds | rejectattr("here") | list %}
+    {% elif sources.kinds %}
     <button type="button" class="go" data-do="add">Add a source</button>
-    <select data-kinds hidden aria-label="Source to add">{% for k in sources.kinds if not k.here %}
-      <option value="{{ k.name }}">{{ k.title }}</option>{% endfor %}</select>
-    {% elif sources.editable %}<span class="muted allset">Every source that patchbay knows is set up.</span>{% endif %}
+    {% endif %}
+    {# what the editor's Type of source menu lists: every type, set up or not (#750) #}
+    <select data-kinds hidden aria-label="Source to add">{% for k in sources.kinds %}
+      <option value="{{ k.name }}"{% if k.here %} data-note="{{ k.note }}"{% endif %}>{{ k.title }}{% if k.here %} (already set up){% endif %}</option>{% endfor %}</select>
     </div>
     <span class="said" role="status"></span></div>
   {% for k in sources.kinds %}

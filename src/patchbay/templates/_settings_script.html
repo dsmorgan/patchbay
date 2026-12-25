@@ -186,15 +186,21 @@
   }
   // `link` is what a link from another page fills in. Those inputs count as
   // typed, so nothing replaces them without asking.
-  function edit(section, row, link = null) {
+  // `type` is a new source's, "" until one is chosen; `menu` is its Type of source menu, when
+  // the choice in it is what opens this editor.
+  function edit(section, row, link = null, type = "", menu = null) {
     if ($("form.ed", section)?.inert) return;
-    const source = section.id === "sources";
-    const kind = source && (row ? row.dataset.kind : $("[data-kinds]", section)?.value);
+    const source = section.id === "sources", adding = source && !row;
+    const kind = row ? row.dataset.kind : type;
+    // why there is no form for this type: it's set up
+    const note = adding ? $(`[data-kinds] option[value="${kind}"]`, section)?.dataset.note : "";
     const template = $(source ? `template[data-kind="${kind}"]` : "template", section);
-    if (!template) return;
+    const bare = adding && (!kind || note);
+    if (!bare && !template) return;
     shut();
     say(section, "");
-    const form = document.importNode(template.content, true).firstElementChild;
+    const form = bare ? chooser(section, kind, note)
+      : document.importNode(template.content, true).firstElementChild;
     if (row && "saved" in row.dataset) {
       form.dataset.saved = "";
       // a plugin's new version can ask for a secret that isn't saved
@@ -203,9 +209,14 @@
         if (!parts || parts.includes(i.dataset.f)) i.placeholder = "saved";
       });
     }
-    fill(form, JSON.parse(row ? row.dataset.inputs : template.dataset.blank));
+    if (!bare) fill(form, JSON.parse(row ? row.dataset.inputs : template.dataset.blank));
     form.dataset.id = row ? row.dataset.id : "";
-    if (source && !row) kindPicker(section, form);
+    const pick = adding ? menu ?? typeMenu(section, kind) : null;
+    if (pick) {
+      form.prepend(pick.parentElement);
+      if (note) pick.setAttribute("aria-describedby", "why-source");
+      else pick.removeAttribute("aria-describedby");
+    }
     if (row) {
       const at = make("tr", "edrow"), cell = make("td", "");
       cell.colSpan = row.cells.length;
@@ -219,29 +230,50 @@
     if (link && !link.ours) {       // not focused: a stray Enter would save it
       $(".msg", form).textContent = "A link filled this in. Check it before you save.";
     } else {
-      (link && inputs(form).find(i => !i.value && i.dataset.f !== "note") || inputs(form)[0]).focus();
+      // on the menu after a choice in it, so that the arrow keys go on working
+      (menu || bare ? pick
+        : link && inputs(form).find(i => !i.value && i.dataset.f !== "note") || inputs(form)[0]).focus();
     }
     form.scrollIntoView({block: link ? "center" : "nearest"});
   }
-  // A new source asks which kind it is inside its own editor, so adding one is one pill and
-  // one frame (#542). Another kind swaps the editor, and drops what was typed.
-  function kindPicker(section, form) {
-    const options = $$("[data-kinds] option", section);
-    if (options.length < 2) return;
-    const label = make("label", "in wide", "Kind of source"), pick = make("select", "");
-    for (const o of options) {
-      const option = make("option", "", o.textContent);
-      option.value = o.value;
-      option.selected = o.value === $("[data-kinds]", section).value;
-      pick.append(option);
-    }
+  // A new source asks its type inside its own editor, so adding one is one pill and one frame
+  // (#542), also with one type left to set up (#750). Another type swaps the editor, and drops
+  // what was typed.
+  function typeMenu(section, kind) {
+    const label = make("label", "in wide", "Type of source"), pick = make("select", "");
+    const none = make("option", "", "Choose a type");
+    none.value = "";
+    pick.append(none, ...$$("[data-kinds] option", section).map(o => o.cloneNode(true)));
+    pick.value = kind;
     pick.addEventListener("change", () => {
-      $("[data-kinds]", section).value = pick.value;
-      close(form);
-      edit(section, null);
+      close(pick.closest("form"));
+      edit(section, null, null, pick.value, pick);
     });
     label.append(pick);
-    form.prepend(label);
+    return pick;
+  }
+  // The editor with no fields: no type is chosen, or the chosen one is set up.
+  function chooser(section, kind, note) {
+    const form = make("form", "ed source devform choose"), foot = make("p", "foot");
+    if (note) {
+      const why = make("p", "wide", note);
+      why.id = "why-source";
+      form.append(why);
+      if ($(`#row-${kind} [data-do=edit]`, section)) {
+        const name = $("td", $(`#row-${kind}`, section)).textContent;
+        const open = make("button", "go", `Edit ${name}`);
+        open.type = "button";
+        open.dataset.do = "open";
+        open.dataset.kind = kind;
+        foot.append(open, " ");
+      }
+    }
+    const cancel = make("button", "lk", "Cancel");
+    cancel.type = "button";
+    cancel.dataset.do = "cancel";
+    foot.append(cancel);
+    form.append(foot);
+    return form;
   }
   function point(row) {
     row.hidden = false;
@@ -258,6 +290,8 @@
         {source: kind, id: form.dataset.id || null, inputs: typed(form)})
       : await send(form, "/settings/entry",
         {setting: section.dataset.setting, id: form.dataset.id || null, inputs: typed(form)});
+    // a source that was added elsewhere is what refused this one: show it
+    if (!r && kind && !form.dataset.id) refresh();
     if (!r) return;
     close(form);
     await refresh();
@@ -493,6 +527,7 @@
     if (!e.target.matches("form.ed, form.val")) return;
     e.preventDefault();
     hide();
+    if (e.target.matches(".choose")) return;       // nothing to save yet
     if (e.target.matches("form.ed")) saveEntry(e.target);
     else saveValue(e.target, typed(e.target));
   });
@@ -519,9 +554,9 @@
     if (!b || b.closest("[inert]")) return;
     const section = b.closest(".set"), row = b.closest(".row"), form = b.closest("form");
     switch (b.dataset.do) {
-      case "add":         // setup has a button for each kind (#679)
-        if (b.dataset.kind) $("[data-kinds]", section).value = b.dataset.kind;
-        edit(section, null); break;
+      case "add":         // setup has a button for each type (#679)
+        edit(section, null, null, b.dataset.kind); break;
+      case "open": edit(section, document.getElementById(`row-${b.dataset.kind}`)); break;
       case "edit": edit(section, row); break;
       case "delete": remove(section, row); break;
       case "test": test(form); break;
@@ -529,10 +564,13 @@
       case "all": $(".rows", section).classList.add("all"); b.hidden = true; break;
       case "cancel": {
         const was = form.closest(".edrow")?.previousElementSibling, stale = form.dataset.stale;
+        // setup has an Add button for each type: go back to the one for this form's
+        const own = form.dataset.kind && `[data-do=add][data-kind="${form.dataset.kind}"]`;
         close(form);
         say(section, "");
         if (stale) await refresh();
-        (was?.isConnected ? $("[data-do=edit]", was) : $("[data-do=add]", section)).focus();
+        (was?.isConnected ? $("[data-do=edit]", was)
+          : own && $(own, section) || $("[data-do=add]", section)).focus();
         break;
       }
       case "undo":
