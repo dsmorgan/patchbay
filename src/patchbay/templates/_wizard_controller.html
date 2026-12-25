@@ -39,7 +39,8 @@
   <form method="post" action="/settings/source/controller" class="devform edbox" id="controller-form" autocomplete="off" data-was='{{ (dict(row.inputs, user=typed.user or "") if saved and row and typed else row.inputs if row else {}) | tojson }}'{{ " data-saved" if saved }}>
     <input type="hidden" name="next" value="{{ next }}"><input type="hidden" name="rid" value="{{ row.id if row else '' }}">
     {% if not row %}<p class="hint first">On the controller or console, make an account for patchbay: a local one, not a ui.com
-      account, with <b>View Only</b> access to the Network application and without two-step sign-in.</p>{% endif %}
+      account, with <b>View Only</b> access to the Network application and without two-step sign-in.</p>
+    {% else %}<p class="hint first">A controller is already saved. patchbay reads one, so saving this form replaces it.</p>{% endif %}
     <div class="ins where"><label class="in">Address <input name="address" required spellcheck="false" autocapitalize="off" placeholder="{{ c.example }}" value="{{ v.address or '' }}"{{ bad("address") }}>{{ told("address") }}</label>
       <label class="in short">Site (optional) <input name="site" spellcheck="false" autocapitalize="off" placeholder="default" value="{{ v.site or '' }}"{{ bad("site") }}>{{ told("site") }}</label></div>
     <p class="hint">Console, such as a Dream Machine or Cloud Gateway: https:// and its IP address, without a port. Your own server: add the port, such as :8443. Consoles haven't been tested on real hardware yet.</p>

@@ -4014,7 +4014,7 @@ def settings_source(request: Request, sent: tuple = Depends(_source_body)):
 
 
 def _save_source(request: Request, name: str, rid: str, typed: Any) -> None:
-    held = [m.source for m in load_settings().managed if m.state == "polled"]
+    held = [m.source for m in load_settings().managed if m.state == "polled" or m.starting]
     with _rule_5(name):
         _edit_settings(request, lambda doc, saved: source_view.save(
             doc, saved, name, rid, typed, Vault(environment()), held),

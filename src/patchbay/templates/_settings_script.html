@@ -319,6 +319,7 @@
     said.classList.toggle("no", !r.connected);
     if (!r.ok) problem(form, r);
     else if (idle()) $("[data-do=test]", form).focus();
+    refresh();      // a source that was added elsewhere shows up; the typed text stays
   }
   async function remove(section, row) {
     const kind = row.dataset.kind;
