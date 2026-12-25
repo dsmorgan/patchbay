@@ -45,7 +45,8 @@ from . import (managed, pins, premigrate, review, scheduled_backup, source_check
 from .attention import (CATEGORIES, DEVICE_ROLES, default_routes, device_dot, device_dot_title, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
                         device_status_word,
                         PORT_DOWN_STATES, STALE_MIN,
-                        device_totals, drift_report,
+                        current_gateways, device_totals, drift_report, gateway_devices,
+                        gateway_totals,
                         gateway_state, human_age, human_size, human_speed, ip_sort_key, ipam_link,
                         link_speed_bps, other_devices, poll_age, source_ages, speed_tier, worst_count)
 from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
@@ -193,7 +194,7 @@ def _shell_context(request: Request) -> dict:
     Alerts count (#118) and the top bar's ages (#597). One aggregate read each per render — the rail is
     on every page, so neither can depend on which handler built the page,
     and neither may fail the page (a missing table reads as nothing)."""
-    ctx = {"totals": None, "alert_badge": None}
+    ctx = {"totals": None, "gateway_totals": None, "alert_badge": None}
     if request.scope.get("patchbay.no_reads"):
         return ctx
     try:
@@ -201,7 +202,8 @@ def _shell_context(request: Request) -> dict:
     except Exception:
         return ctx
     try:
-        for key, read in (("totals", device_totals), ("alert_badge", _alert_badge)):
+        for key, read in (("totals", device_totals), ("gateway_totals", gateway_totals),
+                          ("alert_badge", _alert_badge)):
             try:
                 ctx[key] = read(conn)
             except sqlite3.Error:
@@ -341,6 +343,18 @@ templates.env.filters["size"] = human_size
 templates.env.globals["local_zone"] = local_zone
 templates.env.filters["ago"] = ago
 templates.env.filters["gateway_state"] = gateway_state
+
+
+def reading(value: str, unit: str) -> str:
+    """A gateway's delay or loss with its unit: pfSense can give a bare number."""
+    try:
+        float(value)
+    except ValueError:
+        return value
+    return f"{value} {unit}"
+
+
+templates.env.filters["reading"] = reading
 # a device's dot color, from the state the rail counts with (#577)
 templates.env.filters["dot"] = device_dot
 templates.env.filters["dot_title"] = device_dot_title
@@ -398,6 +412,9 @@ ICONS = {
     "ap": "M7.8 13.4a1.2 1.2 0 102.4 0 1.2 1.2 0 10-2.4 0 "
           "M5.5 10a5 5 0 017 0 M3 7a8.5 8.5 0 0112 0",
     "host": "M3 3h12v8.5h-3v3H6v-3H3z",
+    # a globe: a firewall's way out (#767), on the Overview and the rail
+    "gateway": "M2 9a7 7 0 0014 0A7 7 0 002 9z M2 9h14 "
+               "M9 2C5.5 5.5 5.5 12.5 9 16 M9 2c3.5 3.5 3.5 10.5 0 14",
     "tunnel": "M5 8V6a4 4 0 018 0v2 M3 8h12v7H3z M9 11v2",
     # a discovered neighbor that nothing monitors yet (#551): a ring with a plus
     "neighbor": "M2 9a7 7 0 0014 0A7 7 0 002 9z M9 5.8v6.4 M5.8 9h6.4",
@@ -455,6 +472,7 @@ NAV_ICONS = {
     "overview": "M2 2h5.5v5.5H2z M10.5 2H16v5.5h-5.5z M2 10.5h5.5V16H2z M10.5 10.5H16V16h-5.5z",
     # the rail's totals, not pages (#651)
     "devices": ICONS["switch"],
+    "gateways": ICONS["gateway"],
     "vms": "M2 3h14v9H2z M9 12v3 M5.5 15h7",
     "topology": "M7.2 3.5a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0 "
                 "M1.7 14.5a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0 "
@@ -684,9 +702,7 @@ def dashboard(request: Request):
         # silenced item is known and fine; /alerts lists it on its own tab.
         exceptions, _, checked = alert_view.alert_lists(conn, settings)
         attn_summary = _attention_summary(exceptions)
-        gateways = conn.execute(
-            "SELECT * FROM gateways WHERE last_seen >= ? ORDER BY name",
-            (db.now() - DEVICE_STALE_S,)).fetchall()
+        gateways = current_gateways(conn)
 
         def cards(section: str, order: str) -> list:
             roles = OVERVIEW_ROLES[section]      # what the rail counts too (#567)
@@ -785,7 +801,8 @@ def dashboard(request: Request):
                 if not {"adding", "failing"} & not_read.keys():
                     not_read = None
         return templates.TemplateResponse(request, "dashboard.html", {
-            "gateways": gateways, "fabric": fabric, "aps": aps, "silent": silent,
+            "gateways": gateways, "gateway_on": gateway_devices(conn, gateways),
+            "fabric": fabric, "aps": aps, "silent": silent,
             "hypervisors": hypervisors, "vms_by_host": vms_by_host,
             "orphan_vms": orphan_vms, "others": others,
             "roles": {d["name"]: links.role(d["name"]) for d in others} if others and (

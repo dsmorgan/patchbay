@@ -55,14 +55,6 @@
     {% if sub.get(key) %}<div class="s">{{ sub[key] }}</div>{% endif %}
   </div>
   {% endfor %}
-  {% for g in gateways %}
-  {% set state = g.status | gateway_state %}
-  <div class="stat" title="{{ g.name }}{% if g.address %} via {{ g.address }}{% endif %} — {% if state == 'unmonitored' %}{{ "the firewall doesn't monitor this gateway, so patchbay can't tell whether it's up" }}{% else %}loss {{ g.loss or '-' }}, delay {{ g.delay or '-' }}{% endif %}">
-    <div class="n"><span class="dot {{ state }}"></span>{{ g.status }}</div>
-    <div class="l">{{ g.name }}</div>
-    {% if g.address %}<div class="s">{{ g.address }}</div>{% endif %}
-  </div>
-  {% endfor %}
 </div>
 
 {# The attention list (issue #13): below the counts — the page opens with
@@ -97,6 +89,33 @@
   <p class="attn-clear">All clear{% if not_read %} for what patchbay has read{% endif %} — {{ checked | join(", ") }}</p>
   {% endif %}
 </section>
+{% endif %}
+
+{% if gateways %}
+<h2 id="gateways">Gateways</h2>
+<div class="cards">
+  {% for g in gateways %}
+  {% set state = g.status | gateway_state %}
+  {% set readings = [] %}
+  {% if state in ("up", "unknown") %}
+    {% if g.delay %}{% set _ = readings.append((g.delay | reading("ms")) ~ " delay") %}{% endif %}
+    {% if g.loss %}{% set _ = readings.append((g.loss | reading("%")) ~ " loss") %}{% endif %}
+  {% endif %}
+  {# in words when it isn't up; an up one with no readings says so too #}
+  {% if state == "unmonitored" %}{% set word = "not monitored" %}
+  {% elif state != "up" %}{% set word = (g.status or "unknown") | lower %}
+  {% else %}{% set word = "" if readings else "up" %}{% endif %}
+  <div class="card gateway">
+    {{ ui.ricon("gateway") }}
+    <div class="name"><span class="dot {{ state }}" title="{{ g.status or 'unknown' }}"></span>{{ g.name }}</div>
+    <div class="sub mono">{{ g.address or '?' }}</div>
+    <div class="sub"{% if state == 'unmonitored' %} title="{{ "The firewall doesn't monitor this gateway, so patchbay can't tell whether it's up" }}"{% endif %}>{{ ([word] + readings) | select | join(" · ") }}</div>
+    {% set on = gateway_on.get(g.name) %}
+    {% if on %}<div class="sub">on <a href="/device/{{ on | urlencode }}">{{ on }}</a></div>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+
 {% endif %}
 
 {% if fabric %}
@@ -206,6 +225,9 @@
 {% endif %}
 
 <style>
+  #gateways { scroll-margin-top: 0.8rem; }
+  .card.gateway .name { padding-right: 1.6rem; overflow-wrap: anywhere; }
+  .card.gateway .sub { overflow-wrap: anywhere; }
   .others summary { cursor: pointer; }
   .others summary h2 { display: inline-block; }
   .others p { max-width: 78ch; }

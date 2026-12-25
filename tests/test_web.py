@@ -3307,6 +3307,8 @@ def _worst(body):
     ({"up": 5, "down": 3, "stale": 1, "off": 2}, ("down", 3)),        # only the worst level
     ({"up": 5, "stale": 1, "paused": 2, "changing": 4, "off": 6}, ("stale", 7)),
     ({"up": 5, "paused": 2, "off": 6}, ("stale", 2)),
+    ({"up": 2, "unknown": 1, "unmonitored": 3}, ("stale", 1)),       # a gateway's
+    ({"up": 2, "unmonitored": 1}, ("off", 1)),
     ({"up": 8, "off": 6}, ("off", 6)),
     ({"up": 8, "down": 0, "off": 0}, ("up", 8)),
     ({"up": 0, "down": 0}, None)])
@@ -4008,7 +4010,7 @@ GATEWAY_STATES = [
 @pytest.mark.parametrize("status,source,state", GATEWAY_STATES)
 def test_gateway_status_reads_the_same_on_cloud_and_overview(
         clean_env, tmp_path, client, status, source, state):
-    """The topology cloud and the Overview tile classify gateway status
+    """The topology cloud and the Overview card classify gateway status
     through one helper, for both firewalls' vocabularies."""
     seed(str(tmp_path / "test.db"))
     c = sqlite3.connect(str(tmp_path / "test.db"))
@@ -4023,9 +4025,8 @@ def test_gateway_status_reads_the_same_on_cloud_and_overview(
     cloud = next(n for n in g["nodes"] if n["name"] == "Fiber")
     assert cloud["status"] == state
     html = client.get("/").text
-    tile = _re.search(r'<span class="dot (\w+)"></span>[^<]*</div>\s*'
-                      r'<div class="l">WAN_GW</div>', html)
-    assert tile and tile.group(1) == state
+    card = _re.search(r'<span class="dot (\w+)" title="[^"]*"></span>WAN_GW</div>', html)
+    assert card and card.group(1) == state
 
 
 def test_overview_says_a_gateway_isnt_monitored(clean_env, tmp_path, client):
@@ -4037,15 +4038,128 @@ def test_overview_says_a_gateway_isnt_monitored(clean_env, tmp_path, client):
                   [("WAN_GW", "192.0.2.254", "not monitored", pdb.now()),
                    ("WAN2_GW", None, "Offline", pdb.now())])
     c.commit(); c.close()
+    cards = _cards(client.get("/").text)
+    assert cards == {
+        "WAN_GW": ("unmonitored", ["192.0.2.254", "not monitored", "on fw1"]),
+        "WAN2_GW": ("down", ["?", "offline", "on fw1"])}
+
+
+def _cards(html):
+    """The Gateways section: {name: (dot, the lines under the name)}."""
+    out = {}
+    for card in html.split('<div class="card gateway">')[1:]:
+        card = card.split('<div class="card ')[0].split("<h2")[0]
+        dot, name = _re.search(r'<span class="dot (\w+)" title="[^"]*"></span>([^<]+)</div>',
+                               card).groups()
+        out[name] = (dot, [" ".join(_re.sub(r"<[^>]+>", "", m).split()) for m in _re.findall(
+            r'<div class="sub[^"]*"[^>]*>(.*?)</div>', card, _re.S)])
+    return out
+
+
+def _gateways(path, *rows, source="opnsense"):
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    pdb.save_gateways(conn, source=source, rows=[
+        dict(zip(("name", "address", "status", "loss", "delay"), r)) for r in rows])
+    conn.commit()
+    return conn
+
+
+THREE = (("WAN_GW", "192.0.2.254", "Online", "0.0 %", "8.1 ms"),
+         ("WAN2_GW", "198.51.100.254", "Offline"),
+         ("VPN_GW", "203.0.113.254", "not monitored"))
+
+
+def test_the_gateways_section_and_the_rail_count_the_same(clean_env, tmp_path, client):
+    """#767: the section is above the fabric, each card names its firewall, and
+    the rail has the same count with the worst state."""
+    seed(str(tmp_path / "test.db"))
+    _gateways(str(tmp_path / "test.db"), *THREE).close()
     html = client.get("/").text
-    tiles = {m[1]: m[0] for m in _re.findall(
-        r'<div class="stat" title="((WAN\w+)[^"]*)">', html)}
-    assert tiles == {
-        "WAN_GW": "WAN_GW via 192.0.2.254 — the firewall doesn&#39;t monitor this "
-                  "gateway, so patchbay can&#39;t tell whether it&#39;s up",
-        "WAN2_GW": "WAN2_GW — loss -, delay -"}
-    assert '<span class="dot unmonitored"></span>not monitored</div>' in html
-    assert "None" not in html[html.index('class="statgrid"'):html.index("WAN_GW</div>") + 200]
+    assert html.index('<h2 id="gateways">Gateways</h2>') < html.index("<h2>Fabric")
+    assert 'class="stat" title="WAN' not in html
+    cards = _cards(html)
+    assert cards["WAN_GW"] == ("up", ["192.0.2.254", "8.1 ms delay · 0.0 % loss", "on fw1"])
+    assert cards["WAN2_GW"] == ("down", ["198.51.100.254", "offline", "on fw1"])
+    assert cards["VPN_GW"] == ("unmonitored", ["203.0.113.254", "not monitored", "on fw1"])
+    assert '<a href="/device/fw1">fw1</a></div>' in html
+    for page in (html, client.get("/vlans").text):       # the rail is on every page
+        text, markup = _rail(page)["/#gateways"]
+        assert text == "3 gateways 1 up 1 down 1 not monitored"
+        assert 'aria-label="3 gateways · 1 up · 1 down · 1 not monitored"' in markup
+        assert _worst(page)["/#gateways"] == ("down", 1)
+
+
+def test_a_gateway_with_bare_numbers_or_another_status(clean_env, tmp_path, client):
+    """pfSense can give numbers without a unit, and OPNsense says when a
+    gateway loses packets."""
+    seed(str(tmp_path / "test.db"))
+    _gateways(str(tmp_path / "test.db"), ("A_GW", None, "up", "0.0", "12.3"),
+              ("B_GW", None, "Packetloss", "12.0 %", "9.0 ms"), ("C_GW", None, "up")).close()
+    html = client.get("/").text
+    cards = _cards(html)
+    assert cards["A_GW"][1][1] == "12.3 ms delay · 0.0 % loss"
+    assert cards["B_GW"] == ("unknown", ["?", "packetloss · 9.0 ms delay · 12.0 % loss", "on fw1"])
+    assert cards["C_GW"][1][1] == "up"
+    assert _rail(html)["/#gateways"][0] == "3 gateways 2 up 0 down 1 other"
+    assert _worst(html)["/#gateways"] == ("stale", 1)
+
+
+def test_no_gateways_and_stale_ones_show_nothing(clean_env, tmp_path, client):
+    seed(str(tmp_path / "test.db"))
+    for stale in (False, True):
+        if stale:
+            conn = _gateways(str(tmp_path / "test.db"), *THREE)
+            conn.execute("UPDATE gateways SET last_seen = ?", (pdb.now() - 3 * 3600,))
+            conn.commit()
+            conn.close()
+        html = client.get("/").text
+        assert 'id="gateways"' not in html and "/#gateways" not in html
+
+
+def test_a_missing_gateways_table_fails_no_page(clean_env, tmp_path, client):
+    seed(str(tmp_path / "test.db"))
+    conn = sqlite3.connect(str(tmp_path / "test.db"))
+    conn.execute("DROP TABLE gateways")
+    conn.commit()
+    conn.close()
+    r = client.get("/vlans")
+    assert r.status_code == 200 and "/#gateways" not in r.text
+    assert 'class="rail-totals"' in r.text
+
+
+def test_a_gateway_is_on_the_one_firewall_that_its_source_reports(conn):
+    """#767: through a merge, which leaves the record with another source, and
+    never a guess."""
+    from patchbay.attention import current_gateways, gateway_devices
+    from patchbay.normalize import normalize
+
+    def on():
+        return gateway_devices(conn, current_gateways(conn))
+
+    pdb.upsert_device(conn, name="fw1.example.net", source="librenms", role="firewall")
+    pdb.upsert_device(conn, name="192.0.2.1", source="opnsense", role="firewall")
+    pdb.save_gateways(conn, source="opnsense", rows=[{"name": "WAN_GW"}])
+    normalize(conn, seed_aliases={"192.0.2.1": "fw1"})
+    assert on() == {"WAN_GW": "fw1"}
+    assert conn.execute("SELECT source FROM devices WHERE name = 'fw1'").fetchone()[0] == "librenms"
+
+    # another source lists the same name: one row, and either firewall's
+    pdb.upsert_device(conn, name="fw2", source="pfsense", role="firewall")
+    pdb.save_gateways(conn, source="pfsense", rows=[{"name": "WAN_GW"}, {"name": "B_GW"}])
+    assert on() == {"B_GW": "fw2"}
+
+    # a source with two firewalls
+    pdb.upsert_device(conn, name="fw3", source="pfsense", role="firewall")
+    assert on() == {}
+
+
+def test_a_gateway_whose_source_reports_no_firewall_names_no_device(conn):
+    from patchbay.attention import current_gateways, gateway_devices
+
+    pdb.upsert_device(conn, name="fw1", source="librenms", role="firewall")
+    pdb.save_gateways(conn, source="myplugin", rows=[{"name": "WAN_GW"}])
+    assert gateway_devices(conn, current_gateways(conn)) == {}
 
 
 def test_a_gateway_without_an_address_keeps_its_place_on_the_map(clean_env, tmp_path, client):

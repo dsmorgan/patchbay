@@ -377,13 +377,53 @@ def other_devices(conn: sqlite3.Connection) -> list[sqlite3.Row]:
             and not is_guest(r["role"], r["parent"])]
 
 
+def current_gateways(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """The gateways that the Overview shows and the rail counts (#767): each one
+    that a source reported in the last DEVICE_STALE_S."""
+    return conn.execute("SELECT * FROM gateways WHERE last_seen >= ? ORDER BY name",
+                        (db.now() - DEVICE_STALE_S,)).fetchall()
+
+
+def gateway_totals(conn: sqlite3.Connection) -> dict:
+    """The rail's count of current_gateways, by gateway_state. A silenced alert
+    changes nothing, as for devices."""
+    tot = {"total": 0, "up": 0, "down": 0, "unmonitored": 0, "unknown": 0}
+    for r in current_gateways(conn):
+        tot["total"] += 1
+        tot[gateway_state(r["status"])] += 1
+    return tot
+
+
+def gateway_devices(conn: sqlite3.Connection, gateways) -> dict[str, str]:
+    """{gateway name: the stored name of its device}: the one firewall or router
+    that the gateway's source reports. A gateway is left out when that isn't
+    certain: its source reports none or several, or another source lists a
+    gateway by the same name, which only one row can hold."""
+    from .normalize import stored_name_resolver
+
+    seen = db.reported(conn)
+    resolve = stored_name_resolver(conn)
+    stored = {r[0] for r in conn.execute("SELECT name FROM devices")}
+    out = {}
+    for g in gateways:
+        if any(g["name"] in names for source, names in seen["gateways"].items()
+               if source != g["source"]):
+            continue
+        firewalls = {resolve(n) for n in seen["firewalls"].get(g["source"], ())} & stored
+        if len(firewalls) == 1:
+            out[g["name"]] = firewalls.pop()
+    return out
+
+
 def worst_count(counts: dict) -> tuple[str, int] | None:
     """The collapsed rail's one status (#651): the dot class and the count of
-    the worst level present in one half of `device_totals`. The levels are the
-    dots' own colors: red is down, amber is stale, paused, or changing, grey
-    is off, and green means that everything is up. None when nothing counts."""
-    for dot, states in (("down", ("down",)), ("stale", ("stale", "paused", "changing")),
-                        ("off", ("off",)), ("up", ("up",))):
+    the worst level present in one half of `device_totals`, or in
+    `gateway_totals`. The levels are the dots' own colors: red is down, amber is
+    stale, paused, changing, or unknown, grey is off or not monitored, and green
+    means that everything is up. None when nothing counts."""
+    for dot, states in (("down", ("down",)),
+                        ("stale", ("stale", "paused", "changing", "unknown")),
+                        ("off", ("off", "unmonitored")), ("up", ("up",))):
         n = sum(counts.get(s, 0) for s in states)
         if n:
             return dot, n

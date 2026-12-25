@@ -2132,6 +2132,9 @@ def upsert_device(conn: sqlite3.Connection, *, name: str, source: str, **fields:
         if source not in ("inference", "declared"):     # normalize's own, after its choices
             uncover_roles(conn)
         fields["role_guess"] = None      # stated, whatever was worked out before
+    if (fields.get("role") in ("firewall", "router")
+            and source not in ("inference", "declared")):
+        _note_reported(conn, "firewalls", source, [name])
     cols = ["name", "source", "last_seen", *fields]
     vals = [name, source, now(), *fields.values()]
     updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c != "name")
@@ -2951,6 +2954,38 @@ def save_mac_table(conn: sqlite3.Connection, *, source: str,
 
 # --- gateways, routes, tunnels ------------------------------------------------
 
+# app_state (#767): what each source lately reported, as {"firewalls": {source:
+# {name: time}}, "gateways": {source: {name: time}}}, with the collector's own
+# names. A merged record carries one source and a gateway row one owner, so
+# neither says which firewall a gateway belongs to. Read through
+# stored_name_resolver (attention.gateway_devices)
+REPORTED_KEY = "gateway_reporters"
+
+
+def reported(conn: sqlite3.Connection) -> dict[str, dict[str, dict[str, float]]]:
+    """REPORTED_KEY, without what is stale."""
+    from .attention import DEVICE_STALE_S
+
+    try:
+        stored = json.loads(get_state(conn, REPORTED_KEY) or "{}")
+    except ValueError:
+        stored = {}
+    cutoff = now() - DEVICE_STALE_S
+    out: dict[str, dict[str, dict[str, float]]] = {"firewalls": {}, "gateways": {}}
+    for kind in out:
+        for source, names in stored.get(kind, {}).items():
+            if fresh := {n: ts for n, ts in names.items() if ts >= cutoff}:
+                out[kind][source] = fresh
+    return out
+
+
+def _note_reported(conn: sqlite3.Connection, kind: str, source: str,
+                   names: Iterable[str]) -> None:
+    stored = reported(conn)
+    stored[kind].setdefault(source, {}).update(dict.fromkeys(names, now()))
+    set_state(conn, REPORTED_KEY, json.dumps(stored))
+
+
 def save_gateways(conn: sqlite3.Connection, *, source: str,
                   rows: Iterable[dict] | None) -> int:
     """Replace the gateways of `source`, a firewall or router. A row has
@@ -2970,6 +3005,7 @@ def save_gateways(conn: sqlite3.Connection, *, source: str,
     # two built-in firewalls with one gateway name: the last one polled gives
     # the values, as before #643
     built_in = source_kinds.built_in()
+    _note_reported(conn, "gateways", source, found)
     return _replace(conn, "gateways", ("name",), source, found.values(),
                     shared_with=built_in if source in built_in else ())
 

@@ -551,6 +551,29 @@ def test_snapshot_carries_vpn_tunnels(clean_env, tmp_path):
     assert "before generation" in t          # handshake age is humanized
 
 
+def test_snapshot_counts_the_gateways(clean_env, tmp_path):
+    """#767: beside the devices and VMs, the gateways that the rail counts."""
+    import sqlite3
+
+    from patchbay import db
+    from tests.test_web import seed
+
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    db.save_gateways(c, source="opnsense", rows=[
+        {"name": "WAN_GW", "status": "Online"}, {"name": "WAN2_GW", "status": "Offline"},
+        {"name": "VPN_GW", "status": "not monitored"}])
+    c.commit(); c.close()
+    from patchbay.config import load_settings
+    from patchbay.snapshot import write_snapshot
+
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DIR", str(tmp_path / "snaps"))
+    assert "3 gateways, 1 up, 1 down, 1 not monitored</nav>" in write_snapshot(
+        load_settings()).read_text()
+
+
 def test_snapshot_lists_every_address_of_guests_and_endpoints(clean_env, tmp_path):
     """#579: a VM's device card and the endpoint table carry the same "+N"
     pill and list as the live pages, with the script that opens them."""
