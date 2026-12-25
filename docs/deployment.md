@@ -464,8 +464,8 @@ and a password of at least 8 characters, and sign-in is on from then: the
 browser that set it is signed in, and goes on to the
 [setup wizard](#finish-the-setup). The log
 shows a new code at every start until someone uses one. To set the password
-from the command line instead, or to reset a forgotten one, run
-`docker compose exec patchbay patchbay access set-password`. See
+from the command line instead, use the command in
+[Reset a lost password](#reset-a-lost-password). See
 [First-run setup and the stored password](configuration.md#first-run-setup-and-the-stored-password).
 This applies only to a database that the stack file creates: an install that
 already has a database, or a compose file of your own that doesn't set
@@ -500,15 +500,20 @@ For a [rootful install](podman.md#rootful-install), put `sudo` first. The
 command asks for the new password twice, and signs everyone out. You don't need
 to restart anything.
 
-If the command names `PATCHBAY_PASSWORD_HASH`, `PATCHBAY_PASSWORD`, or
-`PATCHBAY_AUTH` and refuses, sign-in comes from the environment: `/data/.env`,
-or the service's own settings, such as `compose.override.yaml`. patchbay ignores
-the stored password then. Change or remove the variable there, and apply the
-change: `docker compose restart patchbay` for `/data/.env`, or
-`docker compose up -d` for the override.
-`docker compose exec patchbay patchbay hash-password` prints a new
-`PATCHBAY_PASSWORD_HASH` line. In `compose.override.yaml`, write each `$` in
-the hash as `$$`. With `PATCHBAY_AUTH=oidc`, reset the password at your sign-in
+If the command refuses and names a variable, the password is in your
+configuration instead: in [patchbay's env file](#patchbays-env-file-dataenv),
+`/data/.env`, or in `compose.override.yaml`. Make a new one:
+
+```sh
+docker compose exec patchbay patchbay hash-password
+```
+
+Put the `PATCHBAY_PASSWORD_HASH` line that it prints in place of the old
+`PATCHBAY_PASSWORD_HASH` or `PATCHBAY_PASSWORD`. In `compose.override.yaml`,
+write it as `PATCHBAY_PASSWORD_HASH: <hash>`, with each `$` as `$$`. Then run
+`docker compose restart patchbay` for `/data/.env`, or `docker compose up -d` for
+the override. Don't only remove the variable: on an older install, that turns
+sign-in off. With `PATCHBAY_AUTH=oidc`, reset the password at your sign-in
 provider.
 
 ## Finish the setup
@@ -810,6 +815,10 @@ If your `compose.override.yaml` already has a `patchbay` service, such as for a
 [plugin](#install-a-plugin), add these keys to it. In place of `patchbay: *plugins`,
 write `patchbay:` with `<<: *plugins` under it.
 
+Both ways need a name for patchbay, such as `patchbay.example.net`, that your
+router or DNS server points at this host. The host's IP address doesn't work in
+the Caddy example.
+
 ### patchbay's own TLS
 
 1. Put your certificate chain and private key, in PEM format, in the `data`
@@ -851,9 +860,9 @@ This example runs [Caddy](https://caddyserver.com/) beside patchbay.
    }
    ```
 
-   `tls internal` signs the certificate with Caddy's own authority, which your
-   browser doesn't trust until you add it. For a public name that Caddy can get
-   a certificate for, delete the line.
+   `tls internal` signs the certificate with Caddy's own authority. Delete the
+   line only if the name is public and the internet can reach this host on port
+   80 or 443. Don't open a port only for this.
 1. Add this to `compose.override.yaml`, and run `docker compose up -d`:
 
    ```yaml
@@ -868,6 +877,15 @@ This example runs [Caddy](https://caddyserver.com/) beside patchbay.
 
    volumes:
      caddy_data:
+   ```
+
+   If another program on this host uses port 80 or 443, such as a NAS's own UI,
+   use that program's reverse proxy, or patchbay's own TLS.
+1. With `tls internal`, your browser warns until you add Caddy's authority to
+   each device's trusted certificates. Copy it out:
+
+   ```sh
+   docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .
    ```
 
 With another proxy:
@@ -885,8 +903,9 @@ trust the certificate.
 
 ### If a request is refused
 
-- `400`, `host not allowed`: `PATCHBAY_ALLOWED_HOSTS` is set, and the name that
-  you used isn't in it. Add the name. See
+- `400`, `host not allowed`: `PATCHBAY_ALLOWED_HOSTS` is set, and the address that
+  you used isn't in it. List the name without a port: an entry such as
+  `patchbay.example.net:8113` stops matching when a proxy uses another port. See
   [Allowed hosts](configuration.md#allowed-hosts).
 - `403`, `cross-origin request rejected`: a form arrived with a host name other
   than the one in your browser. Make the proxy pass on `Host`, with the port.
