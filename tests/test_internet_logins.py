@@ -15,7 +15,8 @@ from tests.test_devices import (  # noqa: F401
     SAME, V2C, engine, form_credential, signed_in, stored)
 from tests.test_name_lookup import dns, internet, tried  # noqa: F401
 
-ADD, EDIT, LOGINS = "/settings/devices/add", "/settings/devices/login", "/settings/logins"
+ADD, EDIT, LOGINS = "/settings/devices/add", "/settings/devices/edit", "/settings/logins"
+SETUP_LOGIN = "/settings/devices/login"
 SETUP = "/setup/wizard/device"
 E1, E2, IN1 = ["e1", "203.0.113.7"], ["e2", "203.0.113.8"], ["in1", "192.0.2.5"]
 NEW = ["sw1.example.net", "192.0.2.10"]     # what DNS gives for the device that is added
@@ -23,10 +24,11 @@ PASSWORD = "loginCANARYpass"
 # the page, the form's action, the device or login that it is for, and where `bk`'s password goes
 PATHS = {
     "edit an internet device": ("/settings/devices", EDIT, "e1", [E1, E2]),
-    "edit an inside device": ("/settings/devices", EDIT, "in1", [E1, E2, IN1]),
+    # Give it a login, without a script
+    "edit an inside device": ("/settings/devices?edit=in1&give=login", EDIT, "in1", [E1, E2, IN1]),
     "add on Settings": ("/settings/devices", ADD, NEW[0], [E1, E2, NEW]),
     # setup asks for a login once, after the switch is there (#677)
-    "a device in setup": (SETUP, EDIT, "in1", [E1, E2, IN1]),
+    "a device in setup": (SETUP, SETUP_LOGIN, "in1", [E1, E2, IN1]),
     "logins on Settings": ("/settings/logins", LOGINS, "bk", [E1, E2]),
     "logins in setup": (SETUP, LOGINS, "bk", [E1, E2]),
 }
@@ -49,7 +51,7 @@ def client(engine, signed_in, dns, internet):
 
 def form_of(html, action, who):
     """The page's form for `who`: a device, a login's name, or "" for a new login."""
-    field = {EDIT: "device", LOGINS: "old", ADD: "snmp"}[action]
+    field = {EDIT: "device", SETUP_LOGIN: "device", LOGINS: "old", ADD: "snmp"}[action]
     return next(f for f in reversed(forms(html, action))
                 if action == ADD and "host" in f.fields or action != ADD and f.fields.get(field) == who)
 
@@ -160,7 +162,7 @@ def test_an_inside_device_that_joins_a_login_for_an_internet_device(client, engi
     assert form.boxes["confirm_public"] == ["203.0.113.7"]
     r = client.post(action, headers=SAME, follow_redirects=False, data=form.filled(
         password=PASSWORD, confirm_public="203.0.113.7"))
-    assert saved(r) and sealed() == {"bk": sorted([E1, IN1 if action == EDIT else NEW])}
+    assert saved(r) and sealed() == {"bk": sorted([E1, NEW if action == ADD else IN1])}
 
 
 @pytest.mark.parametrize("script", [True, False], ids=["script", "no-script"])
@@ -189,19 +191,20 @@ def test_a_saved_password_asks_only_where_this_form_sends_it(client, path, scrip
     assert saved(r) and sealed() == {"bk": [E1, E2]}
 
 
-@pytest.mark.parametrize("page,device", [("/settings/devices", "e1"), (SETUP, "e2")])
+@pytest.mark.parametrize("page,device", [("/settings/devices?edit=e1&give=login", "e1"), (SETUP, "e2")])
 def test_a_saved_password_takes_a_yes_for_an_internet_device(client, page, device):
     """The login is picked without a script: the refused save has the box."""
     share(client, IN1, password=PASSWORD)
     address = dict([E1, E2])[device]
-    form = form_of(client.get(page).text, EDIT, device)
+    action = SETUP_LOGIN if page == SETUP else EDIT
+    form = form_of(client.get(page).text, action, device)
     assert form.fields["login"] == "aa"
-    r = client.post(EDIT, data=form.filled(login="bk", model="ios"), headers=SAME)
+    r = client.post(action, data=form.filled(login="bk", model="ios"), headers=SAME)
     assert r.status_code == 400 and f"{device} at {address} is on the internet" in r.text
     assert sealed() == {"bk": [IN1]} and PASSWORD not in r.text
-    form = form_of(r.text, EDIT, device)
+    form = form_of(r.text, action, device)
     assert form.boxes["confirm_public"] == [address] and "password" not in form.fields
-    assert saved(client.post(EDIT, data=form.filled(confirm_public=address), headers=SAME,
+    assert saved(client.post(action, data=form.filled(confirm_public=address), headers=SAME,
                              follow_redirects=False))
     assert sealed() == {"bk": sorted([IN1, [device, address]])}
     # with the script, the box is there from the start
@@ -309,6 +312,8 @@ def test_a_new_login_for_two_internet_devices(client):
 def test_a_page_without_a_script_has_no_box_that_its_login_does_not_need(client):
     share(client, E1, E2)
     form = form_of(client.get("/settings/devices").text, EDIT, "in1")
+    assert form.fields["login"] == "" and "confirm_public" not in form.boxes
+    form = form_of(client.get("/settings/devices?edit=in1&give=login").text, EDIT, "in1")
     assert form.fields["login"] == "aa" and "confirm_public" not in form.boxes
     assert form.pick_login("bk").boxes["confirm_public"] == ["203.0.113.7", "203.0.113.8"]
     assert "confirm_public" not in form.pick_login("").boxes
@@ -342,5 +347,6 @@ def test_every_save_that_takes_a_login_password_is_known():
              and any(isinstance(c, ast.Call) and saves(c) for c in ast.walk(f))}
     assert found == {
         ("web", "_login_change"), ("web", "_device_login_change"), ("web", "devices_add"),
+        ("web", "devices_edit"),
         # `patchbay settings import`: the command line names each address in its file
         ("cli", "cmd_settings_import")}

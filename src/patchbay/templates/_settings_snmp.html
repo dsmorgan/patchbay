@@ -7,13 +7,13 @@
     and never shown again. <b>Change secret</b> gives a credential a new one. To change anything else,
     add a new credential.</p>{% endif %}
   {% set sc = snmp_change %}
-  {% if sc and sc.pending %}
+  {% if sc and sc.pending and not sc.pending.device %}
   <p role="status" class="tag">The monitoring engine is {{ "checking the devices that use" if sc.pending.state == "in-progress" else "about to change the secret of" }}
     {{ sc.pending.credential }} ({{ sc.pending.devices }} device{{ "" if sc.pending.devices == 1 else "s" }}), asked
     {{ sc.pending.ago | age }} ago. patchbay saves the new secret once the engine
     says it's done.</p>
   {% endif %}
-  {% if sc and sc.last %}
+  {% if sc and sc.last and not sc.last.device %}
   <p role="status">{% if sc.last.state == "done" %}The monitoring engine changed the secret of {{ sc.last.credential }},
     and patchbay saved it{% elif sc.last.state == "unsaved" %}<span class="tag warn">not saved</span> The monitoring engine changed the secret of
     {{ sc.last.credential }}, and patchbay didn't save it{% else %}<span class="tag warn">unchanged</span> The monitoring engine kept the old secret of

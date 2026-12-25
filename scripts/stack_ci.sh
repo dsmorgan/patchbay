@@ -2,7 +2,8 @@
 # Start the stack file as a user would, with the images this checkout built,
 # and check it from the setup code to a good poll (#338), the rotation of the
 # monitoring engine's token and database password from Ops (#353), the change
-# of a device's SNMP community from Settings (#415), the way back from an older
+# of a device's SNMP community from Settings (#415), and of its credential from
+# Edit (#748), the way back from an older
 # dbdata restored without its engine-secrets, and an engine-secrets volume
 # removed, with and without MYSQL_PASSWORD in .env (#404, #424), the config
 # backup engine's device list that patchbay writes (#356), and the device SSH
@@ -569,6 +570,79 @@ grep -q '^\[ok\]   devices: added 1 that the monitoring engine lacked: snmp-sim'
     || { echo "$poll"; fail "patchbay didn't add the device again with the new community"; }
 lnms device:discover snmp-sim > /dev/null
 lnms device:poll snmp-sim > /dev/null
+
+step "Edit gives the simulated device another SNMP credential; the engine keeps its graphs (#748)"
+sql() { # sql <statement>: from the engine's database
+    dc exec -T monitor sh -c 'MYSQL_PWD=$(cat "$DB_PASSWORD_FILE") mariadb -N -B -h "$DB_HOST" -u "$DB_USER" "$DB_NAME" -e "$1"' sh "$1" | tr -d '\r'
+}
+edit_device() { # edit_device <had> <credential> [<more fields>]: the page's answer, then its status and address
+    curl -s --max-time 180 -b "$jar" -H "Origin: $base" -w '\n%{http_code} %{redirect_url}' \
+        -d "device=snmp-sim&was_snmp=$1&snmp=$2${3:-}" "$base/settings/devices/edit"
+}
+for form in "name=ci3&version=v3&user=cimonitor&level=authPriv&auth_protocol=SHA&auth_password=ci-auth-password&privacy_protocol=AES&privacy_password=ci-privacy-password" \
+            "name=cibad&version=v2c&community=ci-bad-community"; do
+    [ "$(post -b "$jar" -d "$form" "$base/settings/devices/credential" | cut -d' ' -f1)" = 303 ] \
+        || fail "Settings didn't take another SNMP credential"
+done
+device_id=$(device device_id)
+graphs=$(rrds)
+[ "$graphs" -gt 0 ] || fail "the engine has no graphs for the device"
+row=$(sql "select secret_id from device_polling_methods where method_type = 'snmp' and device_id = $device_id")
+# a second device that shares the engine's row of the credential
+sql "insert into devices (hostname, disabled) values ('snmp-shares', 1);
+     insert into device_polling_methods (device_id, method_type, secret_id) select device_id, 'snmp', $row from devices where hostname = 'snmp-shares'"
+kept=$(sql "select secret_type, md5(data) from secrets where id = $row")
+events=$(sql "select count(*) from eventlog where device_id = $device_id")
+# the device doesn't answer to it: nothing changes, not even the note
+answer=$(edit_device ci cibad "&was_note=&note=ci-note")
+[ "${answer##*$'\n'}" = "409 " ] || { echo "$answer" | sed 's/<[^>]*>//g' | grep -v '^\s*$' | tail -20; fail "a refused credential didn't fail"; }
+grep -q "snmp-sim didn.*t answer over SNMP with the credential cibad" <<< "$answer" || fail "the page doesn't show the engine's reason"
+grep -q '<option value="cibad" selected>' <<< "$answer" && grep -q 'value="ci-note"' <<< "$answer" || fail "the form didn't keep the picks"
+! snmp_request || fail "the request, which holds the secret, is still there after the failure"
+[ "$(sql "select secret_id from device_polling_methods where method_type = 'snmp' and device_id = $device_id")" = "$row" ] \
+    || fail "the engine changed the device after a refused credential"
+! grep -q 'ci-note' <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/devices")" || fail "patchbay saved the note after a refused credential"
+# the device takes SNMPv3 too, and gets it with a note in one save
+printf 'agentaddress udp:161\nrocommunity cinewcommunity default\ncreateUser cimonitor SHA ci-auth-password AES ci-privacy-password\nrouser cimonitor priv\nsysName sim3.example.net\n' > snmp/snmpd.conf
+docker kill -s HUP "$sim" > /dev/null
+until_ok 60 "the simulated device to take the SNMPv3 user" \
+    dc exec -T monitor snmpget -v3 -u cimonitor -l authPriv -a SHA -A ci-auth-password -x AES -X ci-privacy-password -t 2 -r 0 snmp-sim 1.3.6.1.2.1.1.5.0
+answer=$(edit_device ci ci3 "&was_note=&note=ci-note")
+case "${answer##*$'\n'}" in
+    "303 $base/settings/devices?edit=saved&snmp=changed"*) ;;
+    *) echo "$answer" | sed 's/<[^>]*>//g' | grep -v '^\s*$' | tail -20; fail "Edit didn't change the SNMP credential" ;;
+esac
+! snmp_request || fail "the request, which holds the secret, is still there after the change"
+grep -q 'ci-note' <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/devices")" || fail "patchbay didn't save the note"
+lnms device:poll snmp-sim > /dev/null
+[ "$(device sysName)" = sim3.example.net ] || fail "the engine doesn't poll the device with the new credential"
+[ "$(device snmpver)" = v3 ] || fail "the engine doesn't use SNMPv3 for the device"
+[ "$(device device_id)" = "$device_id" ] || fail "the device has another id after Edit"
+[ "$(rrds)" -ge "$graphs" ] || fail "the device lost graphs with Edit"
+[ "$(sql "select count(*) from eventlog where device_id = $device_id")" -ge "$events" ] || fail "the device lost events with Edit"
+[ "$(sql "select m.secret_id from device_polling_methods m join devices d using (device_id) where d.hostname = 'snmp-shares'")" = "$row" ] \
+    && [ "$(sql "select secret_type, md5(data) from secrets where id = $row")" = "$kept" ] \
+    || fail "the device that shares the row changed too"
+# and back, while its polling is paused; its own row changes in place
+sql "delete from devices where hostname = 'snmp-shares'"
+rows=$(sql "select count(*) from secrets")
+curl -s --max-time 60 -o /dev/null -b "$jar" -H "Origin: $base" -d "name=snmp-sim&to=paused" "$base/settings/devices/polling"
+answer=$(edit_device ci3 ci "&was_note=ci-note&note=")
+[[ "${answer##*$'\n'}" = "303 "*"snmp=changed"* ]] || { echo "$answer" | sed 's/<[^>]*>//g' | grep -v '^\s*$' | tail -20; fail "Edit didn't change the credential of a paused device"; }
+curl -s --max-time 60 -o /dev/null -b "$jar" -H "Origin: $base" -d "name=snmp-sim&to=on" "$base/settings/devices/polling"
+[ "$(sql "select count(*) from secrets")" = "$rows" ] || fail "Edit left an unused secret in the engine"
+lnms device:poll snmp-sim > /dev/null
+[ "$(device snmpver)" = v2c ] && [ "$(device device_id)" = "$device_id" ] && [ "$(rrds)" -ge "$graphs" ] \
+    || fail "the device isn't as it was after the change back"
+for text in "$(curl -s --max-time 20 -b "$jar" "$base/settings/devices")" "$(dc logs --no-color patchbay poller monitor 2>&1)"; do
+    ! grep -qE 'ci-auth-password|ci-privacy-password|ci-bad-community|cinewcommunity' <<< "$text" || fail "a page or a log holds an SNMP secret"
+done
+if dc exec -T monitor grep -rqE 'ci-auth-password|ci-privacy-password|ci-bad-community' /data/logs; then
+    fail "the engine's own log holds an SNMP secret"
+fi
+for name in ci3 cibad; do
+    curl -s --max-time 20 -o /dev/null -b "$jar" -H "Origin: $base" -d "name=$name" "$base/settings/devices/credential/remove"
+done
 
 step "a restart keeps the token; a token that stops working is replaced at the next start"
 setup_lines() { dc logs --no-color monitor | grep -c "patchbay-setup: $1" || true; }

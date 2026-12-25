@@ -922,11 +922,11 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
                        ("setup_restore.py", "_after"),
                        ("web.py", "settings_logins_switch"), ("web.py", "_write_backup_files")}
     # ...the last for Settings > Devices (#552): its signed-in add with a
-    # login, and its login and backup switches
+    # login, its edit, and its login and backup switches
     web = dict(_sources())["web.py"]
     assert {fn.name for fn in _functions(web) if any(
         isinstance(c, ast.Call) and ast.unparse(c.func) == "_write_backup_files"
-        for c in ast.walk(fn))} == {"devices_add", "_device_login_change"}
+        for c in ast.walk(fn))} == {"devices_add", "_device_login_change", "devices_edit"}
     for route in ("devices_backup", "devices_login"):
         assert "Depends(_login_editor)" in ast.unparse(_function(web, route))
     # and only a confirmed switch, from a signed-in session on this site,
@@ -981,15 +981,16 @@ def test_the_device_writes_go_only_to_the_managed_engine():
     for name in ("add", "remove", "set_polling"):
         assert "base = _base(settings)" in ast.unparse(_function(trees["devices.py"], name))
     for route in ("devices_add", "devices_remove", "devices_polling", "devices_credential_add",
-                  "devices_credential_remove", "devices_credential_rotate"):
+                  "devices_credential_remove", "devices_credential_rotate", "devices_edit"):
         assert "_device_settings()" in ast.unparse(_function(trees["web.py"], route))
         assert "Depends(_device_editor)" in ast.unparse(_function(trees["web.py"], route))
-    # the change of an SNMP credential's secret (#415): only that signed-in
-    # route asks the engine for it
+    # the change of an SNMP credential's secret (#415), and of the credential
+    # of a device (#748): only those signed-in routes ask the engine for it
     asks = {(rel, f.name) for rel, tree in trees.items() for f in _functions(tree)
             for n in ast.walk(f) if isinstance(n, ast.Call)
-            and ast.unparse(n.func) in ("snmp_rotation.ask", "rotation.write_snmp")}
-    assert asks == {("web.py", "devices_credential_rotate"), ("snmp_rotation.py", "ask")}
+            and ast.unparse(n.func) in ("snmp_rotation.ask", "snmp_rotation.ask_device", "rotation.write_snmp")}
+    assert asks == {("web.py", "devices_credential_rotate"), ("web.py", "devices_edit"),
+                    ("snmp_rotation.py", "_send")}
 
     class Unmanaged:
         librenms_url, librenms_token, managed = "http://librenms.example.net", "t", ()

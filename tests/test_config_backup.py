@@ -1159,12 +1159,12 @@ def test_a_device_at_a_new_address_waits_until_its_own_form_is_saved(client, con
 
 def test_a_devices_form_asks_when_nothing_is_saved_or_it_cant_be_read(client, conn, env, engine):
     _set(conn, env, {"devices": DEVICES, "logins": [{"name": "switches", "user": "backup"}]})
-    says, asks, posts = _asks(_edit_form(_devices_page(client), "sw1"))
+    says, asks, posts = _asks(_edit_form(_devices_page(client, "?edit=sw1&give=login"), "sw1"))
     assert says.startswith("switches has no saved password.") and "also for" not in says
     assert asks == "password" and posts == ["password", "enable"]
     _two(conn, env)
     os.unlink(st.Vault(env).path)
-    says, asks, posts = _asks(_edit_form(_devices_page(client), "sw1"))
+    says, asks, posts = _asks(_edit_form(_devices_page(client, "?edit=sw1&give=login"), "sw1"))
     assert says == ("patchbay can't read the saved password of switches. Enter it again, and its "
                     "enable password if it has one. They are also for sw2 (2001:db8::2).")
     assert asks == "password" and posts == ["password", "enable"]
@@ -1376,7 +1376,7 @@ def test_a_refused_new_login_saves_nothing(client, conn, env, engine, wrong, why
 
 def test_a_first_device_gets_its_login_without_a_trip_to_logins(client, conn, env, engine):
     _set(conn, env, {"devices": DEVICES})
-    page = _devices_page(client)
+    page = _devices_page(client, "?edit=sw1&give=login")
     assert "Give it a login" in page
     assert _asks(_edit_form(page, "sw1"), login_view.NEW)[2] == [
         "login_name", "login_user", "password", "enable"]
@@ -1445,7 +1445,7 @@ def test_a_login_without_a_password_is_given_and_renamed(client, conn, env, engi
     without a password, and it still has none."""
     entry = {"name": "switches", "user": "backup", "password_env": "SWITCH_BACKUP_PASSWORD"}
     _set(conn, env, {"devices": DEVICES, "logins": [entry]})
-    page = _devices_page(client)
+    page = _devices_page(client, "?edit=sw1&give=login")
     assert _asks(_edit_form(page, "sw1"))[1:] == ("password", ["password", "enable"])
     r = client.post("/settings/devices/login", headers=SAME, data={
         "device": "sw1", "login": "switches", "model": "ios", "seen": "192.0.2.10"})

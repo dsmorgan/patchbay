@@ -152,7 +152,7 @@ def test_the_model_comes_from_the_system_that_the_engine_found(engine, signed_in
     monkeypatch.setattr(devices, "add", lambda *a: {"os": os_name, "hardware": "X1"})
     assert signed_in.post("/settings/devices/add", headers=SAME, data=DEVICE).status_code == 200
     page = signed_in.get("/settings/devices").text
-    form = forms(page, "/settings/devices/login")[0]
+    form = forms(page, "/settings/devices/edit")[0]
     assert form.filled().get("model", "") == model
 
 
@@ -492,7 +492,12 @@ def test_a_device_that_gives_no_name_and_no_type_isnt_a_success(client, stack, m
     assert "gave no system name and no type" in text(client.get("/settings/devices").text)
     assert "up to about an hour" in said
     # it is corrected from there: the deletion asks first, and the form comes back filled in
-    r = send(client, page, "/settings/devices/remove")
+    if back:
+        r = send(client, page, "/settings/devices/remove")
+    else:       # on Settings, Edit picks another credential (#748), and the device stays
+        assert re.search(r'<a class="lk" href="/settings/devices\?edit=[^"]+">Edit sw1', page)
+        r = client.post("/settings/devices/remove", headers=SAME, data={
+            "name": DEVICE["name"], "again": "yes"})
     assert r.status_code == 200 and "Delete sw1.example.net?" in r.text and stack.devices
     stack.nothing = False
     r = send(client, r.text, "/settings/devices/remove")
@@ -527,8 +532,10 @@ def test_the_next_step_is_another_credential_until_one_would_fit(client, stack, 
     add(client, **{**DEVICE, "snmp": "core"})
     main = r'<a class="go" href="([^"]+)">Add an SNMP credential</a>'
     setup, settings = client.get(SWITCH).text, client.get("/settings/devices").text
+    assert '<button type="submit" class="lk">Delete it and add' in setup
+    assert "Delete it and add" not in settings and "Then select Edit on the device" in text(settings)
     for page in (setup, settings):
-        assert re.search(main, page) and '<button type="submit" class="lk">Delete it and add' in page
+        assert re.search(main, page)
         form = client.get(re.search(main, page)[1].partition("#")[0]).text
         assert '<details class="adder" id="add-snmp" open>' in form
         assert '<option value="v3" selected>' in form
@@ -537,8 +544,8 @@ def test_the_next_step_is_another_credential_until_one_would_fit(client, stack, 
              auth_password=AUTH_PW, privacy_password=PRIV_PW)
     assert r.status_code == 303 and r.headers["location"].startswith("/settings/devices")
     page = client.get(r.headers["location"]).text
-    assert not re.search(main, page) and "add it again with better." in text(page)
-    assert '<button type="submit" class="go">Delete it and add' in page
+    assert not re.search(main, page) and "Select Edit on the device, and pick better." in text(page)
+    assert '<button type="submit" class="go">Delete it and add' in client.get(SWITCH).text
     r = client.post("/settings/devices/remove", headers=SAME, data={
         "name": DEVICE["name"], "again": "yes", "confirmed": "yes"})
     assert re.search(r'<option value="better" selected>', r.text)

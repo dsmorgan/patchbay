@@ -1,0 +1,26 @@
+{# While the monitoring engine checks a device with another SNMP credential (#748), the form that
+   asked for it says so, and its Save waits. And Give it a login starts with a login picked. #}
+<script>
+(() => {
+  const wait = (form, on) => {
+    const says = form.querySelector("[data-checking]");
+    if (!says) return;
+    says.hidden = !on;
+    form.querySelector("button.go").disabled = on;
+  };
+  document.addEventListener("submit", e => {
+    const form = e.target;
+    if (form.matches("form[data-checks]") && form.elements.snmp && form.elements.snmp.value !== form.elements.was_snmp.value)
+      wait(form, true);
+  });
+  document.addEventListener("click", e => {      // once the row is open
+    const a = e.target.closest("a[data-give]");
+    if (!a || !e.defaultPrevented) return;
+    const pick = document.getElementById(a.dataset.edit).querySelector("select[data-pick]");
+    pick.value = a.dataset.give;
+    pick.dispatchEvent(new Event("change", {bubbles: true}));
+    pick.focus();
+  });
+  addEventListener("pageshow", () => document.querySelectorAll("form[data-checks]").forEach(f => wait(f, false)));
+})();
+</script>

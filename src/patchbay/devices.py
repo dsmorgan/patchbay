@@ -34,7 +34,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import chosen_roles, db, limits, settings_store as store, snmp_rotation, sources
+from . import chosen_roles, db, limits, name_lookup, settings_store as store, snmp_rotation, sources
 from .dns_fallback import name_key
 from .stack_health import BUSY_KEY, FIRST_POLL_GRACE, LIST_LAG_S
 from .vault import KeyProblem, Vault
@@ -706,7 +706,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                                   (known_as(d["name"], there, resolve),)).fetchone()
         rows.append({**d, "no_role": record is not None and not record[0], "engine": engine, "late": late, "missing": there is None and "snmp" in d
                      and name_key(d["name"]) not in new and not unchecked,
-                     "paused": paused, "mismatch": mismatch,
+                     "paused": paused, "mismatch": mismatch, "public": name_lookup.public(d["address"]),
                      # it told the engine nothing (#695): its credential's row
                      "nothing": by_name.get(d.get("snmp"), {}) | {"yes": True} if nothing else None,
                      "since": since.get(("devices", d["name"])) if paused else None})
