@@ -13,12 +13,11 @@ same devices, and follows the same rules. A form without its inputs keeps
 what is saved.
 
 Entries have no id of their own. `login_id` names a login by its entry, its
-devices, and its password's random revision, so a login that changed since
+devices and their addresses, and its password's random revision, so a login that changed since
 the page opened is no longer found.
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import sqlite3
@@ -72,6 +71,7 @@ def login_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name:
         return ""
     return hashlib.sha256(json.dumps(
         [sorted(entry.items()), [sorted(e.items()) for e in _mine(doc, name)],
+         store.login_targets(doc, name),
          saved.get(name, ("", ""))[1]]).encode()).hexdigest()[:16]
 
 
@@ -233,17 +233,11 @@ def confirm_public(old: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     the device that gets it (#746), and a device that gets a login counts also
     before the login has a password. A form has
     a box for each address that this can ask about (`_ask_public`, `_asks`)."""
-    was_for: dict[str, list[list[str]]] = {}
-    for name in saved:
-        with contextlib.suppress(KeyProblem):
-            if vault:
-                was_for[name] = store.open_login_all(vault, name, saved[name][0])[0]
-    reached = [t for targets in was_for.values() for t in targets]
+    reached = [t for name in saved for t in _open(vault, saved, name) or ()]
     ask = []
     for name in {e["login"] for e in new.get("device_logins", ())}:
         targets, had = store.login_targets(new, name), store.login_targets(old, name)
-        was = getattr(entered.get(name), "saved_as", None) or name
-        ask += [t for t in (store.login_goes(entered[name], targets, was_for.get(was))
+        ask += [t for t in (store.login_goes(entered[name], targets, reached)
                             if name in entered else [t for t in targets if t not in had])
                 if name_lookup.public(t[1]) and t[1] not in confirmed and t not in reached]
     if ask:
