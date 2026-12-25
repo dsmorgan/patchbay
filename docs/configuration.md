@@ -1134,8 +1134,8 @@ then outlives the engine: a new host gets its devices back from a backup.
   credential to one, or a config backup login's password to one that no saved
   password goes to yet, you select a box that names the address. This holds for
   **Add a device**, a row's **Edit**, and the Logins form, in setup too, however the
-  address got there, and for a saved password as for one that you enter. The first password of a login goes to every device that uses the
-  login, not only to the one on the form, so the form has a box for each of them that
+  address got there, and for a saved password as for one that you enter. The first
+  password of a login goes to every device that uses the login, not only to the one on the form, so the form has a box for each of them that
   is on the internet. `patchbay settings import` and a first start from a settings
   file don't ask: your file names each address. A 6to4, Teredo, or NAT64 address
   counts as one, because it can lead to any IPv4 address. `100.64.0.0/10`, which
@@ -1350,14 +1350,13 @@ entry) stays out of the engine's list and keeps its login.
 A login's password follows the rules of a source's credential: patchbay
 encrypts it with [the key file](#the-key-file), never shows it again, leaves it
 out of exports, and records only that it changed, and which devices it was
-given to. It goes only to the
-devices, at the addresses, that you gave the login on **Settings**, and you
-don't enter it again to give the login another device or a new name. An
-[import](#the-settings-file) that does either never sends the saved password
-further: a device waits, and a renamed login has none. patchbay leaves such a device out of
-the engine's list, and **Settings** and the poll's log say why. If the key file is
-missing or is another one, patchbay can't read the password, and the forms ask for it. Changing a
-login takes a signed-in session: `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open
+given to. It goes only to the devices, at the addresses, that it was saved for.
+When you give the login another device or a new name on **Settings**, you don't
+enter it again. An [import](#the-settings-file) that does either never sends the
+saved password further: a device waits, and a renamed login has no password.
+patchbay leaves such a device out of the engine's list, and **Settings** and the
+poll's log say why. If the key file is missing or is another one, patchbay can't
+read the password, and the forms ask for it. Changing a login takes a signed-in session: `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open
 it.
 
 For the managed config backup engine, patchbay writes the engine's device list
