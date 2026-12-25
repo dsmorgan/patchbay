@@ -40,3 +40,16 @@ change its type in LibreNMS. If you set up OPNsense or pfSense by its address an
 it by another name, add the short LibreNMS name as another name for that address, under Same \
 device, different name on Settings, under Cables and names, to keep the cables that LibreNMS \
 reports for it (#681, #697)."""
+
+[[note]]
+id = "pfsense-privileges-0-52"
+release = "0.52.0"
+kind = "outside"
+title = "Using pfSense? Give its API key more privileges"
+body = """If patchbay reads pfSense, give the API key's user the new optional privileges: \
+status/dhcp_server/leases, diagnostics/arp_table, routing/gateway/default, system/hostname, \
+system/version, status/openvpn/servers, status/openvpn/clients, and status/ipsec/sas. The \
+configuration guide lists each one and what it is for. Without them, patchbay reads what it read \
+before, and the poll names what it couldn't read. patchbay now also counts pfSense's VPN \
+gateways, so one that is already down raises an alert after the upgrade. Without pfSense, there \
+is nothing to do (#765, #255)."""

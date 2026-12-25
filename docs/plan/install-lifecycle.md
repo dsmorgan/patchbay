@@ -17,9 +17,8 @@ architecture today, at the target, and at the north star.
   setup wizard, and the commands they need. 0.42.0 removed `patchbay stack
   check` and the guide to move an existing install, after the one known
   install from before the stack file had moved (#441).
-- What is left before 1.0: the removal in 0.52.0 of the upgrade paths from
-  before 0.49.0, which patchbay now refuses (#441). Phases 5 and 6 come after
-  1.0 and haven't started.
+- 0.52.0 removed the upgrade paths from before 0.49.0, which patchbay refuses
+  (#441). Phases 5 and 6 come after 1.0 and haven't started.
 - The follow-up work is filed: a tracking issue for each [phase](#phases),
   and an issue for each item of phases 1 to 4 and 2b, in the
   [1.0 milestone](https://github.com/dsmorgan/patchbay/milestone/1).
