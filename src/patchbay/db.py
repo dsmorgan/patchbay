@@ -3609,7 +3609,9 @@ def drop_tunnel_ports(conn: sqlite3.Connection, *, source: str, device: str,
 # storage — overzealous by design, the payload stays useful without it.
 _RAW_SECRET_KEY = re.compile(
     r"pass|secret|token|community|credential|private|psk|(?:^|[-_])key(?:$|[-_])|"
-    r"x_.*key|authalgo|cryptoalgo", re.I)
+    r"x_.*key|authalgo|cryptoalgo|"
+    r"(?-i:[a-z0-9]Key(?![a-z]))|"      # camelCase: apiKey, securityKeyId
+    r"(?:api|auth|access|shared|security|encryption|wep|wpa|ssh|host)key", re.I)
 
 
 def _scrub_payload(obj: Any) -> Any:
