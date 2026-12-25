@@ -288,10 +288,13 @@ hashes=$(dc exec -T monitor sh -c 'MYSQL_PWD=$(cat "$DB_PASSWORD_FILE") mariadb 
 [ "$hashes" = "citest 0 patchbay 1 " ] || fail "the accounts' password hashes are not as expected: $hashes"
 # the device is the engine image's own snmpd, so no other image is pulled. Its
 # folder is mounted, not the file, so that a HUP reads a new config (#415)
+# The device answers the community ci-error-only, but with an error for all but
+# its name, so with one for what the engine asks (#754)
 mkdir snmp
 cat > snmp/snmpd.conf <<'EOF'
 agentaddress udp:161
 rocommunity cipublic default
+rocommunity ci-error-only default .1.3.6.1.2.1.1.5
 sysName sim1.example.net
 EOF
 docker run -d --name "$sim" --network "${COMPOSE_PROJECT_NAME}_default" \
@@ -526,6 +529,10 @@ grep -q "snmp-sim didn.*t answer over SNMP with the new secret" <<< "$answer" \
 grep -q "snmp-sim didn.*t answer over SNMP" <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/snmp")" \
     || fail "Settings doesn't show the engine's reason"
 ! snmp_request || fail "the request, which holds the secret, is still there after the failure"
+# a community that the device answers only with an error is refused too (#754)
+answer=$(change_secret ci-error-only)
+[ "${answer##*$'\n'}" = 409 ] && grep -q "snmp-sim answered over SNMP with the new secret, but only with an error" <<< "$answer" \
+    || { echo "$answer" | sed 's/<[^>]*>//g' | grep -v '^\s*$' | tail -20; fail "the engine took a community that the device answers only with an error"; }
 lnms device:poll snmp-sim > /dev/null
 [ "$(device sysName)" = sim1.example.net ] || fail "the engine doesn't poll the device with the old community"
 # the device moves to a new community, with a new name to tell its answers apart
@@ -614,7 +621,21 @@ grep -q '<option value="cibad" selected>' <<< "$answer" && grep -q 'value="ci-no
     || fail "the engine changed the device after a refused credential"
 ! grep -q 'ci-note' <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/devices")" || fail "patchbay saved the note after a refused credential"
 # the device takes SNMPv3 too, and gets it with a note in one save
-sim_config simboth.example.net "$v3_get" "rocommunity cinewcommunity default\n$v3_user"
+sim_config simboth.example.net "$v3_get" "rocommunity cinewcommunity default\nrocommunity ci-error-only default .1.3.6.1.2.1.1.5\n$v3_user"
+# a secret for two devices: one doesn't answer, the other only with an error, and the
+# engine names both (#754). patchbay has only one of them, so this asks the engine's script itself
+rotate_script() { # rotate_script <devices> <the new secret>, both as JSON: what the script says
+    local nonce=00000000000000000000000000000754
+    dc exec -T monitor gosu librenms:librenms php /usr/local/lib/patchbay/rotate-snmp.php "$nonce" \
+        <<< '{"format": 1, "rotate": "monitor-snmp", "nonce": "'"$nonce"'", "credential": "ci", "devices": '"$1"', "snmp": '"$2"'}' || true
+}
+said=$(rotate_script '["snmp-shares", "snmp-sim"]' '{"version": "v2c", "community": "ci-error-only"}')
+grep -q '^failed' <<< "$said" && grep -q "snmp-shares didn't answer over SNMP with the new secret. snmp-sim answered over SNMP with the new secret, but only with an error" <<< "$said" \
+    || fail "the engine doesn't name both devices: $said"
+[ "$(sql "select secret_type, md5(data) from secrets where id = $row")" = "$kept" ] || fail "the engine changed the secret that two devices refused"
+# without an IP override, the engine polls the device at its name's address in DNS
+sql "update devices set overwrite_ip = null where device_id = $device_id"
+grep -q "snmp-sim has no IP override in the engine" <<< "$(edit_device ci ci3)" || fail "the page doesn't say that the device has no IP override"
 # the engine polls it elsewhere, here by a name that leads to the same device, which
 # would answer: the engine sends nothing to an address that the form didn't show
 sql "update devices set overwrite_ip = 'snmp-sim' where device_id = $device_id"
@@ -643,6 +664,10 @@ lnms device:poll snmp-sim > /dev/null
 [ "$(sql "select m.secret_id from device_polling_methods m join devices d using (device_id) where d.hostname = 'snmp-shares'")" = "$row" ] \
     && [ "$(sql "select secret_type, md5(data) from secrets where id = $row")" = "$kept" ] \
     || fail "the device that shares the row changed too"
+# SNMPv3 at a lower level than the device wants: it answers with authorizationError (#754)
+said=$(rotate_script '["snmp-sim"]' '{"version": "v3", "user": "cimonitor", "level": "authNoPriv", "auth_protocol": "SHA", "auth_password": "ci-auth-password"}')
+grep -q '^failed' <<< "$said" && grep -q "snmp-sim answered over SNMP with the new secret, but only with an error" <<< "$said" \
+    || fail "the engine took a secret that the device answers with authorizationError: $said"
 # and back, while its polling is paused; its own row changes in place
 sim_config sim4.example.net "-v2c -c cinewcommunity" "rocommunity cinewcommunity default\n$v3_user"
 sql "delete from devices where hostname = 'snmp-shares'"
