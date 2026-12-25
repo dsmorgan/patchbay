@@ -1,6 +1,7 @@
 {# A device's Edit form (#748), on Settings > Devices and on the page of a refused save: its SNMP
    credential, its config backup login and model, and its note. The `was_` inputs say what the form
-   showed, so a save applies only what someone changed. Without a managed monitoring engine, only
+   showed, so a save applies only what someone changed, and `seen`, from login_pick, is the address
+   that the form is for: a save for another one is refused. Without a managed monitoring engine, only
    the login is there, with its own route. d: a row of devices.page. b: its cell of
    login_view.devices_column, or none. t: what a refused save held. cancel: the row to close.
    give: the login to start with for a device that has none, from Give it a login. #}

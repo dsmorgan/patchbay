@@ -207,9 +207,10 @@ def _send(conn: sqlite3.Connection, request: dict, who: str) -> None:
 
 
 def ask_device(conn: sqlite3.Connection, env: Mapping[str, str], who: str, device: str,
-               name: str, had: str) -> str:
+               name: str, had: str, address: str) -> str:
     """Ask the managed monitoring engine to give `device` the saved SNMP
-    credential `name` in place of `had`, the one that the form showed (#748).
+    credential `name` in place of `had`, the one that the form showed (#748),
+    at `address`, which the form showed too.
     Returns the request's nonce. Raises what `ask` does."""
     if not rotation.available():
         raise rotation.Unavailable
@@ -227,6 +228,8 @@ def ask_device(conn: sqlite3.Connection, env: Mapping[str, str], who: str, devic
             raise Refused(f"The SNMP credential {name} is gone.")
         if (waiting := pending(conn)) is not None:
             raise Refused(wait_text(waiting))
+        if mine["address"] != address:
+            raise Refused(f"The address of {device} changed meanwhile.")
         if "snmp" not in mine or mine["snmp"] != had:
             raise Refused(f"The SNMP credential of {device} changed meanwhile, in another tab for "
                           "example.")
