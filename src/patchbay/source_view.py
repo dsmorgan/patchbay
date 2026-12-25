@@ -114,6 +114,16 @@ def _check_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
         "id": source_id(entry, saved), "text": store.describe(_list(name, doc), entry)})
 
 
+# patchbay has one source of each type. The page's menu and the refusal of a
+# second one say it in the same words (#750).
+def one_only(name: str) -> str:
+    return f"This version of patchbay supports one {src.title(name)}. You can edit the one you have."
+
+
+def stack_runs(name: str) -> str:
+    return f"The stack already runs {src.title(name)}, so there is nothing to add."
+
+
 # --- what someone typed -------------------------------------------------------------
 
 def _address(name: str, text: str) -> str:
@@ -309,12 +319,15 @@ def _saved_parts(vault: Vault, entry: Mapping[str, Any] | None,
 def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name: str, rid: str,
          typed: Any, vault: Vault, managed: Iterable[str] = (),
          ) -> tuple[dict[str, Any], dict[str, dict | None]]:
-    """For settings_store.change_sources: add or change a source. A source
+    """For settings_store.change_sources: add or change a source. Without an
+    `rid` it adds one, which never replaces the one that is there. A source
     that the stack manages takes no new entry: it is the engine's."""
+    if not rid:
+        if name in managed:
+            raise Refused(f"{stack_runs(name)} Nothing was saved.")
+        if _find(doc, name) is not None:
+            raise Refused(f"{one_only(name)} Nothing was saved.")
     old = _check_id(doc, saved, name, rid)
-    if old is None and name in managed:
-        raise Refused(f"{SOURCES[name].title} is managed by the stack file, so patchbay reads "
-                      "its address and credential from the stack. Nothing was saved.")
     where = _list(name, doc)
     entry, entered = (read_source(name, typed, old, name in saved) if where == "sources" else
                       read_plugin(name, typed, old, _saved_parts(vault, old, saved)))
@@ -706,6 +719,19 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                "blank": {"verify": ""}, "tests": True}
               for n, s in SOURCES.items()] if editable else []) + (
         _plugin_kinds(here) if plugins_editable else [])
+    # what the form says instead of its fields, for a type that is set up
+    by_name = {r["name"]: r for r in rows}
+    for k in kinds:
+        if not k["here"]:
+            continue
+        name, row = k["name"], by_name.get(k["name"])
+        if name in run:
+            k["note"] = stack_runs(name)
+        elif row and row["editable"]:
+            k["note"] = one_only(name)
+        else:       # a plugin's settings for a source that is now built in
+            k["note"] = (f"This version of patchbay supports one {k['title']}. Delete the "
+                         "settings that are saved for it, and then add it.")
     polls = {m.source: last_poll(m.source, fresh, failed, waits) for m in settings.managed
              if m.state == "polled"}
     return {

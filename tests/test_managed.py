@@ -415,7 +415,10 @@ def test_settings_shows_the_engines_by_role_with_nothing_to_edit(link, opened, c
     assert 'id="managed-config-backup"' in section and "Config backup engine" in section
     assert "http://monitor:8000" in section and "managed by the stack file" in section
     assert shown(client) == {}                          # no row to edit or remove
-    assert "<option value=\"librenms\"" not in section and "<option value=\"oxidized\"" not in section
+    # the menu lists them, and says that there is nothing to add
+    for value, engine in (("librenms", "LibreNMS"), ("oxidized", "Oxidized")):
+        assert (f'<option value="{value}" data-note="The stack already runs {engine}, so there '
+                f'is nothing to add.">{engine} (already set up)</option>') in section
     assert TOKEN not in page
 
 
@@ -429,7 +432,7 @@ def test_a_managed_source_cant_be_added_by_hand(link, opened, client, path):
     link()
     for name in ("librenms", "oxidized"):
         r = add_source(client, name, address="https://x.example.net", token="FAKE-t")
-        assert r.status_code == 400 and "managed by the stack file" in r.text
+        assert r.status_code == 400 and "The stack already runs" in r.text
     assert "sources" not in stored(path).doc or stored(path).doc["sources"] == []
     assert load_settings().librenms_token == TOKEN
 

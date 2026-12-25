@@ -750,7 +750,8 @@ def test_a_source_that_changed_meanwhile_isnt_overwritten(librenms, client):
         assert OTHER not in r.text
     r = client.post("/settings/source", json={"source": "librenms", "id": None, "inputs": {
         **row["inputs"], "token": "mine"}})         # or who thought they were adding it
-    assert r.status_code == 409 and credential(librenms, "librenms") == {"token": OTHER}
+    assert r.status_code == 400 and "supports one LibreNMS" in r.text
+    assert credential(librenms, "librenms") == {"token": OTHER}
 
 
 @pytest.mark.parametrize("name, inputs, wrong", [
@@ -810,7 +811,43 @@ def test_every_source_can_be_set_up_on_the_page(opened, client):
     assert {f: have[f] for f in sources.FIELDS} == sources.env_fields(ENV)
     assert sorted(available(load_settings())) == sorted(sources.SOURCES)
     body = client.get("/settings/sources").text
-    assert "Every source that patchbay knows is set up" in body and TOKEN not in body
+    # the button stays, and its menu says which types are taken: all of them
+    assert 'data-do="add">Add a source<' in body and TOKEN not in body
+    assert "Every source that patchbay knows" not in body
+    assert {n: note for n, note, _ in menu(body)} == {
+        n: f"This version of patchbay supports one {s.title}. You can edit the one you have."
+        for n, s in sources.SOURCES.items()}
+
+
+def menu(page):
+    """What the Type of source menu lists: each type, why it has no form, and its text."""
+    part = page.split("<select data-kinds")[1].split("</select>")[0]
+    return [(m[1], html.unescape(m[2] or ""), m[3]) for m in re.finditer(
+        r'<option value="([^"]*)"(?: data-note="([^"]*)")?>([^<]*)</option>', part)]
+
+
+def test_the_menu_lists_every_type_and_marks_the_ones_set_up(librenms, client):
+    page = client.get("/settings/sources").text
+    assert [n for n, _, _ in menu(page)] == list(sources.SOURCES)
+    assert menu(page)[0] == ("librenms", "This version of patchbay supports one LibreNMS. "
+                             "You can edit the one you have.", "LibreNMS (already set up)")
+    assert all(not note and "already" not in text for _, note, text in menu(page)[1:])
+    # a form for each, the one that is set up too: its row's Edit opens it
+    assert all(f'<template data-kind="{n}"' in page for n in sources.SOURCES)
+
+
+@pytest.mark.parametrize("url", ["/settings/source", "/settings/source/test"])
+def test_a_second_source_of_a_type_is_refused_and_replaces_nothing(librenms, client, url):
+    before = stored(librenms)
+    for rid in (None, ""):
+        r = client.post(url, json={"source": "librenms", "id": rid, "inputs": {
+            "address": "https://other.example.net", "token": OTHER, "verify": ""}})
+        assert r.status_code == 400, r.text
+        detail = r.json()["detail"]
+        assert detail["message"] == ("This version of patchbay supports one LibreNMS. "
+                                     "You can edit the one you have. Nothing was saved.")
+        assert not detail["stale"] and not detail["now"]    # so the page offers no Replace it
+    assert stored(librenms) == before and credential(librenms, "librenms")["token"] == TOKEN
 
 
 # --- the key file ---------------------------------------------------------------------

@@ -207,7 +207,8 @@ def test_each_kind_still_has_one_entry(opened, client, use):
     saved(client)
     r = client.post("/settings/source", json={"source": NAME, "id": None, "inputs": {
         "own.address": "https://two.example.net", "own.token": OTHER, "own.family": "all"}})
-    assert r.status_code == 409 and len(stored(opened).doc["plugins"]) == 1
+    assert r.status_code == 400 and "supports one Example IPAM" in r.text
+    assert len(stored(opened).doc["plugins"]) == 1
     with pytest.raises(store.BadSettings):
         store.from_toml(f'[[plugins]]\nsource = "{NAME}"\n' * 2)
     template = client.get("/settings/sources").text
@@ -1306,7 +1307,7 @@ def test_a_plugin_can_be_set_up_while_the_sources_are_held(held, client, use, st
     page = same()
     row = page.split(f'id="row-{NAME}"')[1].split("</tr>")[0]
     assert "data-inputs" in row and 'data-do="edit"' in row and 'data-do="delete"' in row
-    assert 'data-do="add"' not in page and "Every source that patchbay knows" not in page
+    assert 'data-do="add"' in page and f"{ExampleIpam.title} (already set up)</option>" in page
     saved(client, address=stub.url, tenant="red")
     assert same() and values()["tenant"] == "red"
     # the built-in ones stay refused, whatever the page shows
