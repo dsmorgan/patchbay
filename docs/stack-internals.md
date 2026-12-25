@@ -217,7 +217,7 @@ background, once the engine's API answers (`patchbay-setup` in the image,
   `password.uncompromised` off, so LibreNMS doesn't send the random password to
   the public breach check (Have I Been Pwned), then puts the earlier value back,
   or removes the row when there was none, also when the command fails or a stop
-  cuts the script off. Passwords that people set keep the check.  The script never changes or removes another account or
+  cuts the script off. Passwords that people set keep the check. The script never changes or removes another account or
   another account's token. If any other account is named `patchbay`, local or
   from a directory, the script leaves it alone, makes no token, and logs the
   fallback below.
