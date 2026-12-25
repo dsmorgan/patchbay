@@ -525,3 +525,25 @@ def test_only_a_collection_starts_the_run_after_an_upgrade(
     assert _ports(c) == set(names)
     assert _run(c, names[0]) == (T0 + 3 * GRACE, T0 + 3 * GRACE, 1)
     c.close()
+
+
+def test_a_port_that_a_plugin_and_librenms_both_drop_leaves(conn, clean_env, monkeypatch):
+    """The plugin lets go of it (#766), and LibreNMS's cleanup then owns it."""
+    name = "sw1.example.net"
+
+    def poll(at, listed, mine):
+        _poll(conn, clean_env, monkeypatch, at, listed)
+        dev = pdb.upsert_device(conn, name=name, source="mine")
+        for port in mine:
+            pdb.upsert_interface(conn, device_id=dev, name=port, source="mine")
+        pdb.retire_interfaces(conn, source="mine", device=name, keep=mine)
+        normalize.normalize(conn)
+
+    poll(T0, ["eth1", "eth9"], ["eth9"])
+    poll(T0 + STEP, ["eth1", "eth9"], ["eth9"])
+    dropped = T0 + 2 * STEP         # both leave it out from here
+    for k in range(int(GRACE / STEP)):
+        poll(dropped + k * STEP, ["eth1"], [])
+        assert _ports(conn) == {"eth1", "eth9"}
+    poll(dropped + GRACE, ["eth1"], [])
+    assert _ports(conn) == {"eth1"}
