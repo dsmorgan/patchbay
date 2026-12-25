@@ -169,38 +169,108 @@ def test_a_vlan_and_a_delegated_prefix_are_networks_and_a_disabled_port_is_none(
     assert ("192.0.2.0/24",) not in fw.rows("SELECT cidr FROM subnets")
 
 
-def test_ipam_keeps_its_own_networks_whichever_source_came_first(fw):
+@pytest.mark.parametrize("book", [True, False])      # a network without documented addresses
+def test_ipam_keeps_its_own_networks_whichever_source_came_first(fw, book):
     def ipam(vlan):
         db.save_subnets(fw.conn, source="phpipam", rows=[
             {"cidr": "192.0.2.0/24", "description": "Home", "vlan": vlan}])
         db.save_ipam_addresses(fw.conn, source="phpipam", rows=[
-            {"ip": "192.0.2.10", "subnet": "192.0.2.0/24"}])
+            {"ip": "192.0.2.10", "subnet": "192.0.2.0/24"}] if book else [])
     db.save_configured_sources(fw.conn, ["pfsense", "phpipam"])
     for vlan in (10, 20):
         fw.poll()
+        assert fw.rows("SELECT cidr FROM subnets") == [("192.0.2.0/24",)]
         ipam(vlan)
-    assert fw.rows("SELECT vlan, description, source FROM subnets") == [(20, "Home", "phpipam")]
+        stored = [(vlan, "Home", "phpipam")]
+        assert fw.rows("SELECT vlan, description, source FROM subnets") == stored
+        fw.poll()
+        assert fw.rows("SELECT vlan, description, source FROM subnets") == stored
     db.save_configured_sources(fw.conn, ["pfsense"])       # phpIPAM is gone
     fw.poll()
     assert fw.rows("SELECT source FROM subnets") == [("pfsense",)]
 
 
-@pytest.mark.parametrize("default, way_out", [
-    ({"defaultgw4": "WAN_DHCP", "defaultgw6": "-"}, [("0.0.0.0/0", "vmx0")]),
-    ({"defaultgw4": "WAN2_GW", "defaultgw6": "-"}, [("0.0.0.0/0", "vmx2")]),
-    ({"defaultgw4": "A_GROUP", "defaultgw6": ""}, [("::/0", "vmx0")]),      # two could be it
-    (403, [("::/0", "vmx0")])])
-def test_the_way_out_is_the_default_gateways_port_and_never_a_guess(fw, default, way_out):
+def _second_uplink(fw):
+    """WAN2, for both IP versions."""
     fw.answers["interfaces"].append(_config("opt2", "vmx2", "198.18.0.2", 24, gateway="WAN2_GW"))
     fw.answers["status/interfaces"].append(_live(
-        "opt2", "vmx2", OWN_LAN, "198.18.0.2", "255.255.255.0", gateway="198.18.0.1"))
-    fw.answers["status/gateways"].append(
-        {"name": "WAN2_GW", "srcip": "198.18.0.2", "monitorip": "198.18.0.1", "delay": 1,
-         "stddev": 1, "loss": 0, "status": "online", "substatus": "none"})
+        "opt2", "vmx2", OWN_LAN, "198.18.0.2", "255.255.255.0", gateway="198.18.0.1",
+        ipaddrv6="2001:db8:2::2", subnetv6="64", gatewayv6="2001:db8:2::1"))
+    more = {"delay": 1, "stddev": 1, "loss": 0, "status": "online", "substatus": "none"}
+    fw.answers["status/gateways"] += [
+        {"name": "WAN2_GW", "srcip": "198.18.0.2", "monitorip": "198.18.0.1", **more},
+        {"name": "WAN2_GW6", "srcip": "2001:db8:2::2", "monitorip": "2001:db8:2::1", **more}]
+
+
+def _ways_out(fw):
+    return dict(fw.rows("SELECT destination, interface FROM routes"))
+
+
+BOTH = {"0.0.0.0/0": "vmx2", "::/0": "vmx2"}
+
+
+@pytest.mark.parametrize("four, six, way_out", [
+    ("WAN_DHCP", "-", {"0.0.0.0/0": "vmx0"}),
+    ("WAN2_GW", "WAN_DHCP6", {"0.0.0.0/0": "vmx2", "::/0": "vmx0"}),
+    ("A_GROUP", "WAN2_GW6", {"::/0": "vmx2"}),      # two could be it
+    ("", "WAN2_GW6", {"::/0": "vmx2"}),
+    ("-", "-", {}), ("WG_GW", "WAN2_GW6", {"::/0": "vmx2"})])
+def test_the_way_out_follows_the_default_gateway_and_is_never_a_guess(fw, four, six, way_out):
+    _second_uplink(fw)
+    fw.answers["routing/gateway/default"] = {"defaultgw4": "WAN2_GW", "defaultgw6": "WAN2_GW6"}
+    fw.poll()
+    assert _ways_out(fw) == BOTH
+    fw.answers["routing/gateway/default"] = {"defaultgw4": four, "defaultgw6": six}
+    fw.poll()
+    assert _ways_out(fw) == way_out
+    assert ("198.18.0.0/24",) not in fw.rows("SELECT cidr FROM subnets")
+
+
+@pytest.mark.parametrize("default, way_out", [
+    ("A_GROUP", {"0.0.0.0/0": "vmx0"}), ("", {"0.0.0.0/0": "vmx0"}), ("-", {}), ("WG_GW", {})])
+def test_with_one_uplink_a_group_is_that_one_and_a_tunnel_is_none(fw, default, way_out):
+    fw.poll()
+    fw.answers["routing/gateway/default"] = {"defaultgw4": default, "defaultgw6": "-"}
+    fw.poll()
+    assert _ways_out(fw) == way_out
+
+
+@pytest.mark.parametrize("refusal", [403, 404, 500, httpx.ReadTimeout("slow")])
+@pytest.mark.parametrize("path", [
+    "routing/gateway/default", "status/gateways", "status/interfaces", "interfaces"])
+def test_a_refusal_with_two_uplinks_keeps_the_way_out_of_both_ip_versions(fw, path, refusal):
+    _second_uplink(fw)
+    fw.answers["routing/gateway/default"] = {"defaultgw4": "WAN2_GW", "defaultgw6": "WAN2_GW6"}
+    fw.poll()
+    fw.answers[path] = refusal
+    if path in OPTIONAL or refusal in (403, 404):
+        fw.poll()
+    else:
+        with pytest.raises(httpx.HTTPError):
+            fw.poll()
+    assert _ways_out(fw) == BOTH
+
+
+def test_a_refusal_keeps_only_the_ip_version_that_it_leaves_open(fw):
+    """IPv6 has one uplink, which settles it, and must not take IPv4 along."""
+    _second_uplink(fw)
+    fw.answers["status/interfaces"][-1]["gatewayv6"] = None
+    fw.answers["routing/gateway/default"] = {"defaultgw4": "WAN2_GW", "defaultgw6": "-"}
+    fw.poll()
+    assert _ways_out(fw) == {"0.0.0.0/0": "vmx2"}
+    fw.answers["routing/gateway/default"] = 403
+    fw.poll()
+    assert _ways_out(fw) == BOTH | {"::/0": "vmx0"}
+
+
+@pytest.mark.parametrize("default", [{"defaultgw4": "WAN_DHCP", "defaultgw6": "-"},
+                                     {"defaultgw4": "", "defaultgw6": "-"}])
+def test_the_internet_has_its_gateway_when_that_monitors_another_host(fw, default):
+    fw.answers["status/gateways"][1]["monitorip"] = "198.51.100.200"
     fw.answers["routing/gateway/default"] = default
     fw.poll()
-    assert fw.rows("SELECT destination, interface FROM routes ORDER BY 1") == way_out
-    assert ("198.18.0.0/24",) not in fw.rows("SELECT cidr FROM subnets")
+    (out,) = build_routed_graph(fw.conn, load_settings())["defaults"]
+    assert (out["gw"]["name"], out["gw"]["address"]) == ("WAN_DHCP", "203.0.113.1")
 
 
 # --- clients ---------------------------------------------------------------------
@@ -331,33 +401,92 @@ def test_a_firewall_set_up_by_name_has_that_name(fw):
 
 # --- tunnels (#226, #255) -----------------------------------------------------------
 
+def _gateways(fw):
+    return {r[0]: r[1:] for r in fw.rows("SELECT name, address, status, loss, delay FROM gateways")}
+
+
+NOBODY_LOOKS = (None, db.GATEWAY_UNMONITORED, None, None)
+
+
 def test_an_unmonitored_wireguard_gateway_isnt_up_and_has_no_peer(fw):
     fw.poll()
     assert fw.tunnels()["WG_GW"] == (
         "wireguard", None, "tun_wg0", db.GATEWAY_UNMONITORED, None)
-    assert "WG_GW" not in {r[0] for r in fw.rows("SELECT name FROM gateways")}
+    assert _gateways(fw)["WG_GW"] == NOBODY_LOOKS
 
 
-@pytest.mark.parametrize("more, stored", [
-    ({"monitorip": "198.51.100.2", "loss": 0, "delay": 9.5}, ("198.51.100.2", "up", None)),
+@pytest.mark.parametrize("more, stored, gateway", [
+    ({"monitorip": "198.51.100.2", "loss": 0, "delay": 9.5}, ("198.51.100.2", "up", None),
+     ("198.51.100.2", "up", "0", "9.5")),
+    # monitoring is on without a Monitor IP: it pings the firewall itself
+    ({"loss": 0, "delay": 0.1}, (None, db.GATEWAY_UNMONITORED, None), NOBODY_LOOKS),
+    ({"monitorip": "192.0.2.1", "loss": 0, "delay": 0.1},
+     (None, db.GATEWAY_UNMONITORED, None), NOBODY_LOOKS),
     ({"loss": 100, "delay": 0, "status": "down", "substatus": "highloss"},
-     (None, "down", "loss 100")),
-    ({"monitorip": "none", "status": "down", "substatus": "force_down"}, (None, "down", None))])
-def test_a_monitored_wireguard_gateway_says_how_its_tunnel_is(fw, more, stored):
+     (None, "down", "loss 100"), (None, "down", "100", "0")),
+    ({"monitorip": "none", "status": "down", "substatus": "force_down"}, (None, "down", None),
+     (None, db.GATEWAY_FORCED_DOWN, None, None))])
+def test_a_wireguard_gateway_is_a_gateway_and_says_how_its_tunnel_is(fw, more, stored, gateway):
     # by its port: the name doesn't say that this is a tunnel
     fw.answers["status/gateways"][2] = {**WG, "name": "SITE_B", **more}
     fw.poll()
     _, peer, port, status, detail = fw.tunnels()["SITE_B"]
     assert (peer, status, detail) == stored and port == "tun_wg0"
+    assert _gateways(fw)["SITE_B"] == gateway
+
+
+@pytest.mark.parametrize("port", ["gif0", "gre0", "ipsec1", "ovpnc1"])
+def test_a_gateway_on_any_other_tunnel_is_a_gateway_with_its_alert(fw, port):
+    """A Hurricane Electric tunnel, a routed IPsec, and an OpenVPN client."""
+    fw.answers["interfaces"].append(_config("opt3", port, "198.18.9.1", 30))
+    more = {"srcip": "198.18.9.1", "delay": 0, "stddev": 0, "substatus": "none"}
+    fw.answers["status/gateways"] += [
+        {"name": "FAR", "monitorip": "198.18.9.2", "loss": 100, "status": "down", **more},
+        {"name": "HOME_VPNV4", "monitorip": "198.18.9.1", "loss": None, "status": "online",
+         **more, "delay": None, "stddev": None}]
+    fw.poll()
+    assert _gateways(fw)["FAR"] == ("198.18.9.2", "down", "100", "0")
+    assert _gateways(fw)["HOME_VPNV4"] == NOBODY_LOOKS
+    assert not {"FAR", "HOME_VPNV4"} & set(fw.tunnels())
+    (item,) = attention._gateway_degraded(fw.conn, load_settings(), db.now(), [])
+    assert item["key"] == "gateway:FAR"
+
+
+def test_a_down_wireguard_gateway_alerts_as_a_gateway_and_as_an_expected_tunnel(fw):
+    """As on OPNsense, where the peer is the tunnel."""
+    fw.answers["status/gateways"][2] = {**WG, "loss": 100, "delay": 0, "status": "down"}
+    fw.poll()
+
+    def rules():
+        return [i["rule"] for i in (
+            *attention._gateway_degraded(fw.conn, load_settings(), db.now(), []),
+            *attention._expected_tunnel_missing(fw.conn, db.now(), []))]
+    assert rules() == ["gateway-degraded"]
+    expected_tunnels.add(fw.conn, "edge1", "wireguard", "WG_GW")
+    assert rules() == ["gateway-degraded", "expected-tunnel-missing"]
+
+
+def test_a_router_with_the_link_local_address_of_another_port_is_monitored(fw):
+    """pfSense gives its LAN fe80::1:1, so one behind another has both."""
+    fw.answers["status/interfaces"][1]["linklocal"] = "fe80::1:1%vmx1"
+    fw.answers["status/interfaces"][0]["gatewayv6"] = "fe80::1:1%vmx0"
+    fw.answers["status/gateways"][0]["monitorip"] = "fe80::1:1%vmx0"
+    fw.poll()
+    assert _gateways(fw)["WAN_DHCP6"][:2] == ("fe80::1:1%vmx0", "up")
+    fw.answers["status/gateways"][0]["monitorip"] = "fe80::1%vmx0"
+    fw.poll()
+    assert _gateways(fw)["WAN_DHCP6"][1] == db.GATEWAY_UNMONITORED
 
 
 def test_openvpn_servers_and_clients_are_tunnels(fw):
-    conn_ = {"common_name": "a", "remote_host": "198.51.100.9:5000", "virtual_addr": "10.8.0.2"}
+    conn_ = {"common_name": "a", "remote_host": "198.51.100.9:5000", "virtual_addr": "198.51.100.130"}
     server = fw.answers["status/openvpn/servers"][0]
     fw.answers["status/openvpn/servers"] += [
         {**server, "name": "busy UDP4:1195", "mgmt": "server2", "conns": [conn_, conn_]},
         {**server, "name": "off UDP4:1196", "mgmt": "server3", "conns": [
             {"common_name": "[error]", "remote_host": "Unable to contact daemon"}]},
+        {**server, "name": "site UDP4:1197", "mgmt": "server8", "mode": "p2p_tls"},
+        {**server, "name": "far UDP4:1198", "mgmt": "server9", "mode": "p2p_tls", "conns": [conn_]},
         {**server, "name": "twin", "mgmt": "server4"}]
     client = {"port": None, "status": "up", "state": "CONNECTED", "remote_host": "198.51.100.8"}
     fw.answers["status/openvpn/clients"] = [
@@ -368,6 +497,7 @@ def test_openvpn_servers_and_clients_are_tunnels(fw):
     fw.poll()
     assert {n: (t[1], t[3], t[4]) for n, t in fw.tunnels().items() if t[0] == "openvpn"} == {
         "road UDP4:1194": (None, "up", None), "busy UDP4:1195": (None, "up", "2 clients"),
+        "site UDP4:1197": (None, "down", None), "far UDP4:1198": (None, "up", "1 client"),
         "off UDP4:1196": (None, "down", None), "out UDP4": ("198.51.100.8", "up", None),
         "lost UDP4": (None, "reconnecting", None),
         "twin (server4)": (None, "up", None), "twin (client7)": ("198.51.100.8", "down", None)}

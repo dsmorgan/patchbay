@@ -1078,7 +1078,8 @@ If monitoring is also off, pfSense doesn't report that the gateway is marked as
 down, so it shows as "not monitored".
 
 The same goes for a pfSense WireGuard tunnel, whose status is its gateway's. With
-monitoring off, the tunnel shows as "not monitored", and `expected-tunnel-missing`
+monitoring off, or without a **Monitor IP** at the far end, the tunnel and its gateway
+show as "not monitored", and `expected-tunnel-missing`
 raises no alert, because patchbay can't tell whether the tunnel is up. The rule still
 alerts when pfSense stops listing the tunnel.
 

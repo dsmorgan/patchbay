@@ -178,15 +178,25 @@ def test_a_name_from_before_the_holders_were_kept_stays(conn):
     assert conn.execute("SELECT name FROM vlans").fetchone()[0] == "documented"
 
 
-def test_a_networks_stronger_source_owns_it(conn):
+@pytest.mark.parametrize("order", [("ipam-a", "opnsense"), ("opnsense", "ipam-a")])
+def test_an_address_manager_owns_a_network_whichever_came_first(conn, order):
     poll_landed(conn, "ipam-a")
     db.save_configured_sources(conn, ["ipam-a", "opnsense"])
-    db.save_subnets(conn, source="opnsense", rows=[{"cidr": "192.0.2.0/24"}])
-    db.save_subnets(conn, source="ipam-a", rows=[
+    said = {"ipam-a": {"description": "lab"}, "opnsense": {"description": "OPT1", "vlan": 7}}
+    for source in (*order, *order):
+        db.save_subnets(conn, source=source, rows=[{"cidr": "192.0.2.0/24", **said[source]}])
+    assert [tuple(r) for r in conn.execute("SELECT source, vlan, description FROM subnets")] == [
+        ("ipam-a", 7, "lab")]
+
+
+def test_a_networks_stronger_source_owns_it(conn):
+    db.save_configured_sources(conn, ["librenms", "opnsense"])
+    db.save_subnets(conn, source="librenms", rows=[{"cidr": "192.0.2.0/24"}])
+    db.save_subnets(conn, source="opnsense", rows=[
         {"cidr": "192.0.2.0/24", "vlan": 10, "description": "lab"}])
     assert tuple(conn.execute("SELECT source, vlan, description FROM subnets").fetchone()) == (
-        "opnsense", 10, "lab")
-    db.save_subnets(conn, source="ipam-a", rows=[])
+        "librenms", 10, "lab")
+    db.save_subnets(conn, source="opnsense", rows=[])
     assert conn.execute("SELECT COUNT(*) FROM subnets").fetchone()[0] == 1
 
 
@@ -818,12 +828,11 @@ def test_two_address_managers_name_a_vlan_that_a_switch_has(conn):
 # --- what the review's broken copies got past ----------------------------------------------------
 
 def test_a_stronger_source_takes_a_network_over(conn):
-    poll_landed(conn, "ipam-a")
-    db.save_configured_sources(conn, ["ipam-a", "opnsense"])
-    db.save_subnets(conn, source="ipam-a", rows=[{"cidr": "192.0.2.0/24", "description": "lab"}])
-    db.save_subnets(conn, source="opnsense", rows=[{"cidr": "192.0.2.0/24", "vlan": 7}])
+    db.save_configured_sources(conn, ["librenms", "opnsense"])
+    db.save_subnets(conn, source="opnsense", rows=[{"cidr": "192.0.2.0/24", "description": "lab"}])
+    db.save_subnets(conn, source="librenms", rows=[{"cidr": "192.0.2.0/24", "vlan": 7}])
     assert [tuple(r) for r in conn.execute("SELECT source, vlan, description FROM subnets")] == [
-        ("opnsense", 7, "lab")]
+        ("librenms", 7, "lab")]
 
 
 def test_only_an_access_points_clients_retire(conn):
