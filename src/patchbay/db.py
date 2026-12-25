@@ -2132,9 +2132,6 @@ def upsert_device(conn: sqlite3.Connection, *, name: str, source: str, **fields:
         if source not in ("inference", "declared"):     # normalize's own, after its choices
             uncover_roles(conn)
         fields["role_guess"] = None      # stated, whatever was worked out before
-    if (fields.get("role") in ("firewall", "router")
-            and source not in ("inference", "declared")):
-        _note_reported(conn, "firewalls", source, [name])
     cols = ["name", "source", "last_seen", *fields]
     vals = [name, source, now(), *fields.values()]
     updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c != "name")
@@ -2954,48 +2951,39 @@ def save_mac_table(conn: sqlite3.Connection, *, source: str,
 
 # --- gateways, routes, tunnels ------------------------------------------------
 
-# app_state (#767): what each source lately reported, as {"firewalls": {source:
-# {name: time}}, "gateways": {source: {name: time}}}, with the collector's own
-# names. A merged record carries one source and a gateway row one owner, so
-# neither says which firewall a gateway belongs to. Read through
-# stored_name_resolver (attention.gateway_devices)
-REPORTED_KEY = "gateway_reporters"
+# app_state (#767): what each source's last save_gateways said, as {source:
+# {"device": the collector's name of its firewall, "names": the gateways, "at":
+# time}}. A gateway row can't say which firewall it's on: two sources can share
+# it. Read through stored_name_resolver (attention.gateway_devices)
+GATEWAY_LISTINGS = "gateway_listings"
 
 
-def reported(conn: sqlite3.Connection) -> dict[str, dict[str, dict[str, float]]]:
-    """REPORTED_KEY, without what is stale."""
+def gateway_listings(conn: sqlite3.Connection) -> dict[str, dict]:
+    """GATEWAY_LISTINGS, without the sources whose rows are stale by now."""
     from .attention import DEVICE_STALE_S
 
     try:
-        stored = json.loads(get_state(conn, REPORTED_KEY) or "{}")
+        stored = json.loads(get_state(conn, GATEWAY_LISTINGS) or "{}")
     except ValueError:
-        stored = {}
+        return {}
     cutoff = now() - DEVICE_STALE_S
-    out: dict[str, dict[str, dict[str, float]]] = {"firewalls": {}, "gateways": {}}
-    for kind in out:
-        for source, names in stored.get(kind, {}).items():
-            if fresh := {n: ts for n, ts in names.items() if ts >= cutoff}:
-                out[kind][source] = fresh
-    return out
-
-
-def _note_reported(conn: sqlite3.Connection, kind: str, source: str,
-                   names: Iterable[str]) -> None:
-    stored = reported(conn)
-    stored[kind].setdefault(source, {}).update(dict.fromkeys(names, now()))
-    set_state(conn, REPORTED_KEY, json.dumps(stored))
+    return {source: e for source, e in stored.items() if e["at"] >= cutoff}
 
 
 def save_gateways(conn: sqlite3.Connection, *, source: str,
-                  rows: Iterable[dict] | None) -> int:
+                  rows: Iterable[dict] | None, device: str | None = None) -> int:
     """Replace the gateways of `source`, a firewall or router. A row has
     `name`, and optionally `address`, `status`, `loss`, and `delay`, as text.
     `down` and `offline` raise an alert, as a `loss` over the threshold does;
-    GATEWAY_UNMONITORED and GATEWAY_FORCED_DOWN don't. None keeps the rows, and
-    an empty list removes them. Never commits."""
+    GATEWAY_UNMONITORED and GATEWAY_FORCED_DOWN don't. `device` is your name
+    for the firewall or router that they're on, which the Overview shows with
+    each one. None keeps the rows and what was said of them, and an empty list
+    removes them. Never commits."""
     from . import source_kinds
 
     _source(source)
+    if device is not None:
+        _name("device", device)
     fields = ("address", "status", "loss", "delay")
     listed = _dicts("rows", rows, ("name",), fields)
     if listed is None:
@@ -3005,7 +2993,9 @@ def save_gateways(conn: sqlite3.Connection, *, source: str,
     # two built-in firewalls with one gateway name: the last one polled gives
     # the values, as before #643
     built_in = source_kinds.built_in()
-    _note_reported(conn, "gateways", source, found)
+    listings = gateway_listings(conn)
+    listings[source] = {"device": device, "names": sorted(found), "at": now()}
+    set_state(conn, GATEWAY_LISTINGS, json.dumps(listings))
     return _replace(conn, "gateways", ("name",), source, found.values(),
                     shared_with=built_in if source in built_in else ())
 

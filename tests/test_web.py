@@ -4040,8 +4040,8 @@ def test_overview_says_a_gateway_isnt_monitored(clean_env, tmp_path, client):
     c.commit(); c.close()
     cards = _cards(client.get("/").text)
     assert cards == {
-        "WAN_GW": ("unmonitored", ["192.0.2.254", "not monitored", "on fw1"]),
-        "WAN2_GW": ("down", ["?", "offline", "on fw1"])}
+        "WAN_GW": ("unmonitored", ["192.0.2.254", "not monitored"]),
+        "WAN2_GW": ("down", ["?", "offline"])}
 
 
 def _cards(html):
@@ -4056,10 +4056,10 @@ def _cards(html):
     return out
 
 
-def _gateways(path, *rows, source="opnsense"):
+def _gateways(path, *rows, source="opnsense", device="fw1"):
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
-    pdb.save_gateways(conn, source=source, rows=[
+    pdb.save_gateways(conn, source=source, device=device, rows=[
         dict(zip(("name", "address", "status", "loss", "delay"), r)) for r in rows])
     conn.commit()
     return conn
@@ -4081,6 +4081,7 @@ def test_the_gateways_section_and_the_rail_count_the_same(clean_env, tmp_path, c
     cards = _cards(html)
     assert cards["WAN_GW"] == ("up", ["192.0.2.254", "8.1 ms delay · 0.0 % loss", "on fw1"])
     assert cards["WAN2_GW"] == ("down", ["198.51.100.254", "offline", "on fw1"])
+    assert list(cards) == ["WAN2_GW", "VPN_GW", "WAN_GW"]
     assert cards["VPN_GW"] == ("unmonitored", ["203.0.113.254", "not monitored", "on fw1"])
     assert '<a href="/device/fw1">fw1</a></div>' in html
     for page in (html, client.get("/vlans").text):       # the rail is on every page
@@ -4128,7 +4129,7 @@ def test_a_missing_gateways_table_fails_no_page(clean_env, tmp_path, client):
     assert 'class="rail-totals"' in r.text
 
 
-def test_a_gateway_is_on_the_one_firewall_that_its_source_reports(conn):
+def test_a_gateway_is_on_the_firewall_that_its_source_names(conn):
     """#767: through a merge, which leaves the record with another source, and
     never a guess."""
     from patchbay.attention import current_gateways, gateway_devices
@@ -4139,27 +4140,60 @@ def test_a_gateway_is_on_the_one_firewall_that_its_source_reports(conn):
 
     pdb.upsert_device(conn, name="fw1.example.net", source="librenms", role="firewall")
     pdb.upsert_device(conn, name="192.0.2.1", source="opnsense", role="firewall")
-    pdb.save_gateways(conn, source="opnsense", rows=[{"name": "WAN_GW"}])
+    pdb.save_gateways(conn, source="opnsense", device="192.0.2.1", rows=[{"name": "WAN_GW"}])
     normalize(conn, seed_aliases={"192.0.2.1": "fw1"})
     assert on() == {"WAN_GW": "fw1"}
     assert conn.execute("SELECT source FROM devices WHERE name = 'fw1'").fetchone()[0] == "librenms"
+    # an answer that keeps the rows keeps what was said of them
+    pdb.save_gateways(conn, source="opnsense", device="other", rows=None)
+    assert on() == {"WAN_GW": "fw1"}
 
     # another source lists the same name: one row, and either firewall's
     pdb.upsert_device(conn, name="fw2", source="pfsense", role="firewall")
-    pdb.save_gateways(conn, source="pfsense", rows=[{"name": "WAN_GW"}, {"name": "B_GW"}])
+    pdb.save_gateways(conn, source="pfsense", device="fw2",
+                      rows=[{"name": "WAN_GW"}, {"name": "B_GW"}])
     assert on() == {"B_GW": "fw2"}
+    # each call replaces what the source said
+    pdb.save_gateways(conn, source="pfsense", device="fw2", rows=[{"name": "B_GW"}])
+    assert on() == {"B_GW": "fw2", "WAN_GW": "fw1"}
 
-    # a source with two firewalls
-    pdb.upsert_device(conn, name="fw3", source="pfsense", role="firewall")
-    assert on() == {}
 
-
-def test_a_gateway_whose_source_reports_no_firewall_names_no_device(conn):
+@pytest.mark.parametrize("device", [None, "gone"])
+def test_a_gateway_names_no_device_that_isnt_given_or_stored(conn, device):
     from patchbay.attention import current_gateways, gateway_devices
 
-    pdb.upsert_device(conn, name="fw1", source="librenms", role="firewall")
-    pdb.save_gateways(conn, source="myplugin", rows=[{"name": "WAN_GW"}])
+    pdb.upsert_device(conn, name="fw1", source="myplugin", role="firewall")
+    pdb.save_gateways(conn, source="myplugin", device=device, rows=[{"name": "WAN_GW"}])
     assert gateway_devices(conn, current_gateways(conn)) == {}
+
+
+def test_a_lossy_gateway_is_amber_everywhere(clean_env, tmp_path, client):
+    """#767: over the alert rule's loss threshold, the rail can't be green while
+    Attention warns. The worst come first, and the alert links to the section."""
+    from patchbay.attention import attention_items
+    from patchbay.config import load_settings
+
+    path = str(tmp_path / "test.db")
+    seed(path)
+    conn = _gateways(path, ("A_GW", None, "Online", "0.0 %", "8 ms"),
+                     ("B_GW", None, "Online", "12.0 %", "9 ms"),
+                     ("C_GW", None, "not monitored"), ("D_GW", None, "Offline"))
+    html = client.get("/").text
+    assert list(_cards(html)) == ["D_GW", "B_GW", "C_GW", "A_GW"]
+    assert _cards(html)["B_GW"] == (
+        "unknown", ["?", "loss over 5 % · 9 ms delay · 12.0 % loss", "on fw1"])
+    assert _rail(html)["/#gateways"][0] == "4 gateways 1 up 1 down 1 not monitored 1 other"
+    items = attention_items(conn, load_settings())[0]
+    assert {i["href"] for i in items if i["category"] == "gateway"} == {"/#gateways"}
+
+    conn.execute("UPDATE gateways SET status = 'Online', loss = '12.0 %' WHERE name != 'A_GW'")
+    conn.commit()
+    assert _worst(client.get("/").text)["/#gateways"] == ("stale", 3)
+    conn.execute("INSERT INTO alert_rules (name, params) VALUES ('gateway-degraded', "
+                 "'{\"loss\": 20}') ON CONFLICT (name) DO UPDATE SET params = excluded.params")
+    conn.commit()
+    assert _worst(client.get("/").text)["/#gateways"] == ("up", 4)
+    conn.close()
 
 
 def test_a_gateway_without_an_address_keeps_its_place_on_the_map(clean_env, tmp_path, client):

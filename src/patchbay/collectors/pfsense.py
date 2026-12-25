@@ -571,7 +571,8 @@ class PfsenseCollector:
                     "detail": (f"loss {read['loss']}"
                                if read.get("loss") not in (None, "", 0, "0.0%", "0%")
                                else None)})
-        db.save_gateways(conn, source=NAME, rows=gateways if gw_status else None)
+        db.save_gateways(conn, source=NAME, device=dev_name,
+                         rows=gateways if gw_status else None)
 
         # VPN tunnels (#42): each type's rows land only when its own
         # signal actually answered — a 403/404 (get() returns None), or

@@ -29,8 +29,7 @@
 <body>
 <header>
   <h1>{% include "_mark.html" %}patchbay snapshot</h1>
-  {% set gw_states = gateways | map(attribute="status") | map("gateway_state") | list %}
-  <nav class="muted">generated {{ generated }} · build {{ BUILD }} · {{ totals.total | counted("device") }}, {{ totals.up }} up, {{ totals.down }} down{% if totals.paused %}, {{ totals.paused }} paused{% endif %}{% if totals.stale %}, {{ totals.stale }} stale{% endif %}{% set vms = totals.vms %}{% if vms.total %} · {{ vms.total }} VM{{ "s" if vms.total != 1 }}, {{ vms.up }} up, {{ vms.off }} off{% if vms.paused %}, {{ vms.paused }} paused{% endif %}{% if vms.stale %}, {{ vms.stale }} stale{% endif %}{% endif %}{% if gateways %} · {{ gateways | length | counted("gateway") }}, {{ gw_states.count("up") }} up, {{ gw_states.count("down") }} down{% if "unmonitored" in gw_states %}, {{ gw_states.count("unmonitored") }} not monitored{% endif %}{% endif %}</nav>
+  <nav class="muted">generated {{ generated }} · build {{ BUILD }} · {{ totals.total | counted("device") }}, {{ totals.up }} up, {{ totals.down }} down{% if totals.paused %}, {{ totals.paused }} paused{% endif %}{% if totals.stale %}, {{ totals.stale }} stale{% endif %}{% set vms = totals.vms %}{% if vms.total %} · {{ vms.total }} VM{{ "s" if vms.total != 1 }}, {{ vms.up }} up, {{ vms.off }} off{% if vms.paused %}, {{ vms.paused }} paused{% endif %}{% if vms.stale %}, {{ vms.stale }} stale{% endif %}{% endif %}{% set gws = gw_totals %}{% if gws.total %} · {{ gws.total | counted("gateway") }}, {{ gws.up }} up, {{ gws.down }} down{% if gws.unmonitored %}, {{ gws.unmonitored }} not monitored{% endif %}{% if gws.unknown %}, {{ gws.unknown }} with another status{% endif %}{% endif %}</nav>
   <span class="ages">data age at generation: {% for s, m in ages.items() %}{{ s }} {{ m | age }}{{ " · " if not loop.last }}{% endfor %}</span>
 </header>
 <main>

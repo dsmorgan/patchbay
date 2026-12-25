@@ -95,14 +95,16 @@
 <h2 id="gateways">Gateways</h2>
 <div class="cards">
   {% for g in gateways %}
-  {% set state = g.status | gateway_state %}
+  {% set state = g.state %}
   {% set readings = [] %}
   {% if state in ("up", "unknown") %}
     {% if g.delay %}{% set _ = readings.append((g.delay | reading("ms")) ~ " delay") %}{% endif %}
     {% if g.loss %}{% set _ = readings.append((g.loss | reading("%")) ~ " loss") %}{% endif %}
   {% endif %}
-  {# in words when it isn't up; an up one with no readings says so too #}
-  {% if state == "unmonitored" %}{% set word = "not monitored" %}
+  {# in words when it isn't up, or why it's amber; an up one with no
+     readings says so too #}
+  {% if g.over %}{% set word = "loss over " ~ g.over ~ " %" %}
+  {% elif state == "unmonitored" %}{% set word = "not monitored" %}
   {% elif state != "up" %}{% set word = (g.status or "unknown") | lower %}
   {% else %}{% set word = "" if readings else "up" %}{% endif %}
   <div class="card gateway">
