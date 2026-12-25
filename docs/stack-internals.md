@@ -7,138 +7,114 @@ reviewers. To install and operate patchbay, see
 
 ## How a start migrates the database
 
-If patchbay can't write the backup, it doesn't migrate: the service logs
-`[fail]` with the reason and exits with status 1. If the migration fails,
-patchbay copies the backup back into the database, logs the reason, and exits
-with status 1, so the database is as it was before the start. The copy goes
-through SQLite, so a service of the earlier release that `docker compose up -d`
-hasn't stopped yet can't damage it, but what that service wrote while the
-migration ran is lost. A restart then tries the migration again, and reuses
-the same backup while nothing has written to the database since. When
-something does keep writing, each attempt takes a new backup, and patchbay
-keeps the last three of that upgrade, or the last two `unrecorded` ones.
+The first start of a new release migrates the database: the web service, the poller,
+or a command that needs it (`poll`, `show`, `snapshot`, `pin-ips`, `settings import`).
+[The automatic backup](deployment.md#the-automatic-backup) comes first. If patchbay
+can't write it, it doesn't migrate: it logs `[fail]` with the reason, and exits with
+status 1. A new database, a restart of the same release, a step
+back to an earlier patch release, and `settings import --dry-run` take no backup.
 
-A migration can also be cut off: `docker compose stop` that outlasts its
-grace period, the out-of-memory killer, or a power loss. Before it migrates,
-patchbay writes `data/patchbay.db.migrating`, which names the backup, and it
-removes the file once the migration is done. A start that finds the file puts
-that backup back first, logs `[info]` that an earlier start was cut off, and
-then goes on: a start of the new release migrates again, with the same backup.
-What anything wrote to the half-migrated database in between is lost. To put a
-backup of your own back at that point, use `patchbay restore`, which removes the
-file, and don't copy one over the database. If the database records the new
-release, the migration finished and only the removal of the file was cut off:
-patchbay removes it, and restores nothing.
+If the migration fails, patchbay copies the backup back into the database, logs the
+reason, and exits with status 1. The copy goes through SQLite, so a service of the
+earlier release that still runs can't damage it, but what that service wrote during
+the migration is lost. A restart tries again, and reuses the same backup while nothing
+has written to the database since. Otherwise, each try takes a new backup, and patchbay
+keeps the last three of that upgrade.
+
+A migration can also be cut off, such as by a `docker compose stop` that outlasts its
+grace period, the out-of-memory killer, or a power loss. Before it migrates, patchbay
+writes `patchbay.db.migrating`, which names the backup, and it removes the file once
+the migration is done. A start that finds the file puts that backup back, logs
+`[info]`, and goes on. What anything wrote to the half-migrated database in between is
+lost. `patchbay restore` removes the file too, so use it to put back another backup:
+the next start would replace a file that you copied over the database. If the database
+records the new release, the migration had finished, and patchbay only removes the file.
 
 If the named backup is gone, patchbay doesn't start either: it logs `[fail]`
 and leaves the database alone, for you to restore a backup of your own or to
 remove the `.migrating` file and start on the database as it is.
 
-The web service and the poller share a lock (`data/.migrate.lock`): when they
-start together, one takes the backup and migrates, and the other waits, then
-sees nothing to migrate and goes on. A large database on slow storage can take
-longer than any fixed time, so the one that holds the lock touches it every two
-seconds, and the one that waits logs `[wait]` every 30 seconds and keeps
-waiting while it sees that. It exits with status 1 and changes nothing, and
-Compose restarts it, if the lock goes two minutes without a touch (the holder
-is hung or stopped; a holder that dies drops the lock, so that wait ends at
-once) or stays held for an hour. The lock
-needs a file system that supports `flock`, as a local disk does; on one that
-doesn't, a start that needs the lock (an upgrade, a new database, or a
-cut-off migration) logs `[fail]` and exits with status 1.
+The web service and the poller share a lock (`data/.migrate.lock`): when they start
+together, one takes the backup and migrates, and the other waits, then sees nothing to
+migrate and goes on. The one that holds the lock touches it every two seconds. The one
+that waits logs `[wait]` every 30 seconds and keeps waiting while it sees that. It exits
+with status 1 and changes nothing, and Compose restarts it, if the lock goes two minutes
+without a touch (the holder is hung or stopped) or stays held for an hour. The lock
+needs a file system that supports `flock`, as a local disk does; on one that doesn't, a
+start that needs the lock (an upgrade, a new database, or a cut-off migration) logs
+`[fail]` and exits with status 1.
 
 Settings that the first start seeds, and stored webhook URLs it encrypts, come
 after the migration and aren't restored.
 
-If the
-record is there but damaged, patchbay treats the database as one of the running
-release. It takes [the automatic backup](deployment.md#the-automatic-backup) first, in case
-the database is older, then writes the record again, and says so in the log and
-in the **To review** panel on **Ops**. If it can't write that backup, it logs
-`[warn]` and starts anyway. A backup that you upload on the setup page gets no
-such copy, because you have the file.
+**Backup names.** If the clock is behind the newest backup's time, the name takes the
+second after it, so the names sort in the order the backups were taken. patchbay removes
+only files whose name has this form.
+
+**A damaged release record.** The database records the release that last migrated it. If
+the record is there but damaged, patchbay treats the database as one of the running release. It
+takes a backup first, in case the database is older, with `unrecorded` for `<from>` in its
+name, and keeps the last two of those apart from the others. Then it writes the record
+again, and says so in the log and in the **To review** panel on **Ops**. If it can't write
+that backup, it logs `[warn]` and starts anyway. A backup that you upload on the setup page
+gets no such copy, because you have the file.
 
 ## What a restore does
 
-Use one of `FILE` and `--pre-upgrade`. The command prints the file it restored,
-and for a pre-upgrade backup the release that took it and the one that upgraded
-the database. Before it replaces anything, it checks that the file is a patchbay
-database: it opens it read-only, runs SQLite's integrity check, and looks for
-the tables. It refuses, and changes nothing, while the web service, the poller,
-or a `patchbay poll` has the database open, including a container that shares
-the `data` folder, and it says to run `docker compose stop patchbay poller`
-(`patchbay-poller` with an earlier compose file). Stop `patchbay mcp` too before
-you restore: the command can't detect it. The restored database has mode 600,
-the leftover `-wal`, `-shm`, and `-journal` files and `patchbay.db.migrating`
-are gone, and the key file stays as it is. The command runs on a database that
-the running release refuses to start on ([When patchbay
-refuses](deployment.md#when-patchbay-refuses)).
+`patchbay restore` takes the path of a backup, or `--pre-upgrade`. It runs on a database
+that the running release refuses to start on.
 
-What the backup says about the engines, such as why the monitoring engine
-refused a device, is from before the restore, so the command clears it.
-**Settings** shows those devices as not checked until the next poll. A restore on
-the setup page does the same.
+**Checks.** The command opens the file read-only, runs SQLite's integrity check, and looks
+for patchbay's tables. It refuses a backup from before 0.49.0. It also refuses while the web
+service, the poller, or a `patchbay poll` has the database open, including one in another
+container that shares the data folder. It can't detect `patchbay mcp`.
 
-The restore keeps the sign-in state of the database that it replaces: the
-stored password (so a restore never brings back a password that you have since
-changed), the setup mode and its code, if the install is still in setup mode,
-and the stored MCP token. The command says which it kept. Those rows hold the
-only way in to the install, so the restore copies them in the same step as
-the backup's pages, with no moment where the restored database holds the
-backup's password. `PATCHBAY_PASSWORD_HASH`, `PATCHBAY_MCP_TOKEN`, and the rest
-of the env file still win over both, as always. When there is no live
-database, the backup's sign-in state stays. When the live database has no
-password and is not in setup mode, the backup's password and setup state stay,
-and the MCP token is still the live one: none if it has none. The command says
-which. When the live database
-can't be read, its sign-in state may be newer than the backup's, so the
-command changes nothing and asks for `--with-backup-signin`. The restore
-writes a copy of the backup, with the live sign-in state in it, to
-`patchbay.db.restore-staging` beside the database and removes it when done
-(after a kill, the next start of a service removes it), so the data directory
-needs free space for one more copy of the backup. To take
-the backup's password, setup state, and MCP token instead, for a backup that
-you restore on a new host or over a database that can't be read, add
-`--with-backup-signin`:
+**The copy.** The restore writes a copy of the backup, with the sign-in state to keep, to
+`patchbay.db.restore-staging` beside the database, and copies that into the database in one
+step. So the restored database never holds the backup's password, not even for a moment. It
+has mode 600, and no `-wal`, `-shm`, `-journal`, or `.migrating` file is left. If the restore
+is killed, the next start of a service removes the staging file. The command clears what the
+backup says about the engines, such as why the monitoring engine refused a device, so
+**Settings** shows those devices as not checked until the next poll.
 
-```sh
-docker compose run --rm patchbay patchbay restore --with-backup-signin /data/patchbay-2026-01-01.db
-```
+**Sign-in state** is the stored password, the setup mode and its code, and the stored MCP
+token. The command says which it kept:
 
-The MCP token counts as sign-in state because it is the same kind of secret
-in the same place, and restoring a token that you have since revoked would
-open `/mcp` again.
+- By default, it keeps the live database's, so a restore never brings back a password that you
+  changed or a token that you revoked.
+- If there is no live database, the backup's stays.
+- If the live database has no password and isn't in setup mode, the backup's password and setup
+  state stay, but not its MCP token.
+- If the live database can't be read, the command changes nothing, and asks for
+  `--with-backup-signin`, which takes all of it from the backup.
 
-`--pre-upgrade` picks the newest backup that the release your database
-records took, so it goes back over the upgrade to that release. If you run
-it a second time before anything writes to the database, it changes nothing,
-and prints the command that goes back one more upgrade. A backup that patchbay
-took because the release record was damaged (`unrecorded` in its name) may be
-from after the upgrade. So the command prefers the backup that the upgrade to
-the same release took, and prints how to restore the newer one that it passed
-over. If there is only the `unrecorded` one, the command restores it, says so,
-and prints the command for the backup before it, if there is one.
+The env file still wins over both.
+
+**`--pre-upgrade`** picks the newest backup that the release in the database's record took. After
+patch upgrades, that's the state from before the last patch, which an earlier minor refuses. If
+you run it again before anything writes to the database, it changes nothing, and prints the
+command that goes back one more upgrade. An `unrecorded` backup may be from after the upgrade, so
+the command prefers another one of the same upgrade, and prints how to restore the one that it
+passed over.
 
 ### A restore on the setup page
 
-A wrong setup code has the same brake as sign-in. patchbay checks the code
-before you choose the files, and again as the first part of the upload, for
-example because a restart made a new code in the meantime. It keeps no byte of
-the backup and says nothing about the install until the code is right. After a
-wrong one, or for an upload that is too large, it sends the page that says so,
-throws away at most the next 64 MiB for at most 10 seconds, so that the page
-arrives, and ends the connection. If more than that is left to send, such as a
-backup over 4 GiB, the connection ends early, and some browsers may show a
-connection error instead of the page. If so, open `/setup` again. It waits at
-most 30 seconds for the code, and an upload that sends nothing for a minute
-stops. The upload goes to a private file (mode 600) in the data directory, never
-to `/tmp`, and patchbay removes it when it is done, whatever the outcome. The
-key file isn't written anywhere but the install's key file (`data/patchbay.key`,
-or `PATCHBAY_KEY_FILE`), mode 600. patchbay never logs either one.
+A wrong setup code has the same brake as sign-in. patchbay checks the code before you
+choose the files, and again as the first part of the upload, for example because a
+restart made a new code in the meantime. It keeps no byte of the backup and says nothing
+about the install until the code is right. After a wrong one, or for an upload that is
+too large, it sends the page that says so, discards at most the next 64 MiB for at most
+10 seconds, so that the page arrives, and ends the connection. If more is left to send,
+some browsers show a connection error instead of the page: open `/setup` again. It waits
+at most 30 seconds for the code, and an upload that sends nothing for a minute stops.
+The upload goes to a private file (mode 600) in the data directory, never to `/tmp`, and
+patchbay removes it when it is done, whatever the outcome. The key file isn't written
+anywhere but the install's key file (`data/patchbay.key`, or `PATCHBAY_KEY_FILE`), mode
+600. patchbay never logs either one.
 
-While it replaces the database, patchbay holds the poll lease, so no poll
-runs, and the migration lock. It migrates the backup to this release first,
-then copies it into the database as `patchbay restore` does.
+While it replaces the database, patchbay holds the poll lease, so no poll runs, and the
+migration lock. It migrates the backup to this release first, then copies it into the
+database as `patchbay restore` does.
 
 ## Engine images
 
@@ -153,8 +129,7 @@ tags as patchbay (`X.Y.Z`, `X.Y`, `latest`, and from 1.0.0 the major tag):
 Each is the upstream image at a pinned version and digest, plus its startup
 scripts (`images/` in the repository); nothing else in the upstream image
 changes, and the upstream license files stay in it. Both are published for
-`linux/amd64` and `linux/arm64`: both upstream images list both platforms (checked
-2026-12-12), so there is no gap. The names and tags are stable from 1.0.
+`linux/amd64` and `linux/arm64`. The names and tags are stable from 1.0.
 
 The stack file also pins the engines' storage, MariaDB 10.11 and Redis 7, by
 digest. A later release moves the pins, and you get them when you refresh the
@@ -207,7 +182,7 @@ one. So a change to either file needs no restart of the container, whoever
 wrote it. Oxidized keeps each device's last run through a reload and would try a
 device that failed only at its next hourly round. So the image takes a device
 whose login, model, or address changed out of Oxidized's list for about 20
-seconds and puts it back, and Oxidized tries that device at once (#682).
+seconds and puts it back, and Oxidized tries that device at once.
 Oxidized also repeats a run that was in progress when it reloaded the list. The
 config that patchbay writes sets `retries: 0`, so each try is one login.
 The container has no `KILL` capability, so the watcher signals
@@ -242,8 +217,7 @@ background, once the engine's API answers (`patchbay-setup` in the image,
   `password.uncompromised` off, so LibreNMS doesn't send the random password to
   the public breach check (Have I Been Pwned), then puts the earlier value back,
   or removes the row when there was none, also when the command fails or a stop
-  cuts the script off. Passwords that people set keep the check. On an install that moved from the public stack, the account goes
-  beside your accounts. The script never changes or removes another account or
+  cuts the script off. Passwords that people set keep the check.  The script never changes or removes another account or
   another account's token. If any other account is named `patchbay`, local or
   from a directory, the script leaves it alone, makes no token, and logs the
   fallback below.
@@ -318,7 +292,7 @@ docker compose exec monitor sh -c 'lnms user:add -r admin -p "$(head -c 24 /dev/
 ```
 
 The config backup engine shares these files with patchbay, in the `configs`
-volume, beside the config, the device list, and the repository (#425):
+volume, beside the config, the device list, and the repository:
 
 - `hostkeys/known_hosts`: each device's recorded SSH host key, in OpenSSH's
   format, by address. The engine's user owns it, mode 0640, so patchbay reads
@@ -331,7 +305,7 @@ volume, beside the config, the device list, and the repository (#425):
   device or its changed line in Oxidized's list, in epoch seconds, `held`
   while a changed device stays out of that list, and for a device whose
   key the engine declined, `refused` and `expect`: the fingerprint that it
-  presented and the one that a forget request expects, #460), and
+  presented and the one that a forget request expects), and
   `forgotten` (the nonce of each request to forget a key that the engine
   has done, with the types of the keys that it forgot).
 - `hostkeys/router.db`: the engine's copy of patchbay's device list, with
@@ -422,7 +396,7 @@ If it happens anyway, `monitor` finds at its next start that the database
 refuses the password in `engine-secrets`. It logs that, skips its setup, and
 writes `monitor-db-state.json` in the `link` volume, and **Ops**, in the
 monitoring engine's card on the **Status** tab, shows the commands that set the database's password
-to the one in `engine-secrets` (#404). They stop `monitor`, `monitor-poller`,
+to the one in `engine-secrets`. They stop `monitor`, `monitor-poller`,
 and `monitor-db`, start a private copy of the database server on `dbdata` in
 a one-off container of `monitor-db`'s image, with no network and no grant
 tables, and run `SET PASSWORD` on the engine's own account (`librenms`).
@@ -445,7 +419,7 @@ The request files are in the `requests` volume, which `patchbay`, `poller`,
 and `monitor` mount read-write; patchbay writes them whole and renames them
 into place, with mode 0600. The folder is patchbay's: uid and gid 10001, mode
 0700. The engine checks that at each start, and corrects the folder's owner
-and mode when they differ, without touching what is in it (#671). The engine reads the files strictly: a file that isn't
+and mode when they differ, without touching what is in it. The engine reads the files strictly: a file that isn't
 a regular format-1 file of at most 4 KiB (256 KiB for `monitor-snmp.json`),
 with every key below in its form, is ignored. The engine opens
 `monitor-snmp.json` once, without following a link, and reads it only when it
@@ -456,9 +430,7 @@ that fails a check, which ends as failed when its nonce can be read. The engine'
 beside `monitor.json`, with its owner and mode. One file holds a secret:
 `monitor-snmp.json`, the new secret of an SNMP credential, from patchbay's
 write until the engine has said how the change ended; then the engine removes
-it, and patchbay does too when it records the end (with a stack file of revision 1,
-from before 0.39.0, `monitor` mounts the volume read-only, and only patchbay
-removes it). The engine applies an SNMP request only when it is at most 15
+it, and patchbay does too when it records the end. The engine applies an SNMP request only when it is at most 15
 minutes old; an older one, as a copy of an old request would be, ends as
 failed with nothing changed. Their names and keys are part of the stack's
 layout, with the same rules as the link file.
@@ -467,7 +439,7 @@ layout, with the same rules as the link file.
 |---|---|---|
 | `requests/monitor-token.json`, `requests/monitor-db-password.json` | patchbay, on **Ops** | `format` (1), `rotate` (the file's name without `.json`), `nonce` (32 lowercase hex digits, new for each request), `requested` (UTC time) |
 | `requests/monitor-token-ack.json` | patchbay's poller | `format` (1), `token_id` (the token in the link file that a poll used), `acknowledged` (UTC time) |
-| `requests/monitor-snmp.json` | patchbay, on **Settings** (#415) | `format` (1), `rotate` (`monitor-snmp`), `nonce`, `requested`, `credential` (the SNMP credential's name), `devices` (the names of the devices that use it), `snmp`: `version` (`v2c` or `v3`), and for v2c `community`; for v3 `user`, `level`, and the `auth_protocol`, `auth_password`, `privacy_protocol`, and `privacy_password` that its level uses |
+| `requests/monitor-snmp.json` | patchbay, on **Settings** | `format` (1), `rotate` (`monitor-snmp`), `nonce`, `requested`, `credential` (the SNMP credential's name), `devices` (the names of the devices that use it), `snmp`: `version` (`v2c` or `v3`), and for v2c `community`; for v3 `user`, `level`, and the `auth_protocol`, `auth_password`, `privacy_protocol`, and `privacy_password` that its level uses |
 | `link/monitor-token-state.json`, `link/monitor-db-password-state.json`, `link/monitor-snmp-state.json` | the engine | `format` (1), `rotate`, `nonce` (the request's), `state` (`in-progress`, `waiting`, `done`, or `failed`), `reason` (text, for a failed or waiting one, and for an SNMP change, what it changed; it names devices, never a secret), `at` (UTC time), and for the token, `token_id` (the new token's id) |
 | `link/monitor-db-state.json` | the engine, at a start | `format` (1), `state` (`refused`: the database refuses the password in `engine-secrets`), `at` (UTC time). The next start that signs in removes it |
 

@@ -1572,7 +1572,7 @@ without a warning works as before: the engine trusts the next key. Forgetting
 the key is the one way to clear a warning, so every key that the engine
 records after one went through that check. patchbay asks through the engine's own
 `requests-config-backup` volume, which the stack file of this release mounts
-read-only in the engine (see [What the engines share with patchbay](deployment.md#what-the-engines-share-with-patchbay)).
+read-only in the engine (see [What the engines share with patchbay](stack-internals.md#what-the-engines-share-with-patchbay)).
 
 Toward a `config` that you wrote yourself, nothing changes: Oxidized checks
 host keys only if your config says `secure: true`, against
