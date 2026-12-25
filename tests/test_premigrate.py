@@ -1517,6 +1517,79 @@ def test_pre_upgrade_with_backup_signin_keeps_a_password_set_since(home):
     assert premigrate._restored(path, reuse=True) is None
 
 
+@pytest.mark.parametrize("flag, backup_has_password, env", [
+    (False, True, {}), (False, False, {}), (True, False, {}),
+    # the env file sets the sign-in: nothing in the database but the cutoffs
+    (False, False, {"PATCHBAY_AUTH": "password", "PATCHBAY_PASSWORD": "from-env-file"}),
+    (True, False, {"PATCHBAY_AUTH": "password", "PATCHBAY_PASSWORD": "from-env-file"}),
+])
+@pytest.mark.parametrize("ended_by", ["sign out everywhere", "a shorter lifetime"])
+def test_a_restore_that_keeps_the_live_sign_in_keeps_ended_sessions_ended(
+        home, clean_env, ended_by, flag, backup_has_password, env):
+    from fastapi.testclient import TestClient
+    from patchbay import auth, web
+    from patchbay.config import load_settings
+    tmp, path = home
+    for k, v in env.items():
+        clean_env.setenv(k, v)
+    make(path, release.__version__)
+    password = {} if env else {"password_hash": auth.hash_password("a fine password")}
+    put_state(path, **password)
+    access.forget()
+
+    def signed_in(cookie):
+        access.forget()
+        c = TestClient(web.app, follow_redirects=False)
+        c.cookies.set(auth.SESSION_COOKIE, cookie)
+        return c.get("/vlans").status_code == 200
+
+    with mock.patch.object(auth.time, "time", lambda t=time.time() - 86400: t):
+        old = auth.session_token(load_settings(), "operator")   # issued a day ago
+    assert signed_in(old)
+    b = backup_of(path, tmp, **(password if backup_has_password else {}))
+    put_state(path, **password)
+    with db.connect(path) as conn:
+        if ended_by == "sign out everywhere":
+            access.sign_out_everywhere(conn, "operator")
+        else:
+            access.set_session_hours(conn, "operator", 12)
+    assert not signed_in(old)
+    assert premigrate.run_restore(path, b, False, with_backup_signin=flag) == 0
+    assert not signed_in(old)
+    access.forget()
+    assert signed_in(auth.session_token(load_settings(), "operator"))   # a new one works
+
+
+def test_a_restore_that_kept_only_the_session_cutoffs_is_not_reused_as_a_backup(home):
+    tmp, path = home
+    make(path, "0.49.0")
+    put_state(path, **LIVE)
+    assert premigrate.prepare(path, "web") is None
+    with db.connect(path) as conn:
+        access.sign_out_everywhere(conn, "operator")
+        generation = access.read(conn).session_generation
+    assert premigrate.run_restore(path, None, True) == 0
+    with db.connect(path) as conn:
+        assert access.read(conn).session_generation == generation
+    assert premigrate._restored(path) is not None       # the run-twice guard stays
+    assert premigrate._restored(path, reuse=True) is None
+
+
+def test_a_restore_takes_no_session_cutoff_from_the_backup_with_the_live_password(home):
+    tmp, path = home
+    make(path, "0.49.0")
+    put_state(path, **LIVE)
+    with db.connect(path) as conn:
+        access.sign_out_everywhere(conn, "operator")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    with db.connect(path) as conn:
+        conn.execute("DELETE FROM app_state WHERE key = ?", (access.GENERATION_KEY,))
+    assert premigrate.run_restore(path, b, False) == 0
+    with db.connect(path) as conn:
+        assert access.read(conn).session_generation == ""
+
+
 def test_restore_keeps_a_live_install_in_setup_mode(home):
     tmp, path = home
     make(path, "0.49.0")
