@@ -5105,6 +5105,10 @@ def devices_edit(request: Request, _: None = Depends(_device_editor),
             typed |= {"at": at, "why": error}
         return _device_page(request, status, heading=heading, error=error, editing=row, **shown)
 
+    # no form gives a credential or a password to another address than it showed
+    if f.get("seen") != device["address"]:
+        return refused(409, f"Nothing was saved. The address of {name} changed after you opened the "
+                            f"page. It is {device['address']} now. If that is right, save again.")
     if new_snmp and "snmp" not in device:
         return refused(409, "Nothing was saved. The monitoring engine doesn't monitor that device, "
                             "since it has no SNMP credential.")
@@ -5147,7 +5151,7 @@ def devices_edit(request: Request, _: None = Depends(_device_editor),
         conn = _conn()
         try:
             nonce = snmp_rotation.ask_device(conn, env, _author(request, load_settings(
-                read_db=False)), name, snmp, f.get("was_snmp", ""))
+                read_db=False)), name, snmp, f.get("was_snmp", ""), device["address"])
             ended = snmp_rotation.wait(conn, nonce)
         except snmp_rotation.Refused as e:
             return refused(409, f"Nothing was saved. {e}", "snmp")

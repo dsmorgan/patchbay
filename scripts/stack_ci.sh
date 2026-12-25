@@ -575,9 +575,20 @@ step "Edit gives the simulated device another SNMP credential; the engine keeps 
 sql() { # sql <statement>: from the engine's database
     dc exec -T monitor sh -c 'MYSQL_PWD=$(cat "$DB_PASSWORD_FILE") mariadb -N -B -h "$DB_HOST" -u "$DB_USER" "$DB_NAME" -e "$1"' sh "$1" | tr -d '\r'
 }
+v3_user='createUser cimonitor SHA ci-auth-password AES ci-privacy-password\nrouser cimonitor priv\n'
+v3_get="-v3 -u cimonitor -l authPriv -a SHA -A ci-auth-password -x AES -X ci-privacy-password"
+sim_config() { # sim_config <sysName> <snmpget options> <access lines>: the device's new config, once it answers with it
+    printf "agentaddress udp:161\n$3sysName $1\n" > snmp/snmpd.conf
+    until_ok 60 "the simulated device to answer as $1" sim_answers "$1" "$2"
+}
+sim_answers() { # a HUP on each try: the first can come before the container sees the new file
+    docker kill -s HUP "$sim" > /dev/null
+    # shellcheck disable=SC2086
+    dc exec -T monitor snmpget $2 -t 2 -r 1 snmp-sim 1.3.6.1.2.1.1.5.0 | grep -qF "$1"
+}
 edit_device() { # edit_device <had> <credential> [<more fields>]: the page's answer, then its status and address
     curl -s --max-time 180 -b "$jar" -H "Origin: $base" -w '\n%{http_code} %{redirect_url}' \
-        -d "device=snmp-sim&was_snmp=$1&snmp=$2${3:-}" "$base/settings/devices/edit"
+        -d "device=snmp-sim&seen=$sim_ip&was_snmp=$1&snmp=$2${3:-}" "$base/settings/devices/edit"
 }
 for form in "name=ci3&version=v3&user=cimonitor&level=authPriv&auth_protocol=SHA&auth_password=ci-auth-password&privacy_protocol=AES&privacy_password=ci-privacy-password" \
             "name=cibad&version=v2c&community=ci-bad-community"; do
@@ -589,7 +600,7 @@ graphs=$(rrds)
 [ "$graphs" -gt 0 ] || fail "the engine has no graphs for the device"
 row=$(sql "select secret_id from device_polling_methods where method_type = 'snmp' and device_id = $device_id")
 # a second device that shares the engine's row of the credential
-sql "insert into devices (hostname, disabled) values ('snmp-shares', 1);
+sql "insert into devices (hostname, status_reason, disabled) values ('snmp-shares', '', 1);
      insert into device_polling_methods (device_id, method_type, secret_id) select device_id, 'snmp', $row from devices where hostname = 'snmp-shares'"
 kept=$(sql "select secret_type, md5(data) from secrets where id = $row")
 events=$(sql "select count(*) from eventlog where device_id = $device_id")
@@ -603,10 +614,7 @@ grep -q '<option value="cibad" selected>' <<< "$answer" && grep -q 'value="ci-no
     || fail "the engine changed the device after a refused credential"
 ! grep -q 'ci-note' <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/devices")" || fail "patchbay saved the note after a refused credential"
 # the device takes SNMPv3 too, and gets it with a note in one save
-printf 'agentaddress udp:161\nrocommunity cinewcommunity default\ncreateUser cimonitor SHA ci-auth-password AES ci-privacy-password\nrouser cimonitor priv\nsysName sim3.example.net\n' > snmp/snmpd.conf
-docker kill -s HUP "$sim" > /dev/null
-until_ok 60 "the simulated device to take the SNMPv3 user" \
-    dc exec -T monitor snmpget -v3 -u cimonitor -l authPriv -a SHA -A ci-auth-password -x AES -X ci-privacy-password -t 2 -r 0 snmp-sim 1.3.6.1.2.1.1.5.0
+sim_config simboth.example.net "$v3_get" "rocommunity cinewcommunity default\n$v3_user"
 answer=$(edit_device ci ci3 "&was_note=&note=ci-note")
 case "${answer##*$'\n'}" in
     "303 $base/settings/devices?edit=saved&snmp=changed"*) ;;
@@ -614,6 +622,9 @@ case "${answer##*$'\n'}" in
 esac
 ! snmp_request || fail "the request, which holds the secret, is still there after the change"
 grep -q 'ci-note' <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/devices")" || fail "patchbay didn't save the note"
+# now only SNMPv3, so an answer shows that the engine uses it; only a discovery reads the name
+sim_config sim3.example.net "$v3_get" "$v3_user"
+lnms device:discover snmp-sim > /dev/null
 lnms device:poll snmp-sim > /dev/null
 [ "$(device sysName)" = sim3.example.net ] || fail "the engine doesn't poll the device with the new credential"
 [ "$(device snmpver)" = v3 ] || fail "the engine doesn't use SNMPv3 for the device"
@@ -624,15 +635,19 @@ lnms device:poll snmp-sim > /dev/null
     && [ "$(sql "select secret_type, md5(data) from secrets where id = $row")" = "$kept" ] \
     || fail "the device that shares the row changed too"
 # and back, while its polling is paused; its own row changes in place
+sim_config sim4.example.net "-v2c -c cinewcommunity" "rocommunity cinewcommunity default\n$v3_user"
 sql "delete from devices where hostname = 'snmp-shares'"
 rows=$(sql "select count(*) from secrets")
 curl -s --max-time 60 -o /dev/null -b "$jar" -H "Origin: $base" -d "name=snmp-sim&to=paused" "$base/settings/devices/polling"
 answer=$(edit_device ci3 ci "&was_note=ci-note&note=")
 [[ "${answer##*$'\n'}" = "303 "*"snmp=changed"* ]] || { echo "$answer" | sed 's/<[^>]*>//g' | grep -v '^\s*$' | tail -20; fail "Edit didn't change the credential of a paused device"; }
+paused=$(sql "select disabled from devices where device_id = $device_id")
 curl -s --max-time 60 -o /dev/null -b "$jar" -H "Origin: $base" -d "name=snmp-sim&to=on" "$base/settings/devices/polling"
+[ "$paused" = 1 ] || fail "the device's polling wasn't paused during the change back"
 [ "$(sql "select count(*) from secrets")" = "$rows" ] || fail "Edit left an unused secret in the engine"
+lnms device:discover snmp-sim > /dev/null
 lnms device:poll snmp-sim > /dev/null
-[ "$(device snmpver)" = v2c ] && [ "$(device device_id)" = "$device_id" ] && [ "$(rrds)" -ge "$graphs" ] \
+[ "$(device sysName)" = sim4.example.net ] && [ "$(device snmpver)" = v2c ] && [ "$(device device_id)" = "$device_id" ] && [ "$(rrds)" -ge "$graphs" ] \
     || fail "the device isn't as it was after the change back"
 for text in "$(curl -s --max-time 20 -b "$jar" "$base/settings/devices")" "$(dc logs --no-color patchbay poller monitor 2>&1)"; do
     ! grep -qE 'ci-auth-password|ci-privacy-password|ci-bad-community|cinewcommunity' <<< "$text" || fail "a page or a log holds an SNMP secret"

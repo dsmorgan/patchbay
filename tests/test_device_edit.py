@@ -365,3 +365,43 @@ def test_the_rest_that_cant_be_saved_after_a_yes_is_said(client, answers, clean_
     assert r.status_code == 409 and f"{NAME} has the SNMP credential core now." in r.text
     assert device() == {**DEVICE, "snmp": "core"} and logins() == []
     assert form(r.text).fields["was_snmp"] == "core" and form(r.text).fields["note"] == "rack 2"
+
+
+# --- a form for one address changes nothing at another (#746, #748) ----------------
+
+def moved(client, address="192.0.2.99"):
+    """The device goes to another address, by a delete and an add."""
+    client.post("/settings/devices/remove", data={"name": NAME, "confirmed": "yes"}, headers=SAME)
+    assert device() is None
+    r = client.post("/settings/devices/add", data={**DEVICE, "address": address}, headers=SAME)
+    assert r.status_code == 200
+    return address
+
+
+@pytest.mark.parametrize("changes", [
+    {"snmp": "core"}, {"note": "rack 2"}, {"login": "backup", "model": "ios"},
+    {"snmp": "core", "login": "backup", "model": "ios", "note": "rack 2"}])
+def test_a_form_from_before_the_address_changed_changes_nothing(client, answers, changes):
+    page = client.get("/settings/devices").text
+    address = moved(client)
+    before = stored()
+    r = edit(client, page, **changes)
+    assert r.status_code == 409 and address in r.text and "changed after you opened" in r.text
+    assert stored() == before and answers.seen == [] and pending() is None
+    # the page that comes back is for the new address, with what was picked
+    again = form(r.text)
+    assert again.fields["seen"] == address
+    assert {k: again.fields[k] for k in changes} == changes
+
+
+def test_a_form_without_its_address_changes_nothing(client, answers):
+    before = stored()
+    r = client.post(EDIT, headers=SAME, follow_redirects=False,
+                    data={"device": NAME, "was_snmp": "switches", "snmp": "core"})
+    assert r.status_code == 409 and stored() == before and answers.seen == []
+
+
+def test_the_address_counts_again_when_the_request_is_written(client, answers):
+    with conn() as c, pytest.raises(snmp_rotation.Refused, match="address"):
+        snmp_rotation.ask_device(c, environment(), "x", NAME, "core", "switches", "192.0.2.99")
+    assert answers.seen == [] and pending() is None
