@@ -530,6 +530,34 @@ def test_no_forget_during_a_rename_of_the_device(conn, env, engine, requests_dir
     assert host_keys.rename_waits(conn, load_settings(), "sw2", "2001:db8::2") is None
 
 
+def test_no_forget_by_the_name_from_before_a_rename(conn, env, engine, requests_dir):
+    """A page from before the rename, while the engine's list still has the old
+    name: the engine would never match the request to the renamed device, and
+    would take any key in place of the confirmed one."""
+    from patchbay import device_rename
+
+    _written(conn, env, engine)
+    _recorded(engine)
+    _poll(conn)
+    _recorded(engine, ED_B)
+    shown = _sw1(conn).confirm
+    assert shown
+    before = _history(conn)
+    device_rename.save(conn, env, "test", "sw1", "office", None)
+    assert _sw1(conn).name == "sw1"         # the engine's list, not written since
+    for name in ("sw1", "office"):
+        with pytest.raises(host_keys.Unavailable, match="Reload the page"):
+            host_keys.forget(conn, load_settings(), name, "test", _sw1(conn).confirm)
+    assert list(requests_dir.iterdir()) == []
+    assert _history(conn) == {("office", *k[1:]): v for k, v in before.items()}
+    # with the new list there, the warning is back under the new name, and so is Forget key
+    assert cb.write(conn, env, load_settings()).state == "written"
+    assert (_sw1(conn).name, _sw1(conn).confirm) == ("office", shown)
+    host_keys.forget(conn, load_settings(), "office", "test", shown)
+    request, = (json.loads(f.read_text()) for f in requests_dir.iterdir())
+    assert (request["name"], request["expect"]) == ("office", shown)
+
+
 def test_the_history_never_commits_a_callers_transaction(conn, env, engine, requests_dir):
     _written(conn, env, engine)
     _recorded(engine)
