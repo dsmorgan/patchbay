@@ -456,11 +456,12 @@ on **Settings** too, which links back to the wizard until you finish. An install
 that you upgraded or restored doesn't show the wizard. With `compose.app.yaml`, see
 [Set up with your own engines](#set-up-with-your-own-engines).
 
+The first screen asks what runs your network. For switches over SNMP, go on with it.
+From 0.51.0, you can select **UniFi (a controller or console)** or **Both**: see
+[Set up with a UniFi controller](#set-up-with-a-unifi-controller).
+
 Have this ready:
 
-1. **What runs your network.** For switches over SNMP, go on with this screen.
-   From 0.51.0, you can select **UniFi (a controller or console)** or **Both**:
-   see [Set up with a UniFi controller](#set-up-with-a-unifi-controller).
 1. **Your first switch.** You need its hostname or IP address, and a read-only
    SNMP v2c community or v3 user. Turn on LLDP or CDP on your switches: the
    topology map gets its strongest evidence from them.
@@ -1507,8 +1508,10 @@ before it leaves your control. If someone else gets a copy, select **Sign out
 everywhere** on **Settings**, and change the password.
 
 Run the commands where `compose.yaml` is. With Podman, use `podman exec` and
-`podman cp` in place of `docker compose exec` and `docker compose cp`, and restore
-as in [Go back](podman.md#go-back).
+`podman cp` in place of `docker compose exec` and `docker compose cp`. To put a file
+in, run `podman cp ./NAME.db patchbay:/data/restore.db` while patchbay runs. To
+restore, follow [Go back](podman.md#go-back) without step 4, which is only for an
+earlier release.
 
 ### Back up
 
@@ -1580,15 +1583,23 @@ file, the engines' data, and the switches' config history stay as they are.
    docker compose up -d
    ```
 
-1. Open **Ops**, and wait for a poll, which refreshes the device model.
+1. Open **Ops**, and wait for a poll, which refreshes the device model. If you put in
+   `/data/restore.db`, delete it, because it contains secrets:
+
+   ```sh
+   docker compose exec patchbay rm -f /data/restore.db
+   ```
 
 The command checks the file before it replaces anything, and refuses while a service
 has the database open. It needs free space for one more copy of the backup. Always
 use it, and never copy a file over the database yourself.
 
 **Your password stays.** The restore keeps the present password and MCP token, not
-the backup's. To take the backup's instead, such as on a new host, add
-`--with-backup-signin` before the path.
+the backup's. On a new host where you haven't set a password, patchbay asks for one
+at `/setup` after the restore. To take the backup's instead, add
+`--with-backup-signin` before the path. Don't add it if the old install had its
+password in the env file, or had sign-in off: the backup then may hold no password,
+and anyone who can reach patchbay can open it.
 
 **The key file must be the one that the backup was made with.** If it isn't,
 [put your copy back](#move-files-into-and-out-of-a-volume) before you start the
@@ -1620,7 +1631,7 @@ what is left to do. If the backup holds no password, the page asks for a new one
 isn't encrypted and you don't trust the network, because the upload has the key file
 in it, or if the backup is larger than 4 GiB.
 [Put both files in](#move-files-into-and-out-of-a-volume), and
-[restore](#restore) with `--with-backup-signin`.
+[restore](#restore). Then set a password at `/setup`, with the new code from the log.
 
 ## Upgrade
 
@@ -1679,7 +1690,8 @@ An earlier release doesn't open a database that a later one has upgraded, except
 patch releases in the table. To go back, restore a backup from before the upgrade. You
 lose what changed since then.
 
-1. In the `.env` beside `compose.yaml`, set `PATCHBAY_VERSION` to the earlier release.
+1. In the `.env` beside `compose.yaml` (create the file if there's none), set
+   `PATCHBAY_VERSION` to the earlier release.
    Leave `PATCHBAY_ENGINES` as it is: the engines stay on the newer release. If you
    added a plugin, choose its version for that release, and run
    `docker compose build --pull`.
@@ -1707,16 +1719,19 @@ a line that starts with `[fail]`. Compose starts them again, so the line repeats
 docker compose logs patchbay poller
 ```
 
-The line says which release to install. Install that one or a later one, or
-[go back](#go-back-after-an-upgrade).
+The line says which release to install. Install that one, or, if the database is
+from a later release, [go back](#go-back-after-an-upgrade).
+
+If the line says that the database is damaged and lacks columns, no release fixes it:
+[restore](#restore) a backup from before the damage. If one works, the line names it.
 
 ### A database from before 0.49.0
 
 From 0.51.0, patchbay upgrades only a database that 0.49.0 or later has run on, and
 refuses an older one. Nothing is lost: run 0.49.x once, then come back.
 
-1. In the `.env` beside `compose.yaml`, note the value of `PATCHBAY_VERSION` if it's
-   there, and set it to `0.49`. Leave `PATCHBAY_ENGINES` as it is. Then run
+1. In the `.env` beside `compose.yaml` (create the file if there's none), note the
+   value of `PATCHBAY_VERSION` if it's there, and set it to `0.49`. Leave `PATCHBAY_ENGINES` as it is. Then run
    `docker compose up -d`.
 1. Open **Ops**, and wait until it shows a finished poll.
 1. Put `.env` back as it was, and run `docker compose up -d` again.
