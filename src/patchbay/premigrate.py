@@ -353,6 +353,7 @@ def _clear_marker(db_path: str) -> None:
 
 
 SIGNIN_KEYS = (access.HASH_KEY, access.SET_KEY, access.CODE_KEY)
+CUTOFF_KEYS = (access.GENERATION_KEY, access.NOT_BEFORE_KEY)    # what ended earlier sign-ins
 MCP_KEYS = (mcp_token.HASH_KEY, mcp_token.CREATED_KEY)
 STAGING_SUFFIX = ".restore-staging"     # the backup with the live sign-in rows (#382)
 SETUP_NEXT = ("the next start asks for a new password at /setup, with a new code from the log, "
@@ -376,7 +377,7 @@ class Restored(NamedTuple):
 
 
 def _signin_rows(conn: sqlite3.Connection) -> dict[str, str]:
-    keys = SIGNIN_KEYS + MCP_KEYS
+    keys = SIGNIN_KEYS + CUTOFF_KEYS + MCP_KEYS
     return dict(conn.execute(
         f"SELECT key, value FROM app_state WHERE key IN ({','.join('?' * len(keys))})",
         keys).fetchall())
@@ -384,7 +385,8 @@ def _signin_rows(conn: sqlite3.Connection) -> dict[str, str]:
 
 def _live_signin(db_path: str) -> dict[str, str] | None:
     """The sign-in rows of `app_state` in the database as it is now: the
-    stored password, the setup state, and the stored MCP token (#382). None
+    stored password, the setup state, what ended earlier sign-ins, and the
+    stored MCP token (#382). None
     when there are none to keep: no database, or one without `app_state`.
     Raises Unchanged while the database is in use, and Unreadable when it
     can't be read: neither may pass for "has none", or a restore would bring back the
@@ -430,23 +432,29 @@ def _carry(conn: sqlite3.Connection, live: dict[str, str],
     password) has no sign-in state to keep: the backup's stays, or the
     restored database would have neither a password nor setup mode. The MCP
     token is kept even when there is none, which removes the backup's: a
-    token that the operator revoked stays revoked. With `prefer_backup`, the
+    token that the operator revoked stays revoked. The live session cutoffs
+    go with the live password or setup mode, so a sign-in that ended stays
+    ended. With neither, the env file may set the sign-in: a live cutoff
+    replaces the backup's, and no other goes. With `prefer_backup`, the
     MCP token is the backup's, or none if it has none. Returns the notes."""
     notes: list[str] = []
     groups = [] if prefer_backup else [MCP_KEYS]
+    cutoffs = tuple(k for k in CUTOFF_KEYS if k in live)
     if live.get(access.HASH_KEY) or access.CODE_KEY in live:
-        groups.append(SIGNIN_KEYS)
+        groups.append(SIGNIN_KEYS + CUTOFF_KEYS)
         if live.get(access.HASH_KEY):
             notes.append("kept the live password")
         else:
             notes.append(f"kept the live setup mode ({SETUP_NEXT})")
     elif prefer_backup:
+        groups.append(cutoffs)
         notes.append("the live database has none either, so " + (
             f"kept the backup's setup mode ({SETUP_NEXT})"
             if access.CODE_KEY in _signin_rows(conn) else
             "sign-in stays as it was: what the env file sets, or off. "
             "`patchbay access set-password` sets a password"))
     else:
+        groups.append(cutoffs)
         notes.append("the live database has no password and is not in setup mode, "
                      "so the password and setup state are the backup's")
     for keys in groups:
@@ -470,9 +478,9 @@ def _no_live_state(conn: sqlite3.Connection, unreadable: bool) -> list[str]:
     why = ("the live database can't be read" if unreadable
            else "there is no live database, or it has no sign-in table")
     rows = _signin_rows(conn)
-    if not rows.get(access.HASH_KEY) and access.CODE_KEY not in rows and (
-            not access.env_mode(environment()) if unreadable else _first_run_of_a_stack()):
-        access.mark_setup(conn)
+    if not rows.get(access.HASH_KEY) and (access.CODE_KEY in rows or (
+            not access.env_mode(environment()) if unreadable else _first_run_of_a_stack())):
+        access.mark_setup(conn)     # leaves a row that is there
         return [f"{why}, and the backup has no password, so patchbay is in setup mode "
                 f"({SETUP_NEXT})"]
     return [f"{why}, so the sign-in state is the backup's"]
@@ -631,7 +639,7 @@ def restore(backup_path: str, db_path: str, *, keep_signin: bool = False,
     before writing.
 
     With `keep_signin` (`patchbay restore` does, #382), the database keeps its
-    own password, setup state, and MCP token instead of the backup's: they go
+    own password, setup state, session cutoffs, and MCP token instead of the backup's: they go
     over the backup's in a staged copy (`_stage`), which then goes in as the
     backup would, so the database never holds the backup's password. With no
     database, or none with `app_state`, there is nothing to keep and the
