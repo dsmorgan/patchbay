@@ -77,7 +77,7 @@ open instead. It refuses a backup from before `release.FLOOR`, which no
 start of this release could use, and says how to restore it (#441). Run
 twice, `--pre-upgrade` changes nothing while the database is as the first run
 left it (`.restored`), rather than go back one more upgrade. The command keeps the live database's sign-in state, unless told to
-take the backup's (#382): `restore` with `keep_signin`.
+take the backup's (#382): `restore` with `keep_signin`, and `prefer_backup`.
 
 The backups and the marker are a contract between releases, since an earlier
 or a later release may run `patchbay restore` (#328) or find the marker, so
@@ -355,11 +355,17 @@ def _clear_marker(db_path: str) -> None:
 SIGNIN_KEYS = (access.HASH_KEY, access.SET_KEY, access.CODE_KEY)
 MCP_KEYS = (mcp_token.HASH_KEY, mcp_token.CREATED_KEY)
 STAGING_SUFFIX = ".restore-staging"     # the backup with the live sign-in rows (#382)
+SETUP_NEXT = ("the next start asks for a new password at /setup, with a new code from the log, "
+              "unless the env file sets the sign-in")
 LAST_BLIND = (0, 35, 0)     # the last release whose reuse ignores "signin_kept"
 
 
 class Unchanged(OSError):
     """A restore stopped before it wrote anything to the database."""
+
+
+class Unreadable(Unchanged):
+    """The live database can't be read, so its sign-in state isn't known."""
 
 
 class Restored(NamedTuple):
@@ -380,8 +386,8 @@ def _live_signin(db_path: str) -> dict[str, str] | None:
     """The sign-in rows of `app_state` in the database as it is now: the
     stored password, the setup state, and the stored MCP token (#382). None
     when there are none to keep: no database, or one without `app_state`.
-    Raises Unchanged while the database is in use or when it can't be read:
-    neither may pass for "has none", or a restore would bring back the
+    Raises Unchanged while the database is in use, and Unreadable when it
+    can't be read: neither may pass for "has none", or a restore would bring back the
     backup's password in place of a live one that it couldn't see."""
     if not os.path.exists(db_path):
         return None
@@ -396,29 +402,50 @@ def _live_signin(db_path: str) -> dict[str, str] | None:
             raise Unchanged(f"the database is in use ({e})") from e
         if "no such table" in str(e):
             return None
-        raise Unchanged(
+        raise Unreadable(
             f"the database can't be read ({e}), so its password, setup state, and "
             f"MCP token can't be kept. To take the backup's instead, run the "
             f"restore again with --with-backup-signin, then set a new password "
             f"with `patchbay access set-password` and create a new MCP token if "
-            f"the backup's may be one that you replaced") from e
+            f"the backup's may be one that you replaced. If the backup has no "
+            f"password, the next start asks for a new one at /setup") from e
 
 
-def _carry(conn: sqlite3.Connection, live: dict[str, str]) -> list[str]:
+def _has_password(backup_path: str) -> bool:
+    """Whether the backup holds a password. One whose install kept it in the
+    env file, ran with sign-in off, or was in setup mode has none."""
+    try:
+        with contextlib.closing(readonly.connect(backup_path, 30)) as conn:
+            return bool(_signin_rows(conn).get(access.HASH_KEY))
+    except sqlite3.Error as e:
+        if "no such table" in str(e):
+            return False
+        raise Unchanged(f"can't read the sign-in state of {backup_path} ({e})") from e
+
+
+def _carry(conn: sqlite3.Connection, live: dict[str, str],
+           prefer_backup: bool = False) -> list[str]:
     """Write the live sign-in rows over the backup's, in `conn`. A live
     database with no password and no setup row (one that predates the stored
     password) has no sign-in state to keep: the backup's stays, or the
     restored database would have neither a password nor setup mode. The MCP
     token is kept even when there is none, which removes the backup's: a
-    token that the operator revoked stays revoked. Returns the notes."""
+    token that the operator revoked stays revoked. With `prefer_backup`, the
+    MCP token is the backup's, or none if it has none. Returns the notes."""
     notes: list[str] = []
-    groups = [MCP_KEYS]
+    groups = [] if prefer_backup else [MCP_KEYS]
     if live.get(access.HASH_KEY) or access.CODE_KEY in live:
         groups.append(SIGNIN_KEYS)
         if live.get(access.HASH_KEY):
             notes.append("kept the live password")
         else:
-            notes.append("kept the live setup mode (the next start shows a new setup code)")
+            notes.append(f"kept the live setup mode ({SETUP_NEXT})")
+    elif prefer_backup:
+        notes.append("the live database has none either, so " + (
+            f"kept the backup's setup mode ({SETUP_NEXT})"
+            if access.CODE_KEY in _signin_rows(conn) else
+            "sign-in stays as it was: what the env file sets, or off. "
+            "`patchbay access set-password` sets a password"))
     else:
         notes.append("the live database has no password and is not in setup mode, "
                      "so the password and setup state are the backup's")
@@ -426,9 +453,29 @@ def _carry(conn: sqlite3.Connection, live: dict[str, str]) -> list[str]:
         conn.execute(f"DELETE FROM app_state WHERE key IN ({','.join('?' * len(keys))})", keys)
         conn.executemany("INSERT INTO app_state (key, value) VALUES (?, ?)",
                          [(k, live[k]) for k in keys if k in live])
-    notes.append("kept the live MCP token" if live.get(mcp_token.HASH_KEY)
-                 else "the live database has no MCP token, so the restored one has none")
+    if not prefer_backup:
+        notes.append("kept the live MCP token" if live.get(mcp_token.HASH_KEY)
+                     else "the live database has no MCP token, so the restored one has none")
     return notes
+
+
+def _no_live_state(conn: sqlite3.Connection, unreadable: bool) -> list[str]:
+    """The sign-in state in `conn`, the backup's copy, when there is no live
+    one to go by. A backup with no password must not open an install that
+    would have asked for one. With no live database, the next start would
+    have made one, so setup mode is on where that start turns it on. One that
+    can't be read may have held a password: setup mode, unless the env file
+    sets the mode. Returns the notes."""
+    from .config import environment
+    why = ("the live database can't be read" if unreadable
+           else "there is no live database, or it has no sign-in table")
+    rows = _signin_rows(conn)
+    if not rows.get(access.HASH_KEY) and access.CODE_KEY not in rows and (
+            not access.env_mode(environment()) if unreadable else _first_run_of_a_stack()):
+        access.mark_setup(conn)
+        return [f"{why}, and the backup has no password, so patchbay is in setup mode "
+                f"({SETUP_NEXT})"]
+    return [f"{why}, so the sign-in state is the backup's"]
 
 
 def _scratch(db_path: str) -> set[str]:
@@ -445,7 +492,8 @@ def _drop_staging(staging: str) -> None:
             os.remove(staging + suffix)
 
 
-def _stage(backup_path: str, staging: str, db_path: str) -> Restored:
+def _stage(backup_path: str, staging: str, db_path: str,
+           prefer_backup: bool = False) -> Restored:
     """Copy the backup to `staging`, a new file of mode 600 beside the
     database, and write the live sign-in rows (`_live_signin`) over the
     backup's there, so the copy into the database carries both in one
@@ -475,19 +523,28 @@ def _stage(backup_path: str, staging: str, db_path: str) -> Restored:
     except (OSError, sqlite3.Error) as e:
         raise Unchanged(f"can't copy {backup_path} to {staging} to keep the live "
                         f"sign-in state ({e})") from e
-    live = _live_signin(db_path)    # raises Unchanged
-    if live is None:
-        return Restored(["there is no live database, or it has no sign-in table, "
-                         "so the sign-in state is the backup's"])
+    live, unreadable = None, False
+    try:
+        live = _live_signin(db_path)    # raises Unchanged
+    except Unreadable:
+        if not prefer_backup:
+            raise
+        unreadable = True
     try:
         with contextlib.closing(sqlite3.connect(staging)) as staged:
             staged.execute("PRAGMA trusted_schema = OFF")
             before = _signin_rows(staged)
-            notes = _carry(staged, live)
+            notes = (_no_live_state(staged, unreadable) if live is None
+                     else _carry(staged, live, prefer_backup))
             staged.commit()
+            if prefer_backup:
+                if live is not None:
+                    notes.insert(0, "the backup has no password")
+                notes.append("took the backup's MCP token" if before.get(mcp_token.HASH_KEY)
+                             else "the backup has no MCP token, so the restored one has none")
             return Restored(notes, _signin_rows(staged) != before)
     except sqlite3.Error as e:
-        raise Unchanged(f"can't write the live sign-in state into {staging} ({e})") from e
+        raise Unchanged(f"can't write the sign-in state into {staging} ({e})") from e
 
 
 def _restore_live(backup_path: str, db_path: str) -> None:
@@ -560,7 +617,8 @@ def _opens(db_path: str) -> bool:
     return True
 
 
-def restore(backup_path: str, db_path: str, *, keep_signin: bool = False) -> Restored:
+def restore(backup_path: str, db_path: str, *, keep_signin: bool = False,
+            prefer_backup: bool = False) -> Restored:
     """Put the backup back into the database, mode 600, and remove the
     marker of an unfinished migration, which would otherwise restore its own
     backup over this one at the next start. The backup stays.
@@ -577,20 +635,28 @@ def restore(backup_path: str, db_path: str, *, keep_signin: bool = False) -> Res
     over the backup's in a staged copy (`_stage`), which then goes in as the
     backup would, so the database never holds the backup's password. With no
     database, or none with `app_state`, there is nothing to keep and the
-    backup's stays. A database that can't be read stops the restore (it
-    raises Unchanged): its sign-in state may be newer than the backup's."""
+    backup's stays, or setup mode if it has no password (`_no_live_state`). A
+    database that can't be read stops the restore (it raises Unchanged): its
+    sign-in state may be newer than the backup's.
+
+    With `prefer_backup` as well (`--with-backup-signin`), a backup that holds
+    a password goes in as it is. One that holds none can't sign anyone in, so
+    the live password or setup mode stays; the MCP token is the backup's."""
     db_path = os.path.abspath(db_path)
     if not os.path.isfile(backup_path):
         raise FileNotFoundError(f"no backup at {backup_path}")
     done = Restored([])
     source, staging = backup_path, None
     try:
-        if keep_signin and not os.path.exists(db_path):
-            done = Restored(["there is no live database, so the sign-in state is the "
-                             "backup's"])
+        if keep_signin and (prefer_backup or not os.path.exists(db_path)) \
+                and _has_password(backup_path):
+            done = Restored(["took the backup's (--with-backup-signin): its password, setup "
+                             "state, and MCP token, which may be older than the live ones"
+                             if prefer_backup else
+                             "there is no live database, so the sign-in state is the backup's"])
         elif keep_signin:
             staging = db_path + STAGING_SUFFIX
-            done = _stage(backup_path, staging, db_path)
+            done = _stage(backup_path, staging, db_path, prefer_backup)
             source = staging
         # decided by the database alone, before the copy: an error that comes
         # from the backup (a read-only folder, say) must never swap the file,
@@ -1246,12 +1312,8 @@ def _left_open(db_path: str) -> bool:
 
 
 def _say_signin(notes: list[str], with_backup_signin: bool) -> None:
-    if with_backup_signin:
-        print("sign-in state: took the backup's (--with-backup-signin): its password, "
-              "setup state, and MCP token, which may be older than the live ones")
-    else:
-        print("sign-in state: " + "; ".join(notes) + ". "
-              "`--with-backup-signin` takes the backup's instead")
+    print("sign-in state: " + "; ".join(notes)
+          + ("" if with_backup_signin else ". `--with-backup-signin` takes the backup's instead"))
 
 
 def _settle(db_path: str, *, end_wizard: bool) -> None:
@@ -1276,7 +1338,8 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
                 with_backup_signin: bool = False) -> int:
     """`patchbay restore`: put `file`, or the newest pre-upgrade backup, back
     as the database. Returns the exit status. By default the database keeps
-    its own sign-in state (#382); `with_backup_signin` takes the backup's.
+    its own sign-in state (#382); `with_backup_signin` takes the backup's,
+    except that a backup without a password leaves the live one.
     See the module doc."""
     what = "restore"
     done = Restored([])
@@ -1346,7 +1409,8 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
         try:
             with _locked(directory, what, 30.0, ceiling=30.0):
                 try:
-                    done = restore(backup, db_path, keep_signin=not with_backup_signin)
+                    done = restore(backup, db_path, keep_signin=True,
+                                   prefer_backup=with_backup_signin)
                 except Unchanged as e:
                     return _fail(what, f"{e}. Nothing was changed.")
                 except (OSError, sqlite3.Error) as e:
