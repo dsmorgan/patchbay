@@ -2168,7 +2168,8 @@ tunnel network of /30 or smaller, so patchbay can't show that tunnel. For a fire
 is the client of such a server, it can.
 
 pfSense gives patchbay only IPv4 addresses of clients: the REST API has no NDP (IPv6
-neighbor) table. patchbay doesn't read its routes, NAT, or firewall rules.
+neighbor) table. patchbay doesn't read its routing table, NAT, or firewall rules. It knows
+only the default routes, from the default gateway setting.
 
 ## Operator declarations
 
