@@ -4122,6 +4122,17 @@ def test_oxidized_without_a_vlan_to_report_prunes_none(conn, clean_env, monkeypa
 
 # --- VPN tunnels (#42) -------------------------------------------------------
 
+@pytest.mark.parametrize("name, stripped", [
+    ("apiKey", True), ("securityKey", True), ("wpaKey", True), ("securityKeyId", True),
+    ("apikey", True), ("authkey", True), ("inform_authkey", True), ("APIKEY", True),
+    ("keyboard", False), ("monkey", False), ("smartKeyboard", False), ("keepalive", False),
+])
+def test_scrub_payload_strips_key_names_written_as_one_word(name, stripped):
+    from patchbay.db import _scrub_payload
+    assert _scrub_payload({"site": [{name: "value"}]}) == {
+        "site": [{name: "<stripped>" if stripped else "value"}]}
+
+
 def test_scrub_payload_strips_hyphenated_key_fields(conn):
     from patchbay.db import _scrub_payload
     out = _scrub_payload({"public-key": "AAA", "preshared-key": "BBB",
