@@ -71,6 +71,7 @@ PATHS = {
              r"|/openapi/v1/[^/]+/sites/[^/]+/wireless-network/(?:wlans|ssids(?:/[^/]+)?)"
              r"|/openapi/v1/[^/]+/sites/[^/]+/switches/(?:es/)?[^/]+/"
              r"(?:lldp-neighbors|network-overview|general-config)"
+             r"|/openapi/v2/[^/]+/sites/[^/]+/topology/devices/[^/]+/clients"
              r"|/openapi/v2/[^/]+/sites/[^/]+/devices/[^/]+/device-link-topology"
              r"|/openapi/v1/[^/]+/sites/[^/]+/aps/[^/]+/"
              r"(?:wired-uplink|wired-downlink|general-config|radio-config|vlan|port-vlans)",
@@ -152,6 +153,8 @@ def _answer(name: str, request: httpx.Request) -> httpx.Response:
                           "portStatus": {"linkStatus": 1, "linkSpeed": 3,
                                          "tx": 100, "rx": 200},
                           "disable": False}])
+        if "/topology/devices/" in path and path.endswith("/clients"):
+            return httpx.Response(200, json={"errorCode": 0, "result": []})
         if path.endswith("/clients"):
             return grid([{"mac": "02-00-00-00-00-03", "name": "client1",
                           "hostName": "client1", "ip": "192.0.2.20",
