@@ -103,14 +103,18 @@
     {{ ui.ricon("gateway") }}
     <div class="name"><span class="gwname"><span class="dot {{ state }}" title="{{ g.status or 'unknown' }}"></span>{{ g.name }}</span>
       {%- if on %} <span class="on">on <a href="/device/{{ on | urlencode }}">{{ on }}</a></span>{% endif %}</div>
-    <div class="sub"{% if state == 'unmonitored' %} title="{{ "The firewall doesn't monitor this gateway, so patchbay can't tell whether it's up" }}"{% endif %}><span class="mono">{{ g.address or '?' }}</span>
-      {%- if state == "unmonitored" %} · <span>not monitored</span>
-      {%- elif state == "down" or (state == "unknown" and (g.status or "") | lower not in ("online", "up")) %} · <span>{{ (g.status or "unknown") | lower }}</span>
-      {%- elif not (g.delay or g.loss) %} · <span>up</span>
+    {# the separator goes between the parts that there are: a row can lack its
+       address #}
+    {% set sep = joiner(" · ") %}
+    <div class="sub"{% if state == 'unmonitored' %} title="{{ "The firewall doesn't monitor this gateway, so patchbay can't tell whether it's up" }}"{% endif %}>
+      {%- if g.address %}{{ sep() }}<span class="mono">{{ g.address }}</span>{% endif %}
+      {%- if state == "unmonitored" %}{{ sep() }}<span>not monitored</span>
+      {%- elif state == "down" or (state == "unknown" and (g.status or "") | lower not in ("online", "up")) %}{{ sep() }}<span>{{ (g.status or "unknown") | lower }}</span>
+      {%- elif not (g.delay or g.loss) %}{{ sep() }}<span>up</span>
       {%- endif %}
       {%- if state in ("up", "unknown") %}
-        {%- if g.delay %} · <span class="reading" title="delay">{{ g.delay | reading("ms") }}<span class="sr"> delay</span></span>{% endif %}
-        {%- if g.loss %} · <span class="reading{{ ' over' if g.over }}"{% if g.over %} title="loss over the {{ g.over }} % threshold"{% endif %}>{{ g.loss | reading("%") }} loss{% if g.over %}<span class="sr">, over the {{ g.over }} % threshold</span>{% endif %}</span>{% endif %}
+        {%- if g.delay %}{{ sep() }}<span class="reading" title="delay">{{ g.delay | reading("ms") }}<span class="sr"> delay</span></span>{% endif %}
+        {%- if g.loss %}{{ sep() }}<span class="reading{{ ' over' if g.over }}"{% if g.over %} title="loss over the {{ g.over }} % threshold"{% endif %}>{{ g.loss | reading("%") }} loss{% if g.over %}<span class="sr">, over the {{ g.over }} % threshold</span>{% endif %}</span>{% endif %}
       {%- endif %}</div>
   </div>
   {% endfor %}

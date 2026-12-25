@@ -4041,7 +4041,7 @@ def test_overview_says_a_gateway_isnt_monitored(clean_env, tmp_path, client):
     cards = _cards(client.get("/").text)
     assert cards == {
         "WAN_GW": ("unmonitored", "192.0.2.254 · not monitored", None),
-        "WAN2_GW": ("down", "? · offline", None)}
+        "WAN2_GW": ("down", "offline", None)}
 
 
 def _cards(html):
@@ -4105,9 +4105,9 @@ def test_a_gateway_with_bare_numbers_or_another_status(clean_env, tmp_path, clie
               ("B_GW", None, "Packetloss", "12.0 %", "9.0 ms"), ("C_GW", None, "up")).close()
     html = client.get("/").text
     cards = _cards(html)
-    assert cards["A_GW"][1] == "? · 12.3 ms · 0.0 % loss"
-    assert cards["B_GW"] == ("unknown", "? · packetloss · 9.0 ms · 12.0 % loss", "fw1")
-    assert cards["C_GW"][1] == "? · up"
+    assert cards["A_GW"][1] == "12.3 ms · 0.0 % loss"
+    assert cards["B_GW"] == ("unknown", "packetloss · 9.0 ms · 12.0 % loss", "fw1")
+    assert cards["C_GW"][1] == "up"
     assert _rail(html)["/#gateways"][0] == "3 gateways 2 up 0 down 1 other"
     assert _worst(html)["/#gateways"] == ("stale", 1)
 
@@ -4186,7 +4186,7 @@ def test_a_lossy_gateway_is_amber_everywhere(clean_env, tmp_path, client):
                      ("C_GW", None, "not monitored"), ("D_GW", None, "Offline"))
     html = client.get("/").text
     assert list(_cards(html)) == ["D_GW", "B_GW", "C_GW", "A_GW"]
-    assert _cards(html)["B_GW"] == ("unknown", "? · 9 ms · 12.0 % loss", "fw1")
+    assert _cards(html)["B_GW"] == ("unknown", "9 ms · 12.0 % loss", "fw1")
     assert ('<span class="reading over" title="loss over the 5 % threshold">12.0 % loss'
             '<span class="sr">, over the 5 % threshold</span>') in html
     assert _rail(html)["/#gateways"][0] == "4 gateways 1 up 1 down 1 not monitored 1 other"
@@ -4745,3 +4745,40 @@ def test_patchpanel_marks_a_port_no_source_reports(clean_env, tmp_path, client):
     body = client.get("/patchpanel").text
     row = body.split('id="p3"')[1].split("</tr>")[0]
     assert "not seen" in row and "dot stale" in row
+
+
+def test_pfsense_vpn_and_unmonitored_gateways_show_and_count(clean_env, tmp_path, client,
+                                                             monkeypatch):
+    """#767, #768: pfSense saves every gateway, a tunnel's too. One that it
+    doesn't monitor and has no address for reads "not monitored" alone."""
+    from patchbay.collectors.pfsense import PfsenseCollector
+    from tests.test_collectors import PfClient, PfResponse, _pf_settings
+
+    def gw(name, status, reading, monitorip):
+        return {"name": name, "srcip": "203.0.113.9", "monitorip": monitorip, "status": status,
+                "loss": reading, "delay": reading, "stddev": reading, "substatus": "none"}
+
+    class Gateways(PfClient):
+        def get(self, url, **kw):
+            if url.endswith("status/gateways"):
+                return PfResponse([gw("WAN_DHCP", "online", 0.0, "203.0.113.1"),
+                                   gw("WG_HOME_VPNV4", "down", 100.0, "192.0.2.77"),
+                                   gw("OVPN_SITE_VPNV4", "online", None, "none")])
+            return super().get(url, **kw)
+
+    path = str(tmp_path / "test.db")
+    seed(path)
+    monkeypatch.setattr(httpx, "Client", Gateways)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    PfsenseCollector().collect(_pf_settings(clean_env), conn)
+    conn.commit()
+    device, = conn.execute("SELECT name FROM devices WHERE source = 'pfsense'").fetchone()
+    conn.close()
+
+    html = client.get("/").text
+    cards = _cards(html)
+    assert list(cards) == ["WG_HOME_VPNV4", "OVPN_SITE_VPNV4", "WAN_DHCP"]
+    assert cards["WG_HOME_VPNV4"][:2] == ("down", "192.0.2.77 · down")
+    assert cards["OVPN_SITE_VPNV4"] == ("unmonitored", "not monitored", device)
+    assert _rail(html)["/#gateways"][0] == "3 gateways 1 up 1 down 1 not monitored"
