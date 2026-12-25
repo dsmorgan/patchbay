@@ -1021,6 +1021,18 @@ def test_a_name_that_an_alias_resolves_is_the_same_device(conn, clock):
     assert db.retire_interfaces(conn, source="mine", device="old-name", keep=["eth0"]) == ["eth1"]
 
 
+def test_an_alias_that_is_a_device_of_its_own_keeps_its_ports(conn, clock):
+    for name in ("a", "b"):
+        report(conn, "mine", name, ["eth0", "eth1"])
+    nm.normalize(conn, seed_aliases={"a": "b"})
+    assert conn.execute("SELECT COUNT(*) FROM devices WHERE name IN ('a', 'b')").fetchone()[0] == 2
+    assert db.retire_interfaces(conn, source="mine", device="a", keep=None) == []
+    assert db.retire_interfaces(conn, source="mine", device="b", keep=["eth0"]) == ["eth1"]
+    assert [r[0] for r in conn.execute(
+        "SELECT i.name FROM interfaces i JOIN devices d ON d.id = i.device_id "
+        "WHERE d.name = 'a' ORDER BY i.name")] == ["eth0", "eth1"]
+
+
 def test_a_sources_port_lists_go_with_it(conn, clock):
     report(conn, "mine", "host1", ["eth0"])
     report(conn, "mine", "host2", ["eth0"])

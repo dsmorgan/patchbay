@@ -3328,11 +3328,11 @@ def retire_interfaces(conn: sqlite3.Connection, *, source: str, device: str,
         devices = list(dict.fromkeys((device, canonical_name(device))))
         start = re.compile(re.escape(prefix) + (r"(?!\d)" if prefix[-1].isdigit() else ""))
     else:
-        # every record that normalize takes for this device, however spelled
-        namer = functools.cache(_namer(conn))
-        mine = namer(device)
+        # every record that normalize merges into this device. No aliases: the
+        # other name can be a stored device of its own
+        mine = canonical_name(device)
         devices = [r[0] for r in conn.execute("SELECT name FROM devices").fetchall()
-                   if mine & namer(r[0])]
+                   if r[0].strip().lower().startswith(mine) and canonical_name(r[0]) == mine]
     ports = [(dev, r) for dev in devices for r in conn.execute(
         "SELECT i.id, i.name, i.librenms_seen, i.others_seen FROM interfaces i "
         "JOIN devices d ON d.id = i.device_id WHERE d.name = ?", (dev,)).fetchall()]
