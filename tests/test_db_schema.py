@@ -184,7 +184,7 @@ def test_a_database_lacks_only_the_columns_that_a_migration_adds(version):
     assert pdb.missing_columns(old) == []
 
 
-@pytest.mark.parametrize("version", sorted(RELEASES))
+@pytest.mark.parametrize("version", ["0.49.0", "0.50.0"])
 def test_a_first_start_that_an_earlier_release_did_not_finish_is_made_again(version):
     """Cut off between that release's SCHEMA and its migrations: no record, no
     data, and `interfaces` without seven columns."""

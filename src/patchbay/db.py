@@ -370,8 +370,8 @@ CREATE TABLE IF NOT EXISTS vnic_vlans (
 -- source's, and the normalizer's merging never moves it. `uptime_s` is
 -- what the source reported, as of `as_of` (when the source read it, which
 -- a frozen figure doesn't move); `booted_at` its boot time, epoch seconds;
--- `seen_at` when patchbay last polled it. Derived data only: init drops and
--- recreates a table of another shape. Read through boot_info.
+-- `seen_at` when patchbay last polled it. Derived data only. Read through
+-- boot_info.
 CREATE TABLE IF NOT EXISTS device_boot (
     device TEXT NOT NULL,
     source TEXT NOT NULL,
@@ -1019,15 +1019,12 @@ def _log_reboot(conn: sqlite3.Connection, device: str, boot: float, ts: float) -
 def boot_info(conn: sqlite3.Connection, name: str) -> dict | None:
     """The freshest boot time any source reported for the device `name`
     (under that name or an alias of it): {"booted_at", "source"}, or None
-    when none did, or the database predates the table. The caller says
-    whether the device is live: a down device's figure is its last."""
-    try:
-        r = conn.execute(
-            "SELECT booted_at, source FROM device_boot WHERE device = ? "
-            "OR device IN (SELECT alias FROM aliases WHERE canonical = ?) "
-            "ORDER BY seen_at DESC LIMIT 1", (name, name)).fetchone()
-    except sqlite3.OperationalError:
-        return None
+    when none did. The caller says whether the device is live: a down
+    device's figure is its last."""
+    r = conn.execute(
+        "SELECT booted_at, source FROM device_boot WHERE device = ? "
+        "OR device IN (SELECT alias FROM aliases WHERE canonical = ?) "
+        "ORDER BY seen_at DESC LIMIT 1", (name, name)).fetchone()
     return None if r is None else {"booted_at": r["booted_at"], "source": r["source"]}
 
 

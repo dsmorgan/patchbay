@@ -69,7 +69,9 @@ def test_what_0_49_0_stored_on_ops_stays_as_it_was(tmp_path, monkeypatch):
     nothing = type("Settings", (), {"update_check": False})()
     before = titles(path, nothing)
     start(path, "0.52.0", monkeypatch)
-    assert titles(path, nothing) == before and "Modes" in before
+    crossed = {n["title"] for n in un.load()}       # the upgrade adds its own
+    after = titles(path, nothing)
+    assert [t for t in after if t not in crossed] == before and "Modes" in before
     assert "update_check_on" not in before and "opnsense_source" not in before
     with db.connect(path) as conn:
         for item in review.active(conn):

@@ -130,7 +130,7 @@ def _parse(raw: str | None) -> State | None:
 
 def read(conn: sqlite3.Connection) -> State | None:
     """The wizard's state, or None when this install isn't offered it. The
-    table may be missing (a database from before app_state)."""
+    table may be missing (a new database)."""
     try:
         row = conn.execute("SELECT value FROM app_state WHERE key = ?", (KEY,)).fetchone()
     except sqlite3.OperationalError as e:
