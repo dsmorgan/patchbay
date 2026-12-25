@@ -32,6 +32,7 @@ class _FakeClient:
     clients_override: list | None = None
     port_names: dict[int, str] = {}
     topology: list | None = None
+    site_topology: dict | None = None
     device_topology_clients: dict[str, list] = {}
     network_overview: list | None = None
     extra_devices: list = []
@@ -106,6 +107,10 @@ class _FakeClient:
         if "/topology/devices/" in path and path.endswith("/clients"):
             mac = path.rsplit("/", 2)[-2]
             return envelope(cls.device_topology_clients.get(mac, []))
+        if path.endswith("/topology"):
+            if cls.site_topology is not None:
+                return envelope(cls.site_topology)
+            return envelope({"topologyNodes": [], "topologyEdges": []})
         if path.endswith("/clients"):
             if cls.clients_override is not None:
                 return envelope(cls.clients_override)
@@ -261,6 +266,7 @@ def test_omada_topology_clients_are_authoritative_and_wired_switch_not_placed(
         }],
     })
     _collect(conn, clean_env, monkeypatch)
+    assert any(c.endswith("/sites/site-1/topology") for c in _FakeClient.calls)
     assert any(c.endswith(
         "/sites/site-1/topology/devices/02-00-00-00-00-01/clients")
         for c in _FakeClient.calls)
@@ -282,6 +288,35 @@ def test_omada_topology_clients_are_authoritative_and_wired_switch_not_placed(
            for r in conn.execute("SELECT * FROM fdb WHERE source = 'omada'")}
     assert ("sw-rack", "Port3", "02:00:00:00:00:11", 100) in fdb
     assert ("ap-office", "eth0.3", "02:00:00:00:00:12", 1) in fdb
+
+
+def test_omada_site_topology_materializes_stp_bridge_and_links(
+        conn, clean_env, monkeypatch):
+    bridge = "30bce4e0acec4f8786c21079e2a5d289"
+    monkeypatch.setattr(_FakeClient, "site_topology", {
+        "topologyNodes": [
+            {"type": "other", "name": bridge, "mac": bridge},
+            {"type": "ap", "name": "ap-office", "mac": "02-00-00-00-00-01"},
+            {"type": "other", "name": "OPNsense", "mac": "1C-86-0B-2C-D5-B4"},
+        ],
+        "topologyEdges": [
+            {"upLinkMac": bridge, "downLinkMac": "02-00-00-00-00-01"},
+            {"upLinkMac": "02-00-00-00-00-01", "downLinkMac": "1C-86-0B-2C-D5-B4"},
+        ],
+    })
+    _collect(conn, clean_env, monkeypatch)
+    _collect(conn, clean_env, monkeypatch)
+    dev = conn.execute("SELECT * FROM devices WHERE name = ?", (bridge,)).fetchone()
+    assert dev is not None
+    assert dev["role"] == "unmanaged-switch"
+    assert dev["source"] == "omada"
+    assert dev["model"] == "omada STP bridge"
+    links = {(r["a_device"], r["a_interface"], r["b_device"], r["b_interface"],
+              r["source"]) for r in conn.execute("SELECT * FROM links")}
+    assert (bridge, "?", "ap-office", "eth0.1", "omada") in links
+    assert not any("1c:86:0b:2c:d5:b4" in str(link).lower() for link in links)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM devices WHERE lower(name) LIKE '1c%'").fetchone()[0] == 0
 
 
 def test_omada_config_revisions_redact_and_are_stable(conn, clean_env, monkeypatch):
