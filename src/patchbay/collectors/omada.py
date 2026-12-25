@@ -11,7 +11,11 @@ Devices (EAPs, switches, gateways) land as patchbay devices; switch ports
 and AP wired uplinks as interfaces with rates from cumulative counters;
 LLDP neighbors and controller topology as links; clients as endpoints,
 address sightings, and (wired) fdb rows; LAN networks/profiles and the ES
-switch's authoritative network overview as VLAN membership. Read-only:
+switch's authoritative network overview as VLAN membership. Per-device
+topology client lists are authoritative for host placement (switch port,
+AP/SSID); /clients supplies identity, IP and wired-AP port labels. Wired
+switch clients are written as identity + fdb only so normalize places
+them. Read-only:
 the only POSTs are the token exchange and, when used, read-only query
 endpoints. Config history is composed from controller intent GETs into
 normalized, redacted JSON documents in ``config_revisions``.
@@ -785,6 +789,8 @@ class OmadaCollector:
                     continue
                 dtype = device.get("type")
                 entry: dict[str, Any] = {}
+                entry["topology_clients"] = api.try_list(api._site(
+                    2, f"topology/devices/{quote(str(mac), safe='')}/clients"))
                 if dtype == "switch":
                     prefix = "switches/es" if device.get("subtype") == "es" else "switches"
                     entry["lldp"] = api.try_grid(api._site(
@@ -911,6 +917,10 @@ class OmadaCollector:
 
         ap_by_mac: dict[str, dict] = {}
         sw_by_mac: dict[str, dict] = {}
+        switch_names = {canonical_name(_client_name(d))
+                        for d in devices if d.get("type") == "switch"}
+        ap_names = {canonical_name(_client_name(d))
+                    for d in devices if d.get("type") == "ap"}
         for device in devices:
             if device.get("mac"):
                 mac_to_name[_mac(device["mac"])] = _client_name(device)
@@ -939,6 +949,49 @@ class OmadaCollector:
                 ctx = _ap_port_context(device, existing)
                 ap_ctx_by_mac[dmac] = ctx
                 ap_ctx_by_name[canonical_name(_client_name(device))] = ctx
+
+        # per-device topology clients: authoritative placement for hosts that
+        # a device reports, while /clients supplies identity, IP and port labels
+        topology_placements: dict[str, dict[str, Any]] = {}
+        for device in devices:
+            dtype = device.get("type")
+            if dtype not in ("switch", "ap") or not device.get("mac"):
+                continue
+            fetched = device_fetched.get(str(device.get("mac")), {})
+            rows = fetched.get("topology_clients")
+            if not isinstance(rows, list):
+                continue
+            dev_mac = _mac(device.get("mac"))
+            dev_name = _client_name(device)
+            actx = ap_ctx_by_mac.get(dev_mac) if dtype == "ap" else None
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                cmac = _mac(row.get("mac"))
+                if not cmac:
+                    continue
+                wireless = bool(row.get("wireless"))
+                interface = None
+                if dtype == "switch":
+                    info = row.get("upSwitchInfo")
+                    port = (((info or {}).get("port") or {}).get("port")
+                            if isinstance(info, dict) else None)
+                    try:
+                        pnum = int(port)
+                    except (TypeError, ValueError):
+                        pnum = None
+                    if pnum is not None:
+                        interface = port_name_by_num.get((dev_mac, pnum),
+                                                         f"Port{pnum}")
+                elif wireless:
+                    ap_info = row.get("upApInfo")
+                    if isinstance(ap_info, dict):
+                        interface = ap_info.get("ssid") or None
+                topology_placements[cmac] = {
+                    "device": dev_name, "interface": interface,
+                    "device_mac": dev_mac, "device_type": dtype,
+                    "wireless": wireless, "ap_ctx": actx,
+                }
 
         port_vlan_rows: list[tuple[str, str, int, int]] = []
         device_vlan_rows: list[tuple[str, int]] = []
@@ -1372,6 +1425,7 @@ class OmadaCollector:
         # clients -> endpoints, sightings, fdb
         fdb_rows: list[tuple[str, str, str, int]] = []
         sightings: list[tuple] = []
+        on_ap_macs: list[str] = []
         n_clients = 0
         for client in clients:
             mac = _mac(client.get("mac"))
@@ -1418,22 +1472,53 @@ class OmadaCollector:
                                               or actx["uplink"])
                     else:
                         interface_attached = label
-            db.upsert_endpoint(
-                conn, mac=mac, source=NAME, ip=client.get("ip") or None,
-                hostname=client.get("name") or client.get("hostName") or None,
-                device=device_attached, interface=interface_attached,
-                vlan=vlan_i,
-            )
+            # per-device topology is authoritative for the device/SSID;
+            # /clients fills identity, IP and wired-AP port labels
+            topo = topology_placements.get(mac)
+            if topo:
+                if topo.get("device"):
+                    device_attached = topo["device"]
+                if topo.get("interface"):
+                    interface_attached = topo["interface"]
+                elif (not topo.get("wireless")
+                      and topo.get("device_type") == "ap"):
+                    actx = topo.get("ap_ctx")
+                    label = client.get("portName") or (
+                        f"ETH{client.get('port')}"
+                        if client.get("port") is not None else None)
+                    if actx is not None and label:
+                        interface_attached = (_ap_resolve_port(actx, label)
+                                              or actx["uplink"])
+            wired_switch = (not client.get("wireless")
+                            and device_attached is not None
+                            and canonical_name(str(device_attached))
+                            in switch_names)
+            if wired_switch:
+                # wired switch hosts are placed by normalize from fdb; the
+                # controller's direct claim is not written as a fixed place
+                db.upsert_endpoint(
+                    conn, mac=mac, source=NAME, ip=client.get("ip") or None,
+                    hostname=client.get("name") or client.get("hostName") or None,
+                    vlan=vlan_i,
+                )
+            else:
+                db.upsert_endpoint(
+                    conn, mac=mac, source=NAME, ip=client.get("ip") or None,
+                    hostname=client.get("name") or client.get("hostName") or None,
+                    device=device_attached, interface=interface_attached,
+                    vlan=vlan_i,
+                )
             n_clients += 1
+            if (device_attached is not None
+                    and canonical_name(str(device_attached)) in ap_names):
+                on_ap_macs.append(mac)
             sightings.append((mac, client.get("ip"), client.get("hostName")))
             if not client.get("wireless") and device_attached and interface_attached:
                 fdb_rows.append((device_attached, interface_attached, mac,
                                  vlan_i or 0))
         if clients:
             db.save_sightings(conn, source=NAME, kind="client", rows=sightings)
-            db.retire_clients(conn, source=NAME, keep=[
-                _mac(c.get("mac")) for c in clients
-                if c.get("mac") and c.get("wireless")])
+            db.retire_clients(conn, source=NAME, keep=on_ap_macs)
             conn.execute("DELETE FROM fdb WHERE source = ?", (NAME,))
             conn.executemany(
                 "INSERT OR IGNORE INTO fdb "

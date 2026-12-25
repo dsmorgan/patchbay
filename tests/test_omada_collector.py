@@ -32,6 +32,7 @@ class _FakeClient:
     clients_override: list | None = None
     port_names: dict[int, str] = {}
     topology: list | None = None
+    device_topology_clients: dict[str, list] = {}
     network_overview: list | None = None
     extra_devices: list = []
     extra_ports: list = []
@@ -102,6 +103,9 @@ class _FakeClient:
                     if row["port"] in cls.port_names:
                         row["portName"] = cls.port_names[row["port"]]
             return envelope(rows)
+        if "/topology/devices/" in path and path.endswith("/clients"):
+            mac = path.rsplit("/", 2)[-2]
+            return envelope(cls.device_topology_clients.get(mac, []))
         if path.endswith("/clients"):
             if cls.clients_override is not None:
                 return envelope(cls.clients_override)
@@ -238,6 +242,46 @@ def test_omada_devices_interfaces_links_and_clients(conn, clean_env, monkeypatch
     assert ("sw-rack", 7) not in device_vlans
     vlans = {r["vid"]: r["name"] for r in conn.execute("SELECT * FROM vlans")}
     assert vlans[7] == "dsl" and vlans[100] == "guest"
+
+
+def test_omada_topology_clients_are_authoritative_and_wired_switch_not_placed(
+        conn, clean_env, monkeypatch):
+    _FakeClient.calls = []
+    monkeypatch.setattr(_FakeClient, "device_topology_clients", {
+        "02-00-00-00-00-02": [{
+            "mac": "02-00-00-00-00-11", "name": "nas", "wireless": False,
+            "upSwitchInfo": {"port": {"port": 3}, "linkSpeed": 3},
+        }],
+        "02-00-00-00-00-01": [{
+            "mac": "02-00-00-00-00-10", "name": "phone", "wireless": True,
+            "upApInfo": {"ssid": "topo-wifi", "radio": 1},
+        }, {
+            "mac": "02-00-00-00-00-12", "name": "printer", "wireless": False,
+            "upApInfo": {"support5g2": False},
+        }],
+    })
+    _collect(conn, clean_env, monkeypatch)
+    assert any(c.endswith(
+        "/sites/site-1/topology/devices/02-00-00-00-00-01/clients")
+        for c in _FakeClient.calls)
+
+    endpoints = {r["mac"]: r for r in conn.execute("SELECT * FROM endpoints")}
+    phone = endpoints["02:00:00:00:00:10"]
+    assert phone["device"] == "ap-office"
+    assert phone["interface"] == "topo-wifi"
+    assert phone["ip"] == "192.0.2.50"
+    printer = endpoints["02:00:00:00:00:12"]
+    assert printer["device"] == "ap-office"
+    # per-device topology omits the wired-AP port label; /clients fills it
+    assert printer["interface"] == "eth0.3"
+    nas = endpoints["02:00:00:00:00:11"]
+    # a wired switch host keeps identity/IP; normalize places it from fdb
+    assert nas["device"] is None and nas["interface"] is None
+    assert nas["ip"] == "192.0.2.51"
+    fdb = {(r["device"], r["interface"], r["mac"], r["vlan"])
+           for r in conn.execute("SELECT * FROM fdb WHERE source = 'omada'")}
+    assert ("sw-rack", "Port3", "02:00:00:00:00:11", 100) in fdb
+    assert ("ap-office", "eth0.3", "02:00:00:00:00:12", 1) in fdb
 
 
 def test_omada_config_revisions_redact_and_are_stable(conn, clean_env, monkeypatch):
