@@ -542,6 +542,13 @@ def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
     try:
         if db.leased_for(conn, "rename") or device_rename.waits(conn, [name]):
             raise Unavailable("a device is being renamed now. Try again in a moment.")
+        # the engine's list, read above, can be from before a change on Settings: the
+        # engine matches a request to its device by name and address, so one for a name
+        # that the device had would leave the expected key unchecked (#747)
+        if not any(d["name"] == name and _host(d["address"]) == address
+                   for d in settings_store.read(conn).doc.get("devices", ())):
+            raise Unavailable(f"{name} at {device.address} isn't on the list on Settings anymore. "
+                              "Reload the page.")
         settings_store._record(conn, who, [(settings_store.HOST_KEY, None, (
             f"{name} at {device.address}: forgotten"
             + (f"; the engine records only {fingerprint}" if fingerprint else "")))])
