@@ -761,11 +761,11 @@ that the container reaches. **Test connection** on **Settings** checks one
 source at a time.
 
 Open `http://<this host>:8113`: the dashboard lists every device, and the
-topology map draws what the first poll saw. A device that you add appears after
-the next poll. Until then, **Overview** and **Topology** name it, and say when
-to look or where its status is. Give LibreNMS about 15 minutes
-after you add a switch before you judge the results: port graphs and LLDP links
-fill in on its schedule, not patchbay's. Declare what no protocol can
+topology map draws what the first poll saw. A device that you add appears once
+the monitoring engine has read it, usually within a few minutes. Until then,
+**Overview** and **Topology** name it, and say when to look or where its status
+is. Port graphs can take about 15 minutes, because LibreNMS fills them in on its
+own schedule. Declare what no protocol can
 discover (cables to dumb devices, patch panels, internet connections) on the
 **Settings** page as you go; the [README](../README.md#operator-declarations)
 lists what you can add. To load them all from a file instead, see
