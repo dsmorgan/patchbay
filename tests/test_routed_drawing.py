@@ -245,3 +245,22 @@ def test_default_without_a_lane_leaves_the_routers_middle(draw, axis):
     assert {p[1] for p in drop} == {(v0 + v1) / 2} and drop[0][0] == far
     assert len(d.dots) == 5 and not any("uplink" in t for t in d.dots.values())
     assert v1 < d.lane("storage")[0]    # nothing stretches the box
+
+
+@pytest.mark.parametrize("axis", ["lanes", "v"])
+@pytest.mark.parametrize("guest", [True, False])
+@pytest.mark.parametrize("bare", [1, 2])
+def test_a_router_without_a_known_network_covers_no_other_box(draw, axis, guest, bare):
+    def seed(c):
+        _site(c, guest=guest)
+        for i in range(bare):
+            pdb.upsert_device(c, name=f"rtr{i}", source="test", role="router", status="up",
+                              parent="hv1" if guest else None)
+    d = draw(seed, axis)
+    boxes = d.routers
+    assert len(boxes) == 1 + bare
+    for a, b in itertools.combinations(boxes, 2):
+        assert a[1] <= b[0] or b[1] <= a[0] or a[3] < b[2] or b[3] < a[2]
+    # past every lane, so no line runs through one
+    last = max(d.lane(f"lan{v}")[0] for v in (10, 20, 30, 40, 50))
+    assert sum(box[2] > last for box in boxes) == bare

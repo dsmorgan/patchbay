@@ -696,13 +696,22 @@ function draw() {
     .filter(k => k in pos);
   const rSpan = rt => {
     const ls = meets(rt).map(k => pos[k]);
-    let v0 = ls.length
-      ? laneV(Math.min(...ls)) - (HZ ? 52 + (showParent(rt) ? 12 : 0) : 24) : across0;
-    let v1 = ls.length ? laneV(Math.max(...ls)) + (HZ ? 30 : 24) : across0 + nR * pitch;
+    if (!ls.length) return null;
+    let v0 = laneV(Math.min(...ls)) - (HZ ? 52 + (showParent(rt) ? 12 : 0) : 24);
+    let v1 = laneV(Math.max(...ls)) + (HZ ? 30 : 24);
     if (!HZ) v1 = Math.max(v1, v0 + routerW(rt));
     return [v0, v1];
   };
   const spans = routers.map(rSpan);
+  // a router with no lane to meet (none of its networks is known) stands past
+  // the last lane and every other router, so it covers nothing
+  let past = Math.max(across0 + nR * pitch, ...spans.map(sp => sp ? sp[1] : 0));
+  routers.forEach((rt, i) => {
+    if (spans[i]) return;
+    const size = HZ ? (showParent(rt) ? 60 : 46) : routerW(rt);
+    spans[i] = [past + 10, past + 10 + size];
+    past += 10 + size;
+  });
   const rV0 = spans.length ? Math.min(...spans.map(sp => sp[0])) : across0;
   const rV1 = spans.length ? Math.max(...spans.map(sp => sp[1])) : across0 + nR * pitch;
   const cloudRx = 96, cloudRy = 30, tunRx = 86, tunRy = 27;

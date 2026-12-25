@@ -491,8 +491,10 @@ LibreNMS keeps, with one request for each poll:
   own firewall has an address on, that firewall stays the gateway.
 - LibreNMS reads addresses when it discovers a device, every 6 hours by default, so
   a change shows up after that.
-- If the request fails, or LibreNMS lists no address at all, the last addresses
-  stay.
+- If the request fails, LibreNMS lists no address at all, or it lists no ports for
+  a device, the last addresses stay.
+- A router or firewall with no address on a known network stands apart on the map,
+  past the last network.
 
 ### Port roles
 

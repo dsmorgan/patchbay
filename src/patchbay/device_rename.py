@@ -269,6 +269,7 @@ def _move_record(conn: sqlite3.Connection, old: str, new: str) -> None:
                      (f"unmanaged@{new}:{name[len(head):]}", name))
     normalize.retire_name(conn, old, new)
     normalize._rename_refs(conn)
+    db.rename_librenms_addresses(conn, old, new)
     conn.execute("UPDATE device_boot SET device = ? WHERE device = ?", (new, old))
     silences.rename(conn, old, new)
     try:
