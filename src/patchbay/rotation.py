@@ -39,6 +39,9 @@ In the requests volume, written whole and renamed, mode 600:
   with the parts that its level uses. At most 256 KiB. It is the one file
   that holds a secret: the engine reads it, says how the change ended in its
   state file, and removes it; patchbay removes it too when it records the end.
+  With `"assign": {...}` in place of `"snmp"` (#748), in the same form, the one
+  device in `devices` gets that credential in place of its own. An engine from
+  before it ends such a request as failed, because it has no `snmp`.
 
 In the link volume, written by the engine:
 

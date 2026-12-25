@@ -1,8 +1,9 @@
-"""A new secret for an SNMP credential that devices use (#415, ADR-0007).
+"""A new secret for an SNMP credential that devices use (#415, ADR-0007), and
+another credential for one device (#748).
 
-The monitoring engine's API can't change a device's SNMP credential, and
-removing and adding a device deletes its history. So patchbay asks the
-engine's own script, as for the rotations on **Ops** (#353): a signed-in
+The monitoring engine's API changes a device's SNMP credential without a check
+that the device answers with it, one device at a time, and removing and adding
+a device deletes its history. So patchbay asks the engine's own script, as for the rotations on **Ops** (#353): a signed-in
 session on **Settings** enters the new secret, and patchbay writes a request
 to the requests volume (rotation.write_snmp) with the credential's name, the
 devices that use it, and the secret. The engine (images/monitor/setup.sh and
@@ -20,6 +21,11 @@ has no record of. The history records that a change was asked for and how it
 ended, never a value. One change at a time: there is one
 request file, and while a change waits, Settings adds no device with that
 credential and the poll's restore step leaves its devices alone.
+
+Another credential for one device takes the same path (`ask_device`), with
+the credential's saved secret in the request. The record names the device
+and holds no secret; once the engine says done, patchbay's list gets the
+credential, if neither the device nor the credential changed meanwhile.
 """
 
 from __future__ import annotations
@@ -53,6 +59,16 @@ STUCK = ("The monitoring engine started the change and didn't end it within 2 ho
          "Check the monitor container's log, then change the secret again.")
 UNSAVED = (" patchbay didn't save it, because the credential changed or went away on Settings "
            "meanwhile. Enter the new secret on Settings again.")
+# the same for a device that gets another credential (#748)
+STUCK_DEVICE = ("The monitoring engine started the change and didn't end it within 2 hours. patchbay "
+                "kept the device's credential; the engine may have the new one. Check the monitor "
+                "container's log, then change the credential again.")
+UNSAVED_DEVICE = (" patchbay didn't save it, because the device or the credential changed on Settings "
+                  "meanwhile. Change the device's credential again.")
+# how an engine from before #748 refuses the request, in setup.sh's words
+UNREAD = "The engine couldn't read patchbay's request."
+OUTDATED = ("The monitoring engine is from an older release than patchbay, and can't change a device's "
+            "SNMP credential. Nothing changed. Update the whole stack, and try again.")
 
 
 class Refused(Exception):
@@ -72,7 +88,8 @@ def pending(conn: sqlite3.Connection) -> dict | None:
     """The change that patchbay waits for, or None."""
     doc = _state(conn, PENDING_KEY)
     if doc and isinstance(doc.get("nonce"), str) and isinstance(doc.get("credential"), str) \
-            and isinstance(doc.get("sealed"), str) and isinstance(doc.get("requested"), (int, float)):
+            and isinstance(doc.get("sealed"), str) != isinstance(doc.get("device"), dict) \
+            and isinstance(doc.get("requested"), (int, float)):
         return doc
     return None
 
@@ -80,7 +97,21 @@ def pending(conn: sqlite3.Connection) -> dict | None:
 def busy(conn: sqlite3.Connection) -> str | None:
     """The SNMP credential whose change patchbay waits for, or None."""
     p = pending(conn)
-    return p["credential"] if p else None
+    return p["credential"] if p and "device" not in p else None
+
+
+def device_of(p: Mapping[str, Any] | None) -> str | None:
+    """The device that gets another credential (#748) in the change `p`, or None."""
+    return p["device"]["name"] if p and "device" in p else None
+
+
+def wait_text(p: Mapping[str, Any]) -> str:
+    """Why nothing else can change while patchbay waits for the change `p`."""
+    if device := device_of(p):
+        return (f"The monitoring engine is still checking {device} with the SNMP credential "
+                f"{p['credential']}. Wait until it ends.")
+    return (f"The monitoring engine is still changing the secret of the SNMP credential "
+            f"{p['credential']}. Wait until it ends.")
 
 
 def users(doc: Mapping[str, Any], name: str) -> list[str]:
@@ -129,8 +160,7 @@ def ask(conn: sqlite3.Connection, env: Mapping[str, str], who: str, name: str,
                           f"the SNMP credential {name}; the engine "
                           f"changes it for at most {MOST_DEVICES} at once.")
         if (waiting := pending(conn)) is not None:
-            raise Refused(f"The monitoring engine is still changing the secret of the SNMP "
-                          f"credential {waiting['credential']}. Wait until it ends.")
+            raise Refused(wait_text(waiting))
         vault = Vault(env)
         try:
             secret = store.check_snmp_secret(
@@ -160,14 +190,102 @@ def ask(conn: sqlite3.Connection, env: Mapping[str, str], who: str, name: str,
     except BaseException:
         conn.rollback()
         raise
-    # the record first: a stop before the write leaves a change with no
-    # request, which expires; a request with no record would never be saved
+    _send(conn, request, who)
+    return nonce
+
+
+def _send(conn: sqlite3.Connection, request: dict, who: str) -> None:
+    """Write the request, whose change is recorded. The record comes first: a
+    stop before the write leaves a change with no request, which expires; a
+    request with no record would never be saved."""
     try:
         rotation.write_snmp(request)
     except BaseException as e:
-        _abandon(conn, nonce, who, e)
+        _abandon(conn, request["nonce"], who, e)
         raise
+
+
+def ask_device(conn: sqlite3.Connection, env: Mapping[str, str], who: str, device: str,
+               name: str, had: str) -> str:
+    """Ask the managed monitoring engine to give `device` the saved SNMP
+    credential `name` in place of `had`, the one that the form showed (#748).
+    Returns the request's nonce. Raises what `ask` does."""
+    if not rotation.available():
+        raise rotation.Unavailable
+    finish(conn)
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        stored = store.read(conn)
+        mine = next((d for d in stored.doc.get("devices", ()) if d["name"] == device), None)
+        entry = next((e for e in stored.doc.get("snmp_credentials", ()) if e["name"] == name), None)
+        if mine is None:
+            raise Refused("That device isn't on the list anymore.")
+        if entry is None:
+            raise Refused(f"The SNMP credential {name} is gone.")
+        if (waiting := pending(conn)) is not None:
+            raise Refused(wait_text(waiting))
+        if "snmp" not in mine or mine["snmp"] != had:
+            raise Refused(f"The SNMP credential of {device} changed meanwhile, in another tab for "
+                          "example.")
+        if name == had:
+            raise Refused(f"{device} has the SNMP credential {name} already.")
+        try:
+            secret = store.snmp_secret(Vault(env), stored, name)
+        except KeyProblem as e:
+            raise Refused(f"patchbay can't read the secret of the SNMP credential {name}. {e}") from None
+        if secret is None and store.snmp_parts(entry):
+            raise Refused(f"The SNMP credential {name} has no saved secret. Give it one under SNMP "
+                          "credentials.")
+        nonce = secrets.token_hex(16)
+        db.set_state(conn, PENDING_KEY, json.dumps({
+            "nonce": nonce, "credential": name, "requested": time.time(), "who": who,
+            "device": {k: mine[k] for k in ("name", "address", "snmp")},
+            "shape": store._snmp_shape(entry),
+            "revision": stored.snmp_secrets.get(name, (None, None))[1]}))
+        # `assign`, not `snmp`: an older engine finds no `snmp`, and refuses it
+        request = {"format": 1, "rotate": rotation.SNMP, "nonce": nonce,
+                   "requested": rotation._now(), "credential": name, "devices": [device],
+                   "assign": _request_snmp(entry, secret or {})}
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    _send(conn, request, who)
     return nonce
+
+
+def forget_device(conn: sqlite3.Connection, name: str) -> None:
+    """Someone deleted the device `name` from the engine: a change of its
+    credential that patchbay waits for ends here (#748), so that it never
+    applies to a device that you add again by that name. Commits."""
+    if device_of(p := pending(conn)) != name:
+        return
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        again = pending(conn)
+        if again is not None and again["nonce"] == p["nonce"]:
+            _ended(conn, p, "failed", "The device was deleted meanwhile.")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    try:
+        rotation.discard_snmp(p["nonce"])
+    except OSError:
+        pass        # the engine finds no such device, or refuses the request as too old
+
+
+def _ended(conn: sqlite3.Connection, p: Mapping[str, Any], state: str, reason: str) -> dict:
+    """Record how the change `p` ended, for Settings, in the caller's transaction."""
+    last = {"credential": p["credential"], "state": state, "reason": reason, "at": db.now(),
+            "nonce": p["nonce"], **({"device": device_of(p)} if "device" in p else {})}
+    db.set_state(conn, LAST_KEY, json.dumps(last))
+    conn.execute("DELETE FROM app_state WHERE key = ?", (PENDING_KEY,))
+    return last
 
 
 def _abandon(conn: sqlite3.Connection, nonce: str, who: str, why: BaseException) -> None:
@@ -182,13 +300,11 @@ def _abandon(conn: sqlite3.Connection, nonce: str, who: str, why: BaseException)
     try:
         p = pending(conn)
         if p is not None and p["nonce"] == nonce:
-            store._record(conn, who, [(store.SNMP_SECRET, None, {
-                "name": p["credential"], "what": "rotation failed"})])
+            if "device" not in p:
+                store._record(conn, who, [(store.SNMP_SECRET, None, {
+                    "name": p["credential"], "what": "rotation failed"})])
             text = why.strerror if isinstance(why, OSError) and why.strerror else type(why).__name__
-            db.set_state(conn, LAST_KEY, json.dumps({
-                "credential": p["credential"], "state": "failed", "at": db.now(),
-                "reason": f"patchbay couldn't write the request: {text}. Nothing changed."}))
-            conn.execute("DELETE FROM app_state WHERE key = ?", (PENDING_KEY,))
+            _ended(conn, p, "failed", f"patchbay couldn't write the request: {text}. Nothing changed.")
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -218,20 +334,28 @@ def finish(conn: sqlite3.Connection) -> dict | None:
         if again is None or again["nonce"] != p["nonce"]:
             conn.commit()       # another process recorded it
             return None
-        name = p["credential"]
-        reason = st.get("reason") if ended else (STUCK if ours else EXPIRED)
+        name, device = p["credential"], p.get("device")
+        reason = st.get("reason") if ended else (
+            (STUCK_DEVICE if device else STUCK) if ours else EXPIRED)
         reason = reason[:1000] if isinstance(reason, str) else ""
         outcome = "done" if ended and st["state"] == "done" else "failed"
-        if outcome == "done" and not store.save_rotated_snmp(conn, name, p.get("shape") or {},
-                                                             p["sealed"]):
-            outcome = "unsaved"
-            reason += UNSAVED
-        store._record(conn, rotation.HISTORY_ENGINE, [(store.SNMP_SECRET, None, {
-            "name": name, "what": {"done": "rotated", "unsaved": "rotated in the engine only",
-                                   "failed": "rotation failed"}[outcome]})])
-        last = {"credential": name, "state": outcome, "reason": reason, "at": db.now()}
-        db.set_state(conn, LAST_KEY, json.dumps(last))
-        conn.execute("DELETE FROM app_state WHERE key = ?", (PENDING_KEY,))
+        if device:
+            if outcome == "failed" and reason.startswith(UNREAD):
+                reason = OUTDATED
+            if outcome == "done" and not store.save_device_snmp(
+                    conn, p.get("who") or rotation.HISTORY_ENGINE, device, name,
+                    p.get("shape") or {}, p.get("revision")):
+                outcome = "unsaved"
+                reason += UNSAVED_DEVICE
+        else:
+            if outcome == "done" and not store.save_rotated_snmp(conn, name, p.get("shape") or {},
+                                                                 p["sealed"]):
+                outcome = "unsaved"
+                reason += UNSAVED
+            store._record(conn, rotation.HISTORY_ENGINE, [(store.SNMP_SECRET, None, {
+                "name": name, "what": {"done": "rotated", "unsaved": "rotated in the engine only",
+                                       "failed": "rotation failed"}[outcome]})])
+        last = _ended(conn, p, outcome, reason)
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -246,13 +370,17 @@ def finish(conn: sqlite3.Connection) -> dict | None:
 def wait(conn: sqlite3.Connection, nonce: str, timeout: float | None = None,
          step: float = 1.0) -> dict | None:
     """Wait until the engine ends the change with this nonce, then finish
-    it. Returns how it ended, or None when it goes on past `timeout`
-    (WAIT_S)."""
+    it. Returns how it ended, also when another process recorded it first, or
+    None when it goes on past `timeout` (WAIT_S)."""
     end = time.monotonic() + (WAIT_S if timeout is None else timeout)
     while True:
         st = rotation.snmp_state()
         if st is not None and st["nonce"] == nonce and st["state"] in ("done", "failed"):
-            return finish(conn)
+            if (last := finish(conn)) is not None:
+                return last
+        last = _state(conn, LAST_KEY)
+        if last and last.get("nonce") == nonce:
+            return last
         if time.monotonic() >= end:
             return None
         time.sleep(step)
@@ -271,11 +399,13 @@ def view(conn: sqlite3.Connection) -> dict:
         st = rotation.snmp_state()
         under_way = st is not None and st["nonce"] == p["nonce"] and st["state"] == "in-progress"
         out["pending"] = {"credential": p["credential"], "ago": _ago(p["requested"]),
+                          "device": device_of(p),
                           "state": "in-progress" if under_way else "requested",
                           "devices": len(p.get("devices") or ())}
     last = _state(conn, LAST_KEY)
     if last and isinstance(last.get("at"), (int, float)) and time.time() - last["at"] < LAST_SHOWN_S:
         out["last"] = {"credential": str(last.get("credential", "")),
+                       "device": last.get("device"),
                        "state": last.get("state") if last.get("state") in ("done", "unsaved")
                        else "failed",
                        "reason": str(last.get("reason", ""))[:1000], "ago": _ago(last["at"])}

@@ -251,7 +251,7 @@ def test_a_credential_in_use_isnt_changed_and_a_device_isnt_edited(engine):
     change(lambda d: {**d, "devices": [DEVICE]})
     with pytest.raises(store.DevicesRefused, match="in use"):
         change(lambda d: d, {"switches": {"community": "another"}})
-    with pytest.raises(store.DevicesRefused, match="Delete it, and add it again"):
+    with pytest.raises(store.DevicesRefused, match="delete it, and add it again"):
         change(lambda d: {**d, "devices": [{**DEVICE, "address": "192.0.2.11"}]})
     # a note isn't the engine's
     change(lambda d: {**d, "devices": [{**DEVICE, "note": "rack 2"}]})

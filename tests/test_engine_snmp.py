@@ -81,7 +81,7 @@ def test_a_fresh_request_changes_every_device_and_goes(engine):
     assert engine.load()["owners"][str(f.stat().st_ino)] == "10001 10001"
     # the request held the secret: it goes
     assert not req.exists()
-    assert "changed the secret of the SNMP credential" in out
+    assert "changed the secret of an SNMP credential" in out
     no_secret(engine, out)
     # a later look has nothing to do
     engine.run("rotate-snmp")
@@ -236,6 +236,89 @@ def test_a_request_that_fails_a_check_ends_as_failed_and_never_runs(engine, bad)
     assert (st["nonce"], st["state"]) == (NONCE, "failed")
     assert "couldn't read patchbay's request" in st["reason"]
     assert secrets_of(engine) == {"sw1.example.net": OLD, "sw2.example.net": OLD}
+
+
+# --- another credential for one device (#748) ----------------------------------
+
+V3 = {"version": "v3", "user": "monitor", "level": "authPriv", "auth_protocol": "SHA",
+      "auth_password": "wrong-community-3", "privacy_protocol": "AES",
+      "privacy_password": "new-community-2"}
+
+
+def assign(e, to=V3, device="sw1.example.net", **extra):
+    f = ask(e, devices=(device,), **extra)
+    doc = json.loads(f.read_text())
+    doc["assign"] = to
+    del doc["snmp"]
+    f.write_text(json.dumps(doc))
+    return f
+
+
+def test_one_device_gets_another_credential_and_the_rest_keep_theirs(engine):
+    s = engine.load()
+    s["snmp_devices"]["sw1.example.net"]["answers"] = [V3]
+    engine.save(s)
+    req = assign(engine)
+    rc, out = engine.run("rotate-snmp")
+    assert rc == 0, out
+    assert secrets_of(engine) == {"sw1.example.net": V3, "sw2.example.net": OLD}
+    assert state(engine)["state"] == "done" and not req.exists()
+    assert state(engine)["reason"] == "sw1.example.net uses the SNMP credential switches now."
+    assert "changed the SNMP credential of a device" in out
+    no_secret(engine, out)
+
+
+@pytest.mark.parametrize("device", ["sw1.example.net", "gone.example.net"])
+def test_a_device_that_doesnt_answer_or_isnt_there_changes_nothing(engine, device):
+    req = assign(engine, device=device)
+    rc, out = engine.run("rotate-snmp")
+    assert rc == 0, out
+    assert secrets_of(engine) == {"sw1.example.net": OLD, "sw2.example.net": OLD}
+    assert state(engine)["state"] == "failed" and device in state(engine)["reason"]
+    assert not req.exists()
+    no_secret(engine, out)
+
+
+def test_a_stop_after_a_device_changed_ends_as_done(engine):
+    s = engine.load()
+    s["snmp_devices"]["sw1.example.net"]["answers"] = [V3]
+    s["snmp_php"] = "die-after"
+    engine.save(s)
+    req = assign(engine)
+    engine.run("rotate-snmp")
+    assert state(engine)["state"] == "in-progress" and req.exists()
+    engine.edit(snmp_php=None)
+    engine.run("rotate-snmp")
+    assert state(engine)["state"] == "done" and not req.exists()
+
+
+@pytest.mark.parametrize("bad", [
+    {"snmp": OLD}, {"devices": ["sw1.example.net", "sw2.example.net"]}, {"devices": 1},
+    {"assign": None}, {"assign": {**V3, "auth_password": "short"}}])
+def test_a_wrong_request_for_one_device_never_runs(engine, bad):
+    f = assign(engine)
+    f.write_text(json.dumps({**json.loads(f.read_text()), **bad}))
+    rc, out = engine.run("rotate-snmp")
+    assert rc == 0 and php_calls(engine) == [] and not f.exists()
+    assert state(engine)["state"] == "failed"
+
+
+def test_an_engine_from_before_refuses_a_request_for_one_device(engine):
+    """An older setup.sh knows no `assign`: without `snmp`, the request fails its
+    checks, and the words that it ends with tell patchbay that the engine is old."""
+    from patchbay import snmp_rotation
+    text = engine.script.read_text()
+    new = text[text.index("    # `assign` in place of"):text.index('    if not text(d.get("credential")')]
+    old = text.replace(new, '    names, snmp = d.get("devices"), d.get("snmp")\n').replace(
+        "time.time() - then), task)", "time.time() - then))")
+    engine.script.write_text(old)
+    f = assign(engine)
+    rc, out = engine.run("rotate-snmp")
+    assert rc == 0, out
+    assert php_calls(engine) == [] and not f.exists()
+    assert secrets_of(engine)["sw1.example.net"] == OLD
+    assert state(engine)["nonce"] == NONCE and state(engine)["state"] == "failed"
+    assert state(engine)["reason"].startswith(snmp_rotation.UNREAD)
 
 
 def test_a_link_in_place_of_the_request_is_removed_and_never_followed(engine, tmp_path):
