@@ -59,7 +59,7 @@ import threading
 import zlib
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
-from typing import NamedTuple
+from typing import Mapping, NamedTuple
 
 from dulwich.object_store import DiskObjectStore, tree_lookup_path
 from dulwich.objects import Commit, ShaFile, Tree, hex_to_filename
@@ -569,7 +569,7 @@ def _walk(store: DiskObjectStore, head: bytes, since: bytes | None
                                                           c.tree)
                        if ch.type in (CHANGE_ADD, CHANGE_MODIFY) and ch.new is not None]
             if changes:
-                row = {"oid": c.id.decode(),
+                row = {"oid": c.id.decode(), "_at": c.commit_time,
                        "time": _commit_time(c.commit_time, c.commit_timezone),
                        "author": _author(c),
                        "message": c.message[:MESSAGE_MAX].decode("utf-8", "replace")}
@@ -601,8 +601,12 @@ class RepoReader:
     timeout = None          # callers set one for the web API: files don't wait
     history_cut = None      # why the last history read stopped short: CUT_CAP, CUT_MERGE
 
-    def __init__(self, folder: str | None = None, most: int = PAGE_BLOB_MAX):
+    def __init__(self, folder: str | None = None, most: int = PAGE_BLOB_MAX,
+                 former: Mapping[str, tuple[str, ...]] | None = None):
         self.folder = folder or config_backup.CONFIGS_DIR
+        # the earlier names of renamed devices (#747): the engine keeps a file
+        # for each name, and a device's versions are those of all of its files
+        self.former = former or {}
         self.most = most            # bytes of one config, at most
         self._store: DiskObjectStore | None = None
         self._refs: DiskRefsContainer | None = None
@@ -806,8 +810,17 @@ class RepoReader:
         return out
 
     def versions(self, node: str) -> list[dict]:
-        """/node/version.json?node_full=<node>: newest first."""
-        return self._guard(lambda: [dict(r) for r in self._history().get(node, [])])
+        """/node/version.json?node_full=<node>: newest first. A version from
+        before a rename has its file's name in `path`."""
+        def read() -> list[dict]:
+            history, rows = self._history(), []
+            for path in (node, *self.former.get(node, ())):
+                rows += [{**r, **({"path": path} if path != node else {})}
+                         for r in history.get(path, [])]
+            if node in self.former:     # stable: each file's own order stays
+                rows.sort(key=lambda r: r["_at"], reverse=True)
+            return [{k: v for k, v in r.items() if k != "_at"} for r in rows]
+        return self._guard(read)
 
     def version_text(self, node: str, v: dict, num: int) -> str:
         """/node/version/view.json: the config at version `v` (from
@@ -818,7 +831,7 @@ class RepoReader:
             raise RepoProblem("that version isn't a commit of the config backup engine")
 
         def read() -> str:
-            text = self._blob(oid.encode(), node)
+            text = self._blob(oid.encode(), v.get("path") or node)
             if text is None:
                 raise RepoProblem("the config backup engine's repository has no such version")
             text = text.replace("\r\n", "\n")
@@ -826,8 +839,12 @@ class RepoReader:
         return self._guard(read)
 
     def current_text(self, node: str) -> str | None:
-        """/node/fetch/<node>: the newest config, None when there is none."""
+        """/node/fetch/<node>: the newest config, None when there is none. Until
+        a renamed device's first backup, that is the one under its earlier name."""
         def read() -> str | None:
             head = self._head()
-            return None if head is None else self._blob(head, node)
+            if head is None:
+                return None
+            newest = self.versions(node)[:1] if node in self.former else []
+            return self._blob(head, newest[0].get("path", node) if newest else node)
         return self._guard(read)

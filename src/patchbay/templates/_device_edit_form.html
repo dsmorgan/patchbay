@@ -1,5 +1,5 @@
-{# A device's Edit form (#748), on Settings > Devices and on the page of a refused save: its SNMP
-   credential, its config backup login and model, and its note. The `was_` inputs say what the form
+{# A device's Edit form (#748), on Settings > Devices and on the page of a refused save: its name
+   (#747), its SNMP credential, its config backup login and model, and its note. The `was_` inputs say what the form
    showed, so a save applies only what someone changed, and `seen`, from login_pick, is the address
    that the form is for: a save for another one is refused. Without a managed monitoring engine, only
    the login is there, with its own route. d: a row of devices.page. b: its cell of
@@ -14,6 +14,11 @@
   <fieldset class="f"><legend>{{ "" if dv.editable else "Config backup for " }}{{ d.name }}</legend>
   <input type="hidden" name="device" value="{{ d.name }}">
   {% if dv.editable %}
+  <input type="hidden" name="was_name" value="{{ d.name }}">
+  <div class="ins"><label class="in">Name <input name="name" value="{{ t.name or d.name }}" required spellcheck="false" autocapitalize="off"{{ bad(t, "name") }}></label></div>{{ fwhy(t, "name") }}
+  <p class="hint">A new name applies in patchbay and in the monitoring engine, and to config backups from now on. The
+    device keeps its graphs and history.{% if d.was %} Earlier name{{ "s" if d.was | length > 1 }}: <span class="mono">{{ d.was | join(", ") }}</span>.{% endif %}</p>
+  <p class="hint" role="status" data-renaming hidden>Renaming {{ d.name }}. If patchbay is polling, this waits for up to half a minute.</p>
   {% if d.snmp %}
   {% set pick = t.snmp or d.snmp %}
   <input type="hidden" name="was_snmp" value="{{ d.snmp }}">

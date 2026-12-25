@@ -280,6 +280,12 @@ def _device_name(v: Any) -> str:
     return v
 
 
+def _device_names(v: Any) -> list[str]:
+    if not isinstance(v, list):
+        raise ValueError("must be a list of names")
+    return list(dict.fromkeys(map(_device_name, v)))
+
+
 def ipaddress_text(v: Any) -> str | None:
     """An address in its usual spelling, or None. No IPv6 scope (fe80::1%eth0):
     it means something only on the host that reads it."""
@@ -649,15 +655,16 @@ SETTINGS: dict[str, Value | Rows] = {
     # engine calls it, `address` its IP override, `snmp` the credential's
     # name. Added and removed, never edited, but for its note and `polling`
     # (#552): "paused" while the engine's own disable flag is set from
-    # Settings; absent while it polls.
+    # Settings; absent while it polls. Only device_rename.py changes `name`,
+    # after the engine did, and keeps the earlier ones in `was` (#747)
     "devices": Rows(
         (), {"name": _device_name, "address": _device_address, "snmp": _snmp_name,
-             "polling": _choice(POLLING)},
+             "polling": _choice(POLLING), "was": _device_names},
         _by("name"),
         lambda e: f"{e['name']} at {e['address']}"
                   + (f", SNMP credential {e['snmp']}" if "snmp" in e else "")
                   + (", polling paused" if e.get("polling") == "paused" else ""),
-        optional=("snmp", "polling"), unique=True),
+        optional=("snmp", "polling", "was"), unique=True),
     # config backup logins (#356), named and reusable. The password is in
     # login_secrets, encrypted, never in the entry, and so is its optional
     # enable password (#426)
@@ -973,8 +980,9 @@ def plugin_secrets_from_env(env: Mapping[str, str], entries: Iterable[Mapping[st
 def device_problems(doc: Mapping[str, Any]) -> list[str]:
     """What is wrong between the devices and their SNMP credentials: a device
     that names a credential there is none of, an address that two devices
-    share, or two names that differ only in case, which the engine reads as
-    one. Each line names no secret."""
+    share, two names that differ only in case, which the engine reads as one,
+    or a device with an earlier name of another (earlier_names). Each line
+    names no secret."""
     names = {e["name"] for e in doc.get("snmp_credentials", ())}
     out, seen, called = [], {}, {}
     for n, d in enumerate(doc.get("devices", ()), 1):
@@ -989,7 +997,33 @@ def device_problems(doc: Mapping[str, Any]) -> list[str]:
             out.append(f"devices, entry {n}: {seen[d['address']]} has the address "
                        f"{d['address']} already")
         seen.setdefault(d["address"], d["name"])
+    return out + earlier_names(doc)
+
+
+def earlier_names(doc: Mapping[str, Any]) -> list[str]:
+    """device_problems for a device that has, or had, an earlier name of
+    another one (#747). The config backup engine keeps one history for each
+    name, so two devices with one name would share it. Every way to add a
+    device comes here: Settings, setup, adoption, an import, and the first
+    start. Without this call, a name is free again after a rename."""
+    out, had = [], {}
+    devices = list(doc.get("devices", ()))
+    for n, d in enumerate(devices, 1):
+        for name in d.get("was", ()):
+            taker = next((o["name"] for o in devices if o is not d
+                          and o["name"].lower() == name.lower()),
+                         had.setdefault(name.lower(), d["name"]))
+            if taker != d["name"]:
+                out.append(f"devices, entry {n}: the name {name} belonged to {d['name']}, whose "
+                           f"config history has it, so {taker} can't use it. Use another name, or "
+                           f"free this one: see \"Rename a device\" in docs/configuration.md")
     return out
+
+
+def first_problem(doc: Mapping[str, Any]) -> str | None:
+    """The first of device_problems as a sentence for a page, or None."""
+    text = next((p.partition(": ")[2] for p in device_problems(doc)), None)
+    return f"{text[0].upper()}{text[1:]}." if text else None
 
 
 def read_file(path: str, *, optional: bool = False) -> dict[str, Any] | None:
@@ -1031,6 +1065,11 @@ def with_file(doc: Mapping[str, Any], file: Mapping[str, Any]) -> dict[str, Any]
     for name in (*LOGIN_KEPT, *DEVICE_SETTINGS):
         if name in doc and name not in file:
             rest[name] = doc[name]
+    # a file from before a rename says nothing of the earlier names (#747)
+    was = {d["name"]: d["was"] for d in doc.get("devices", ()) if d.get("was")}
+    if was and "devices" in file:
+        rest["devices"] = [{"was": was[d["name"]], **d} if d["name"] in was else d
+                           for d in file["devices"]]
     if "sources" not in doc:
         return rest
     return {**rest, "sources": file.get("sources", doc["sources"])}
@@ -1301,6 +1340,9 @@ def _initial(cfg: Mapping[str, str], env: Mapping[str, str],
 
 def _tidy(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Without unset settings, and in the order `read` returns."""
+    if any(d.get("was") == [] for d in doc.get("devices") or ()):   # an import's: none
+        doc = {**doc, "devices": [{k: v for k, v in d.items() if k != "was" or v}
+                                  for d in doc["devices"]]}
     return {n: doc[n] for n in sorted(doc)
             if doc[n] is not None and (doc[n] != [] or n == "sources")}
 
@@ -1793,20 +1835,23 @@ def _snmp_shape(e: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in e.items() if k != "note" and k not in SNMP_SECRET_ENV.values()}
 
 
-def _device_edits(old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
+def _device_edits(old: Mapping[str, Any], new: Mapping[str, Any],
+                  renamed: tuple[str, str] | None = None) -> None:
     """Refuse an edit of a device, and a new device with problems: the engine
     would keep the old address and credential. Its note and its `polling`
     (#552) may change. Its credential changes only after the engine changed it
-    (save_device_snmp, #748)."""
+    (save_device_snmp, #748), and its name only with `renamed` (#747)."""
     was = {d["name"]: d for d in old.get("devices", ())}
-    loose = {"note": None, "polling": None}
+    if renamed:         # in the engine too (#747)
+        was[renamed[1]] = {**was.pop(renamed[0]), "name": renamed[1]}
+    loose = {"note": None, "polling": None, "was": None}
     for d in new.get("devices", ()):
         if d["name"] in was and {**was[d["name"]], **loose} != {**d, **loose}:
             raise DevicesRefused(f"The device {d['name']} would change its address or its SNMP "
                                  "credential. To change its credential, select Edit on Settings > "
                                  "Devices. To change its address, delete it, and add it again.")
-    if problems := device_problems(new):
-        raise DevicesRefused(problems[0].partition(": ")[2].capitalize() + ".")
+    if problem := first_problem(new):
+        raise DevicesRefused(problem)
 
 
 def _sync_snmp(conn: sqlite3.Connection, vault: Vault, saved: Mapping[str, tuple[str, str]],
@@ -1991,15 +2036,16 @@ def change_logins(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
 
 def change_devices(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
                    edit: Callable[[dict[str, Any]], Mapping[str, Any]],
-                   entered: Mapping[str, Mapping[str, str]] | None = None) -> list[Change]:
+                   entered: Mapping[str, Mapping[str, str]] | None = None,
+                   renamed: tuple[str, str] | None = None) -> list[Change]:
     """`change` for a caller that may change the devices and their SNMP
     credentials (#354): a signed-in session on Settings, after it checked that
     the stack runs the monitoring engine, or adoption (#359), which only adds
     to patchbay's list. `entered` has the secrets typed for SNMP credentials,
-    by name. Raises DevicesRefused, and SourcesLocked for an edit of a data
-    source."""
+    by name. `renamed`: the edit renames that device (#747, device_rename.py).
+    Raises DevicesRefused, and SourcesLocked for an edit of a data source."""
     return _change(conn, env, who, lambda doc, saved: (edit(doc), {}), (), False,
-                   devices=True, snmp=lambda old, new, stored: entered or {})
+                   devices=True, snmp=lambda old, new, stored: entered or {}, renamed=renamed)
 
 
 def change_devices_logins(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
@@ -2031,7 +2077,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
             without: tuple[str, ...] = (), logins: Mapping[str, str | None] | None = None,
             devices: bool = False,
             snmp: Callable[[dict, dict, Stored], Mapping[str, Mapping[str, str]]] | None = None,
-            new_key: bool | None = None) -> list[Change]:
+            new_key: bool | None = None, renamed: tuple[str, str] | None = None) -> list[Change]:
     def may_create(again: bool) -> None:
         check_new_key(conn, env, again, new_key)
 
@@ -2117,7 +2163,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
             if not devices:
                 raise SourcesLocked("Devices and SNMP credentials change only from a signed-in "
                                     "session, on Settings, or with patchbay settings import.")
-            _device_edits(doc, new)
+            _device_edits(doc, new, renamed)
         merged, again = merge_credentials(vault, saved, source_entries(doc),
                                           source_entries(new), entered)
         plugins = held_by_plugins(doc) - {e["source"] for e in new.get("sources", ())}
@@ -2144,7 +2190,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
                          [(n,) for n, c in merged.items() if c is None])
         secret = credential_changes(merged, source_entries(new))
         secret += apply_logins(conn, vault, doc, new, {**from_env, **(logins or {})},
-                                may_create)
+                                may_create, renamed)
         secret += _sync_snmp(conn, vault, fresh.snmp_secrets, doc, new,
                              snmp(doc, new, fresh) if snmp else {}, may_create)
         if changes or secret:
@@ -2234,6 +2280,16 @@ def _history_without_secrets(name: str, text: str | None) -> str | None:
     return text if now == value else json.dumps(now)
 
 
+_NAME_IN = {"devices": "name", "device_logins": "device"}
+
+
+def _renamed(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """Whether a history line only renamed a device (#747)."""
+    def rest(e: Mapping[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in e.items() if k not in ("name", "device", "was", "note")}
+    return rest(a) == rest(b) and a != b
+
+
 def paused_since(conn: sqlite3.Connection) -> dict[tuple[str, str], float]:
     """When each device's polling or backups were last paused, from the
     settings history: by (setting, device). A pause older than the history
@@ -2254,6 +2310,8 @@ def paused_since(conn: sqlite3.Connection) -> dict[tuple[str, str], float]:
                                           else bool(a.get("paused")))
         if isinstance(key, str) and now and not before:
             out[(setting, key)] = ts
+        elif now and _renamed(a, b) and (setting, a[_NAME_IN[setting]]) in out:
+            out[(setting, key)] = out.pop((setting, a[_NAME_IN[setting]]))
     return out
 
 
@@ -2372,7 +2430,8 @@ def typed_lines(name: str, value: "str | Typed") -> list[Change]:
 
 def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
                  new: Mapping[str, Any], entered: Mapping[str, "str | Typed | None"],
-                 may_create: Callable[[bool], None]) -> list[Change]:
+                 may_create: Callable[[bool], None],
+                 renamed: tuple[str, str] | None = None) -> list[Change]:
     """Save, remove, and narrow the login passwords that going from `old` to
     `new` calls for, and return a line for each one entered or removed. A
     password whose login is gone goes with it. One that can't be decrypted
@@ -2382,7 +2441,11 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
     same devices. An import that enters the password for more devices than the
     saved enable password was for removes the enable password, which then
     goes nowhere: a file never sends a saved one further (ADR-0007). On a
-    form, it goes with the password."""
+    form, it goes with the password.
+
+    `renamed`: a device's old and new name (#747). A password that was sealed
+    for it at its address is sealed for it there under the new name, and one
+    that it waits for still isn't."""
     saved, out = _login_secrets(conn), []
     names = [e["name"] for e in new.get("logins", ())]
     conn.executemany("DELETE FROM login_secrets WHERE name = ?",
@@ -2432,8 +2495,10 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
                 was_for, password, enable = open_login_all(vault, name, saved[name][0])
             except KeyProblem:
                 continue
+            if renamed:
+                was_for = [[renamed[1], a] if n == renamed[0] else [n, a] for n, a in was_for]
             kept = [t for t in was_for if t in targets]
-            if kept != was_for:
+            if kept != was_for or renamed:
                 _seal_login(conn, vault, name, kept, password, enable)
     return out
 

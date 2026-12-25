@@ -1,17 +1,19 @@
 {# While the monitoring engine checks a device with another SNMP credential (#748), the form that
-   asked for it says so, and its Save waits. And Give it a login starts with a login picked. #}
+   asked for it says so, and its Save waits. The same for a new name (#747). And Give it a login starts with a login picked. #}
 <script>
 (() => {
-  const wait = (form, on) => {
-    const says = form.querySelector("[data-checking]");
+  const wait = (form, on, what = "checking") => {
+    const says = form.querySelector(`[data-${what}]`);
     if (!says) return;
     says.hidden = !on;
     form.querySelector("button.go").disabled = on;
   };
+  const differs = (form, k) => form.elements[k] && form.elements[k].value.trim() !== form.elements[`was_${k}`].value;
   document.addEventListener("submit", e => {
     const form = e.target;
-    if (form.matches("form[data-checks]") && form.elements.snmp && form.elements.snmp.value !== form.elements.was_snmp.value)
-      wait(form, true);
+    if (!form.matches("form[data-checks]")) return;
+    if (differs(form, "name")) wait(form, true, "renaming");
+    else if (differs(form, "snmp")) wait(form, true);
   });
   document.addEventListener("click", e => {      // once the row is open
     const a = e.target.closest("a[data-give]");
@@ -21,6 +23,9 @@
     pick.dispatchEvent(new Event("change", {bubbles: true}));
     pick.focus();
   });
-  addEventListener("pageshow", () => document.querySelectorAll("form[data-checks]").forEach(f => wait(f, false)));
+  addEventListener("pageshow", () => document.querySelectorAll("form[data-checks]").forEach(f => {
+    wait(f, false);
+    wait(f, false, "renaming");
+  }));
 })();
 </script>

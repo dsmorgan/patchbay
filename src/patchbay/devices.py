@@ -2,17 +2,19 @@
 
 patchbay owns the device list: each device on Settings has a name, an
 address, and a named SNMP credential (settings_store's `devices` and
-`snmp_credentials`). This module sends the two writes that the list needs
+`snmp_credentials`). This module sends the writes that the list needs
 to the monitoring engine that the stack runs, through its API, with the
 token from the link volume:
 
 - an add (`POST /api/v0/devices`), with the IP override set to the device's
   address from the start, and its SNMP credential;
-- a removal (`DELETE /api/v0/devices/<name>`), after a confirmation on
-  Settings that says what the engine deletes with it.
+- a removal (`DELETE /api/v0/devices/<id>`), after a confirmation on
+  Settings that says what the engine deletes with it;
+- a pause of its polling (set_polling), and a rename (rename), which both
+  keep what the engine has of the device.
 
 Three callers, and only these (tests/test_read_only.py): the Settings routes
-for an add and a removal, which take a signed-in session, and the poll's
+for each write, which take a signed-in session, and the poll's
 restore step, which adds again each device that the engine lacks, as on a
 new host after a restore. Nothing here writes to an engine that you run
 yourself, and nothing changes or removes a device on its own.
@@ -29,12 +31,15 @@ import json
 import logging
 import re
 import sqlite3
+import time
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote
 
 import httpx
 
-from . import chosen_roles, db, limits, name_lookup, settings_store as store, snmp_rotation, sources
+from . import (chosen_roles, db, device_rename, limits, name_lookup, settings_store as store,
+               snmp_rotation, sources)
+from .device_rename import gave_nothing
 from .dns_fallback import name_key
 from .stack_health import BUSY_KEY, FIRST_POLL_GRACE, LIST_LAG_S
 from .vault import KeyProblem, Vault
@@ -134,16 +139,6 @@ def _base(settings: Any) -> str:
 
 FOUND = ("hostname", "sysName", "os", "hardware", "version", "device_id", "sysDescr",
          "sysObjectID")
-
-
-def gave_nothing(row: Mapping[str, Any]) -> bool:
-    """Whether the engine's row of a device says that it answered over SNMP and
-    told it nothing: no system name and no type (#695). LibreNMS takes any
-    answer as one, also a refusal such as authorizationError. An add then gives
-    the device its hostname as its system name, and `generic` as its system."""
-    return (row.get("os") == "generic"
-            and not any(row.get(k) for k in ("hardware", "sysDescr", "sysObjectID"))
-            and name_key(row.get("sysName")) in ("", name_key(row.get("hostname"))))
 
 
 def likely_cause(credential: Mapping[str, Any]) -> str:
@@ -272,11 +267,8 @@ def add(settings: Any, device: Mapping[str, Any], credential: Mapping[str, Any],
                       f"{_said(r, settings, secret)}", r.status_code)
 
 
-def _engine_id(client: httpx.Client, base: str, headers: Mapping[str, str],
-               name: str) -> int | None:
-    """The engine's id of the one device whose hostname is `name`, from its
-    list. None when it has none. The engine's own lookup of a name also
-    matches an address or an id, so a write names the device by this id."""
+def _listed(client: httpx.Client, base: str, headers: Mapping[str, str]) -> list[dict]:
+    """The engine's device list, now. Raises EngineError."""
     r = client.get(f"{base}{API}", headers=headers)
     try:
         listed = r.json().get("devices") if r.status_code == 200 else None
@@ -285,14 +277,28 @@ def _engine_id(client: httpx.Client, base: str, headers: Mapping[str, str],
     if not isinstance(listed, list):
         raise EngineError(f"The monitoring engine didn't list its devices (HTTP "
                           f"{r.status_code}).", r.status_code)
-    ids = [d.get("device_id") for d in listed if isinstance(d, dict)
-           and name_key(d.get("hostname")) == name_key(name)]
-    if not ids:
+    return [d for d in listed if isinstance(d, dict)]
+
+
+def _named(listed: Iterable[Mapping[str, Any]], name: str) -> Mapping[str, Any] | None:
+    """The row of the one device whose hostname is `name`, or None."""
+    rows = [d for d in listed if name_key(d.get("hostname")) == name_key(name)]
+    if not rows:
         return None
-    if len(ids) > 1 or isinstance(ids[0], bool) or not isinstance(ids[0], int):
+    found = rows[0].get("device_id")
+    if len(rows) > 1 or isinstance(found, bool) or not isinstance(found, int):
         raise EngineError("The monitoring engine lists that name more than once, or "
                           "without an id.")
-    return ids[0]
+    return rows[0]
+
+
+def _engine_id(client: httpx.Client, base: str, headers: Mapping[str, str],
+               name: str) -> int | None:
+    """The engine's id of the one device whose hostname is `name`, from its
+    list. None when it has none. The engine's own lookup of a name also
+    matches an address or an id, so a write names the device by this id."""
+    row = _named(_listed(client, base, headers), name)
+    return row["device_id"] if row is not None else None
 
 
 def remove(settings: Any, name: str) -> bool:
@@ -358,6 +364,144 @@ def set_polling(settings: Any, name: str, paused: bool, *, poll: bool = False) -
         raise EngineError(f"The monitoring engine refused it (HTTP {r.status_code}): "
                           f"{_said(r, settings, None)}", r.status_code)
     return True
+
+
+class RenameOpen(EngineError):
+    """The engine renamed the device, or may have, and patchbay didn't save it:
+    the next poll does, or finds that the engine didn't (settle)."""
+
+
+# how long a rename waits for a running poll, and how often it looks
+POLL_WAIT_S = 30.0
+POLL_LOOK_S = 1.0
+
+
+def rename(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str], who: str,
+           old: str, new: str) -> str:
+    """Rename a device in the managed monitoring engine, which keeps its id, its
+    graphs, and its event log (`PATCH /api/v0/devices/<id>/rename/<name>`),
+    and then everywhere in patchbay (device_rename.save, #747). Returns the new
+    name as patchbay writes it. Raises DevicesRefused or EngineError, and then
+    nothing changed, or the text says what the next poll finds out.
+
+    It holds the poll lease: no poll reads or stores the device's name
+    meanwhile. Run it with no transaction open."""
+    _base(settings)
+    new = store.check_entry("devices", {"name": new, "address": "192.0.2.1"})["name"]
+    owner, until = db.lease_owner("rename"), time.monotonic() + POLL_WAIT_S
+    while db.claim_poll_lease(conn, owner) != db.LEASE_CLAIMED:
+        if time.monotonic() >= until:
+            raise store.DevicesRefused("patchbay is polling now. Try again when the poll ends.")
+        time.sleep(POLL_LOOK_S)
+    try:
+        with db.lease_heartbeat(settings.db_path, owner):
+            _rename(conn, settings, env, who, old, new)
+    finally:
+        db.release_poll_lease(conn, owner)
+    return new
+
+
+def _rename(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str], who: str,
+            old: str, new: str) -> None:
+    base, headers = _base(settings), {"X-Auth-Token": settings.librenms_token}
+    try:
+        with _client(settings, False) as client:
+            listed = None
+            snmp_rotation.finish(conn)      # a change that ended doesn't block this
+            if device_rename.pending(conn):     # an earlier one that got no answer
+                listed = _listed(client, base, headers)
+                settle(conn, env, listed)
+                if waiting := device_rename.pending(conn):
+                    raise store.DevicesRefused(device_rename.waits(conn, [waiting["old"]]) or "")
+            doc = store.read(conn).doc
+            if why := device_rename.problem(conn, doc, old, new):
+                raise store.DevicesRefused(why)
+            if old == new:
+                return
+            row = None
+            if any(d["name"] == old and "snmp" in d for d in doc["devices"]):
+                listed = _listed(client, base, headers) if listed is None else listed
+                row = _rename_there(client, conn, base, headers, settings, who, old, new, listed,
+                                    next(d for d in doc["devices"] if d["name"] == old))
+    except httpx.HTTPError as e:
+        raise EngineError(_no_answer(e)) from None
+    except sources.BadCA as e:
+        raise EngineError(str(e)) from None
+    try:
+        device_rename.save(conn, env, who, old, new, row)
+    except (store.DevicesRefused, sqlite3.OperationalError) as e:
+        if row is None or device_rename.pending(conn) is None:
+            raise
+        why = str(e) if isinstance(e, store.DevicesRefused) else "Its database was busy."
+        raise RenameOpen(f"The monitoring engine renamed {old} to {new}, but patchbay couldn't save "
+                         f"that yet. {why} The next poll tries again.") from None
+
+
+def _rename_there(client: httpx.Client, conn: sqlite3.Connection, base: str,
+                  headers: Mapping[str, str], settings: Any, who: str, old: str, new: str,
+                  listed: list[dict], device: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The engine's half. Returns its row of the device, or None when it has
+    none: the restore step then adds the device under the new name."""
+    row, taken = _named(listed, old), _named(listed, new)
+    if taken is not None and (row is None or taken["device_id"] != row["device_id"]):
+        # someone renamed it in the engine already, or it is another device
+        if row is None and taken.get("overwrite_ip") == device["address"]:
+            return taken
+        raise EngineError(f"The monitoring engine has another device called {new}.")
+    if row is None:
+        return None
+    if why := device_rename.split(conn, old, new, row):
+        raise store.DevicesRefused(why)
+    if _busy(_refusals(conn, BUSY_KEY).get(old), db.now() + 1, db.now()):
+        raise store.DevicesRefused(f"Settings is changing {old} now, in another tab for example. "
+                                   "Try again in a moment.")
+    found = row["device_id"]
+    device_rename.begin(conn, who, found, old, new)
+    why, status, sent = "", None, True
+    try:
+        r = client.patch(f"{base}{API}/{found}/rename/{quote(new, safe='')}", headers=headers)
+        status = r.status_code
+        why = f"The monitoring engine refused it (HTTP {status}): {_said(r, settings, None)}"
+    except httpx.HTTPError as e:
+        why, sent = _no_answer(e), not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+    # its list says what it did, whatever it answered, or didn't
+    try:
+        now = next((d for d in _listed(client, base, headers) if d.get("device_id") == found), {})
+    except (httpx.HTTPError, EngineError):
+        now = {}
+    if now.get("hostname") == new:
+        return now
+    if not sent or status is not None and now.get("hostname") == row["hostname"]:
+        device_rename.drop(conn)
+        raise EngineError(why, status)
+    raise RenameOpen(f"The monitoring engine didn't say whether it renamed {old} to {new}. "
+                     "patchbay finds out at the next poll, and then shows the name that the engine "
+                     "has.", status)
+
+
+def settle(conn: sqlite3.Connection, env: Mapping[str, str], listed: Iterable[Mapping[str, Any]]
+           ) -> list[str]:
+    """End a rename that the engine got and patchbay didn't save, from the
+    engine's list: save it if the device has the new name, by its id, or drop
+    it if the engine had its time and didn't do it. Returns the poll's lines."""
+    p = device_rename.pending(conn)
+    if p is None:
+        return []
+    row = next((d for d in listed if d.get("device_id") == p["id"]), {})
+    if row.get("hostname") == p["new"]:
+        try:
+            device_rename.save(conn, env, p["who"], p["old"], p["new"], row)
+        except store.DevicesRefused as e:
+            if any(d["name"] == p["old"] for d in store.read(conn).doc.get("devices", ())):
+                return [f"[warn] devices: the monitoring engine renamed {p['old']} to {p['new']}, "
+                        f"and patchbay can't: {e}"]
+            device_rename.drop(conn)        # it was deleted here since
+            return []
+        return [f"[ok]   devices: {p['old']} is now {p['new']}, as the monitoring engine has it"]
+    if 0 <= db.now() - p["at"] < 2 * TIMEOUT_S + 60:
+        return []
+    device_rename.drop(conn)
+    return [f"[warn] devices: the monitoring engine didn't rename {p['old']} to {p['new']}"]
 
 
 def paused_there(engine_row: Mapping[str, Any] | None) -> bool:
@@ -477,6 +621,9 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
     have = engine_devices(conn)
     if newest is None or newest < since or have is None:
         return []
+    # before it looks for what the engine lacks: a half-done rename isn't that (#747)
+    settled = settle(conn, env, have.values())
+    halfway = device_rename.pending(conn) or {}
     stored = store.read(conn)
     credentials = {e["name"]: e for e in stored.doc.get("snmp_credentials", ())}
     missing = [d for d in stored.doc.get("devices", ())
@@ -488,8 +635,9 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
     held = snmp_rotation.busy(conn)
     moving = snmp_rotation.device_of(snmp_rotation.pending(conn))   # to another one (#748)
     missing = [d for d in missing if not _busy(busy.get(d["name"]), since, now)
-               and d["snmp"] != held and d["name"] != moving]
-    added, waiting, lines = [], 0, []
+               and d["snmp"] != held and d["name"] not in (
+                   moving, halfway.get("old"), halfway.get("new"))]
+    added, waiting, lines = [], 0, settled
     paused = {d["name"] for d in stored.doc.get("devices", ()) if d.get("polling") == "paused"}
     unpaused = {k: v for k, v in _refusals(conn, PAUSE_KEY).items() if k in paused}
 

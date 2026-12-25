@@ -37,7 +37,7 @@ import sqlite3
 import time
 from typing import Any, Mapping
 
-from . import db, rotation, settings_store as store
+from . import db, device_rename, rotation, settings_store as store
 from .vault import KeyProblem, Vault
 from .words import counted
 
@@ -162,6 +162,8 @@ def ask(conn: sqlite3.Connection, env: Mapping[str, str], who: str, name: str,
                           f"changes it for at most {MOST_DEVICES} at once.")
         if (waiting := pending(conn)) is not None:
             raise Refused(wait_text(waiting))
+        if why := device_rename.waits(conn, names):
+            raise Refused(why)
         vault = Vault(env)
         try:
             secret = store.check_snmp_secret(
@@ -228,6 +230,8 @@ def ask_device(conn: sqlite3.Connection, env: Mapping[str, str], who: str, devic
             raise Refused(f"The SNMP credential {name} is gone.")
         if (waiting := pending(conn)) is not None:
             raise Refused(wait_text(waiting))
+        if why := device_rename.waits(conn, [device]):
+            raise Refused(why)
         if mine["address"] != address:
             raise Refused(f"The address of {device} changed meanwhile.")
         if "snmp" not in mine or mine["snmp"] != had:

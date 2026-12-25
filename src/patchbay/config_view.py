@@ -184,7 +184,7 @@ def ox_client(settings) -> "ApiReader | config_repo.RepoReader":
     """The reader for the pages and the MCP tools: the managed engine's files
     when patchbay writes its config, else the web API at OXIDIZED_URL."""
     if config_backup.reads_repo(settings):
-        return config_repo.RepoReader()
+        return config_repo.RepoReader(former=settings.former_names)
     return ApiReader(limits.page_client(settings, "oxidized", timeout=15,
                                         base_url=settings.oxidized_url.rstrip("/")))
 
@@ -193,7 +193,7 @@ def poll_reader(settings, timeout: float = 20) -> "ApiReader | config_repo.RepoR
     """The reader for the poll: the same choice as `ox_client`, with the
     poll's limits on the web API."""
     if config_backup.reads_repo(settings):
-        return config_repo.RepoReader(most=config_repo.BLOB_MAX)
+        return config_repo.RepoReader(most=config_repo.BLOB_MAX, former=settings.former_names)
     return ApiReader(limits.poll_client(settings, "oxidized", timeout=timeout),
                      settings.oxidized_url.rstrip("/"))
 
@@ -714,6 +714,8 @@ def ox_version_row(raw: list[dict], i: int) -> dict:
         "message": (v.get("message") or v.get("subject") or "").strip(),
         "author": _ox_author(v),
         "prev": raw[i + 1].get("oid", "") if i + 1 < len(raw) else None,
+        # the file of a version from before the device was renamed (#747)
+        **({"path": v["path"]} if v.get("path") else {}),
     }
 
 
