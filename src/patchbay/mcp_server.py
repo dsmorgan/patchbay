@@ -482,11 +482,6 @@ PORT_ENDPOINT_LIMIT = 10
 DEVICE_PORT_LIMIT = 100
 
 
-def _col(row, key: str):
-    """A named column, or None where an older database lacks it."""
-    return row[key] if key in row.keys() else None
-
-
 def _cap(items: list, limit: int, flags: dict) -> list:
     """The first `limit` items; sets flags["truncated"] when more exist."""
     if len(items) > limit:
@@ -865,9 +860,9 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
                                else round((db.now() - d["last_seen"]) / 60, 1)),
         stale=page["stale"],
         **_mgmt(d["mgmt_ip"]), parent=d["parent"], vendor=d["vendor"],
-        model=d["model"], os=d["os"], serial=_col(d, "serial"),
-        temperature_c=_col(d, "temperature") if live else None,
-        cpus=_col(d, "cpus"), mem_bytes=_col(d, "mem_bytes"),
+        model=d["model"], os=d["os"], serial=d["serial"],
+        temperature_c=d["temperature"] if live else None,
+        cpus=d["cpus"], mem_bytes=d["mem_bytes"],
         booted_at=iso_utc(page["booted_at"]),
         uptime_s=(None if page["booted_at"] is None
                   else max(0, int(db.now() - page["booted_at"]))),
@@ -900,12 +895,12 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             kind="vnic" if device_view.is_vnic(p["name"]) else port_kind(p["name"]),
             oper_status=p["oper_status"], admin_status=p["admin_status"],
             speed_bps=p["speed_bps"], speed=attention.human_speed(p["speed_bps"]),
-            last_speed_bps=_col(p, "last_speed_bps") or None,
-            rated_speed_bps=_col(p, "rated_speed_bps") or None,
+            last_speed_bps=p["last_speed_bps"] or None,
+            rated_speed_bps=p["rated_speed_bps"] or None,
             capacity_bps=cap or None,
-            in_bps=_col(p, "in_bps") if live and not stale else None,
-            out_bps=_col(p, "out_bps") if live and not stale else None,
-            mac=p["mac"], ip=_col(p, "ip"), ip6=_col(p, "ip6"),
+            in_bps=p["in_bps"] if live and not stale else None,
+            out_bps=p["out_bps"] if live and not stale else None,
+            mac=p["mac"], ip=p["ip"], ip6=p["ip6"],
             description=p["description"],
             vlans=_port_vlans(vp),
             mirror=role[0] if role else None,
@@ -914,7 +909,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
                     for link in page["links_by_port"].get(p["name"], [])],
             endpoint_count=len(eps),
             endpoints=[PortEndpoint(**_endpoint(e, page, out)) for e in _cap(eps, ep_limit, out)],
-            last_change=iso_utc(_col(p, "last_change")),
+            last_change=iso_utc(p["last_change"]),
             counters=counters,
             last_seen=iso_utc(p["last_seen"]), stale=stale))
     out["ports"] = built

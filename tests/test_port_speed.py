@@ -214,8 +214,6 @@ def test_best_speed_is_the_most_a_port_is_known_to_run():
                        "rated_speed_bps": 10 * G}) == 25 * G
     assert best_speed({"speed_bps": None, "last_speed_bps": None,
                        "rated_speed_bps": 0}) is None
-    # a row from an older database lacks the columns
-    assert best_speed({"speed_bps": G}) == G
 
 
 def _conn():

@@ -166,11 +166,5 @@ def best_speed(port: Any) -> int | None:
     negotiated speed, the speed it last ran at while up, and the speed
     its name rates it at. None when nothing is known. For choosing a
     spare port (#295): a down port's own speed is 0 or unknown."""
-    def col(key: str) -> Any:
-        try:
-            return port[key]
-        except (KeyError, IndexError):  # a row from an older database
-            return None
-    known = [v for v in (col("speed_bps"), col("last_speed_bps"),
-                         col("rated_speed_bps")) if v]
-    return max(known) if known else None
+    return max(filter(None, (port["speed_bps"], port["last_speed_bps"],
+                             port["rated_speed_bps"])), default=None)
