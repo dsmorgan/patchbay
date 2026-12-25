@@ -1452,6 +1452,8 @@ def test_backup_signin_without_a_password_keeps_the_live_sign_in(
     ({**STACK, "PATCHBAY_AUTH": "none"}, "off"),    # the env file sets the mode
     ({**STACK, "PATCHBAY_AUTH": "oidc"}, "off"),
     ({**STACK, "PATCHBAY_PASSWORD": "from-env-file"}, "setup"),    # unused while it is set
+    ({"container": "podman"}, "setup"),     # the Podman guide's `podman run`: no PATCHBAY_STACK
+    ({"container": "podman", "PATCHBAY_AUTH": "none"}, "off"),
 ])
 def test_restore_without_a_password_or_a_live_database_does_as_a_first_start(
         home, clean_env, capsys, flag, env, sign_in):
