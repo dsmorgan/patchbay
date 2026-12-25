@@ -242,7 +242,7 @@ client. [deployment.md](deployment.md#back-up-and-restore) covers scheduling and
   credentials and webhook URLs live in the database, encrypted with a key in a separate
   file, and are kept out of the UI, snapshots, and logs. While sign-in is off, source
   credentials stay in the env file ([ADR-0005](adr/0005-settings.md)).
-- A saved credential goes only to the address it was saved for: changing the address, or
+- A source's saved credential goes only to the address it was saved for: changing the address, or
   weakening the certificate check, needs the credential again, and patchbay follows no
   redirects.
 - Legacy-crypto devices, such as FastIron 08.0.30 with its DH-group1-SHA1-only SSH, are handled

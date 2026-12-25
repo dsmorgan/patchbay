@@ -226,8 +226,10 @@ in `password_env`, in the same way. The name must end in `_PASSWORD`,
 of the variables that patchbay or the stack reads for itself. If that variable isn't set, the saved
 password stays. A file that doesn't list `logins` leaves the logins and their
 passwords as they are, and the same goes for `devices` and `device_logins`:
-removing a device, or its login, means that you enter the password again to
-give it back. To remove them all, write `device_logins = []`. The **Import** on **Settings** never reads a password,
+a device that an import gives a login, or adds at another address, waits for the
+saved password until you save its form on [Devices](#devices), or until the
+import reads the password from its variable. A file never sends a saved password
+to another device, because it can come from elsewhere. To remove them all, write `device_logins = []`. The **Import** on **Settings** never reads a password,
 and it imports changes to the logins only for a signed-in session.
 
 #### Plugins in the settings file
@@ -1132,7 +1134,7 @@ then outlives the engine: a new host gets its devices back from a backup.
   credential to one, or a config backup login's password to one that no saved
   password goes to yet, you select a box that names the address. This holds for
   **Add a device**, a row's **Edit**, and the Logins form, in setup too, however the
-  address got there. The first password of a login goes to every device that uses the
+  address got there, and for a saved password as for one that you enter. The first password of a login goes to every device that uses the
   login, not only to the one on the form, so the form has a box for each of them that
   is on the internet. `patchbay settings import` and a first start from a settings
   file don't ask: your file names each address. A 6to4, Teredo, or NAT64 address
@@ -1147,18 +1149,14 @@ then outlives the engine: a new host gets its devices back from a backup.
   waits an hour before the next try, and **Settings** shows the engine's answer.
   A device whose polling is paused comes back paused.
 - **Config backup:** the add form, and **Edit** on a device's row, pick the device's
-  config backup login and its Oxidized model. When patchbay has the login's password
-  for this device, the form says so and has no password box. It asks for the password,
-  and the enable password when the login has one, only when it needs them: the login is
-  new to this device, the device's address changed, or patchbay has none that it can
-  read. patchbay sends a saved password only to the devices that it was saved for, so
-  what you enter must be the login's saved password. To change that, go to
-  [Config backup logins](#config-backup-logins). It's for this device alone: another
-  device that waits for the password, because its address changed, still waits until
-  you enter it on that device's form or on **Config backup logins**. patchbay logs
-  the login, the device, and who entered it when a password isn't the saved one, never
-  the password. When the login has no password that patchbay can read, what you enter
-  becomes the password for every device that uses it, and the form names them.
+  config backup login and its Oxidized model. A saved login takes no password (#746):
+  patchbay uses the saved one, and the enable password when the login has one, for this
+  device too. A device can also wait for the password, because an import gave it the
+  login or another address. Its form says so, and saving the form sends the password
+  there. Nothing else that you change does, except a new password on
+  [Config backup logins](#config-backup-logins). Only when the login has no password
+  that patchbay can read does the form ask for one. What you enter then becomes the
+  password for every device that uses the login, and the form names them.
   **New login...** makes a login, with its user name, password, and optional enable
   password, and gives it to the device in the same save. A new model needs no
   password, and neither does taking the login away, which keeps the history of the
@@ -1351,11 +1349,14 @@ entry) stays out of the engine's list and keeps its login.
 
 A login's password follows the rules of a source's credential: patchbay
 encrypts it with [the key file](#the-key-file), never shows it again, leaves it
-out of exports, and records only that it changed. It goes only to the
-devices, at the addresses, that it was saved for. So you enter it again when
-you give the login another device, rename the login, or when a device that
-uses it gets another address. Until then, patchbay leaves that device out of
-the engine's list, and **Settings** and the poll's log say why. Changing a
+out of exports, and records only that it changed, and which devices it was
+given to. It goes only to the
+devices, at the addresses, that you gave the login on **Settings**, and you
+don't enter it again to give the login another device or a new name. An
+[import](#the-settings-file) that does either never sends the saved password
+further: a device waits, and a renamed login has none. patchbay leaves such a device out of
+the engine's list, and **Settings** and the poll's log say why. If the key file is
+missing or is another one, patchbay can't read the password, and the forms ask for it. Changing a
 login takes a signed-in session: `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open
 it.
 
@@ -1459,8 +1460,7 @@ A login's enable password is for devices whose config takes privileged mode:
 the engine enters it with `enable` after it signs in. It's optional, and it
 follows the password's rules: encrypted with the key file, never shown again,
 left out of exports, recorded in the history without the secret, and sent
-only to the devices that it was saved for. Give the login another device and
-you enter both again. Deleting the login's password deletes it too. A form
+to the same devices. Deleting the login's password deletes it too. A form
 that doesn't post it, and an import that doesn't set its variable, keep the
 saved one.
 

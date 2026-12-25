@@ -167,11 +167,14 @@ def test_an_inside_device_that_joins_a_login_for_an_internet_device(client, engi
 @pytest.mark.parametrize("path", PATHS)
 def test_a_saved_password_asks_only_where_this_form_sends_it(client, path, script):
     """An import gave `bk` to e1, which waits for the password. A device's form sends the saved
-    password to that device alone, and the login's own form sends it to all of them."""
+    password to that device alone, with nothing to enter (#746), and a password entered on the
+    login's own form goes to all of them."""
     page, action, who, _ = PATHS[path]
     share(client, E2, login="bk", password=PASSWORD)
     imported(lambda doc: give(doc, "e1"))
     form, typed = opened(client, path, script)
+    entered = {"password": PASSWORD} if action == LOGINS else {}
+    typed = {**{k: v for k, v in typed.items() if k != "password"}, **entered}
     r = client.post(action, data=form.filled(**typed), headers=SAME, follow_redirects=False)
     if who == "in1" or action == ADD:
         assert "confirm_public" not in form.boxes
@@ -182,8 +185,54 @@ def test_a_saved_password_asks_only_where_this_form_sends_it(client, path, scrip
     form = form_of(r.text, action, who)
     assert form.boxes["confirm_public"] == ["203.0.113.7"]
     r = client.post(action, headers=SAME, follow_redirects=False, data=form.filled(
-        password=PASSWORD, confirm_public="203.0.113.7"))
+        **entered, confirm_public="203.0.113.7"))
     assert saved(r) and sealed() == {"bk": [E1, E2]}
+
+
+@pytest.mark.parametrize("page,device", [("/settings/devices", "e1"), (SETUP, "e2")])
+def test_a_saved_password_takes_a_yes_for_an_internet_device(client, page, device):
+    """The login is picked without a script: the refused save has the box."""
+    share(client, IN1, password=PASSWORD)
+    address = dict([E1, E2])[device]
+    form = form_of(client.get(page).text, EDIT, device)
+    assert form.fields["login"] == "aa"
+    r = client.post(EDIT, data=form.filled(login="bk", model="ios"), headers=SAME)
+    assert r.status_code == 400 and f"{device} at {address} is on the internet" in r.text
+    assert sealed() == {"bk": [IN1]} and PASSWORD not in r.text
+    form = form_of(r.text, EDIT, device)
+    assert form.boxes["confirm_public"] == [address] and "password" not in form.fields
+    assert saved(client.post(EDIT, data=form.filled(confirm_public=address), headers=SAME,
+                             follow_redirects=False))
+    assert sealed() == {"bk": sorted([IN1, [device, address]])}
+    # with the script, the box is there from the start
+    form = form_of(client.get("/settings/devices").text, EDIT, "e1" if device == "e2" else "e2")
+    assert form.pick_login("bk").boxes["confirm_public"] and "password" not in form.fields
+
+
+def test_a_device_that_moves_to_an_internet_address_takes_a_yes(client):
+    """An import moved it: it waits, and neither its form nor another change sends the password
+    there without the yes for that address."""
+    share(client, IN1, password=PASSWORD)
+    old = client.get("/settings/devices").text
+    with db.connect(load_settings().db_path) as conn:
+        store.change_devices(conn, environment(), "import", lambda doc: {
+            **doc, "devices": [d for d in doc["devices"] if d["name"] != "in1"]})
+        store.change_devices(conn, environment(), "import", lambda doc: {
+            **doc, "devices": [*doc["devices"], {"name": "in1", "address": "203.0.113.50"}]})
+    imported(lambda doc: give({**doc, "device_logins": [
+        e for e in doc.get("device_logins", ()) if e["device"] != "in1"]}, "in1"))
+    assert sealed() == {"bk": []}
+    r = send(client, old, EDIT, "in1")      # the page showed 192.0.2.5
+    assert r.status_code == 409 and sealed() == {"bk": []}
+    # a new name for the login sends nothing there, so it asks nothing
+    assert saved(send(client, "/settings/logins", LOGINS, "bk", name="bk2"))
+    assert sealed() == {"bk2": []}
+    r = send(client, "/settings/devices", EDIT, "in1")
+    assert r.status_code == 400 and "in1 at 203.0.113.50 is on the internet" in r.text
+    assert form_of(r.text, EDIT, "in1").boxes["confirm_public"] == ["203.0.113.50"]
+    assert sealed() == {"bk2": []}
+    r = send(client, r.text, EDIT, "in1", confirm_public="203.0.113.50")
+    assert saved(r) and sealed() == {"bk2": [["in1", "203.0.113.50"]]}
 
 
 def test_a_new_internet_device_and_its_login_ask_in_one_message(client, engine):

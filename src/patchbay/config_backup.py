@@ -219,7 +219,8 @@ def nodes(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
         address = devices[name]["address"]
         if [name, address] not in was_for:
             left[name] = (f"its login's password was saved before {name} had that login, or "
-                          "that address: enter the password again on Settings")
+                          "that address: to send it there, select Edit on the device's row "
+                          "under Settings > Devices, and save")
             continue
         out.append(Node(name, address, e["model"], logins[login]["user"], password, enable))
     return sorted(out, key=lambda n: n.name), left

@@ -129,7 +129,7 @@ def test_a_password_goes_only_where_it_was_saved_for(conn, env):
     moved = [dict(d, address="192.0.2.99") if d["name"] == "sw2" else d for d in DEVICES]
     _set(conn, env, {"devices": moved})
     found, left = cb.nodes(st.read(conn).doc, st.read(conn).login_secrets, vault)
-    assert [n.name for n in found] == ["sw1"] and "enter the password again" in left["sw2"]
+    assert [n.name for n in found] == ["sw1"] and "select Edit on the device's row" in left["sw2"]
     # moving it back doesn't bring it back: the narrowing above encrypted it for sw1 alone
     _set(conn, env, {"devices": DEVICES})
     assert [n.name for n in cb.nodes(st.read(conn).doc, st.read(conn).login_secrets,
@@ -508,7 +508,7 @@ def test_a_signed_in_session_adds_a_login_and_the_engine_gets_it_at_once(client,
     assert "The engine's device list has 2 devices." in page
 
 
-def test_adding_a_device_to_a_saved_login_needs_the_password(client, conn, env, engine):
+def test_a_checklist_that_adds_a_device_to_a_saved_login_sends_it_the_password(client, conn, env, engine):
     _set(conn, env, {"devices": DEVICES})
     client.post("/settings/logins", data=_form(), headers=SAME)
     doc = st.read(conn)
@@ -516,11 +516,7 @@ def test_adding_a_device_to_a_saved_login_needs_the_password(client, conn, env, 
     form = _form(old="switches", rid=rid, password="", device=["sw1", "sw2", "sw3"],
                  **{"model.sw3": "ios"})
     r = client.post("/settings/logins", data=form, headers=SAME)
-    assert r.status_code == 400 and "sw3" in r.text and SECRET not in r.text
-    # with it, sw3 is in the list
-    r = client.post("/settings/logins", data={**form, "password": SECRET2}, headers=SAME)
-    assert r.status_code == 303
-    assert (engine.configs / "router.db").read_text().count(SECRET2) == 3
+    assert r.status_code == 303 and (engine.configs / "router.db").read_text().count(SECRET) == 3
 
 
 def test_a_stale_page_is_refused(client, conn, env):
@@ -595,6 +591,8 @@ def test_with_sign_in_off_nobody_changes_logins(clean_env, engine, override):
     from patchbay import web
     with TestClient(web.app, follow_redirects=False) as c:
         assert c.post("/settings/logins", data=_form(), headers=SAME).status_code == 403
+        assert c.post("/settings/devices/login", headers=SAME, data={
+            "device": "sw1", "login": "switches", "model": "ios"}).status_code == 403
         page = c.get("/settings/logins").text
     assert "Device credentials take sign-in" in page and "Add a login" not in page
 
@@ -886,6 +884,41 @@ def test_the_import_takes_the_password_from_the_variable_it_names(tmp_path, conn
     assert 'password_env = "SWITCH_BACKUP_PASSWORD"' in exported and SECRET not in exported
 
 
+@pytest.mark.parametrize("how", ["command", "page"])
+def test_an_import_never_sends_a_saved_password_to_another_device(
+        tmp_path, conn, env, clean_env, client, engine, how):
+    """The file can come from elsewhere: a device that it gives a login waits,
+    and a login that it renames has no password. Only the forms do more (#746)."""
+    clean_env.setenv("SWITCH_BACKUP_PASSWORD", SECRET)
+    # the page imports no device, so that one is there already
+    file = FILE + '[[devices]]\nname = "sw9"\naddress = "192.0.2.19"\n'
+    assert _import(tmp_path, env, file) == 0
+    clean_env.delenv("SWITCH_BACKUP_PASSWORD")
+    was = _opened(conn, env)
+    more = file + """
+[[device_logins]]
+device = "sw9"
+login = "switches"
+model = "ios"
+"""
+
+    def bring(text):
+        if how == "command":
+            assert _import(tmp_path, env, text) == 0
+            return
+        Path(st.settings_file(os.environ)).write_text(text)
+        doc = st.read(conn).doc
+        picks = [x.id for x in st.diff(doc, st.with_file(doc, st.site_file(os.environ)))]
+        r = client.post("/settings/import", json={"picks": picks}, headers=SAME)
+        assert r.status_code == 200, r.text
+    bring(more)
+    got = st.read(conn)
+    assert len(got.doc["device_logins"]) == 2 and _opened(conn, env) == was
+    assert "sw9" in cb.nodes(got.doc, got.login_secrets, st.Vault(env))[1]
+    bring(more.replace('"switches"', '"renamed"'))
+    assert st.read(conn).login_secrets == {}
+
+
 def test_an_import_without_logins_keeps_them(tmp_path, conn, env, clean_env):
     clean_env.setenv("SWITCH_BACKUP_PASSWORD", SECRET)
     _import(tmp_path, env, FILE)
@@ -1073,46 +1106,81 @@ def test_a_devices_form_has_no_password_box_when_the_saved_one_goes_there(client
     assert r.status_code == 303 and _opened(conn, env)[1:] == (SECRET, ENABLE_PW)
 
 
-def test_a_devices_form_asks_for_what_a_login_new_to_it_needs(client, conn, env, engine):
+def test_a_picked_login_goes_to_the_device_without_its_password(client, conn, env, engine):
+    """#746: patchbay opens the saved password, and the enable password, and
+    encrypts them again for the device too."""
     _enabled(conn, env)
-    says, asks, posts = _asks(_edit_form(_devices_page(client), "sw3"))
-    assert says == "switches is new to this device. Enter its password and enable password."
-    assert asks == "password enable" and posts == ["password", "enable"]
-    form = {"device": "sw3", "login": "switches", "model": "ios"}
-    for typed in ({}, {"password": SECRET}, {"enable": ENABLE_PW}):
-        r = client.post("/settings/devices/login", data={**form, **typed}, headers=SAME)
-        assert r.status_code == 400 and SECRET not in r.text and ENABLE_PW not in r.text
+    before = _opened(conn, env)
+    assert _asks(_edit_form(_devices_page(client), "sw3")) == (
+        "patchbay uses the saved password and enable password of switches. There is nothing to "
+        "enter.", "", [])
     r = client.post("/settings/devices/login", headers=SAME,
-                    data={**form, "password": SECRET, "enable": ENABLE_PW})
-    assert r.status_code == 303
-    assert [d[0] for d in _opened(conn, env)[0]] == ["sw1", "sw3"]
+                    data={"device": "sw3", "login": "switches", "model": "ios", "seen": "192.0.2.12"})
+    assert r.status_code == 303 and r.headers["location"].endswith("?login=saved#device-sw3")
+    assert _opened(conn, env) == (sorted([*before[0], ["sw3", "192.0.2.12"]]), SECRET, ENABLE_PW)
+    assert (engine.configs / "router.db").read_text().splitlines()[-2:] == [
+        f"{name}\t{address}\tios\tbackup\t{SECRET}\t{ENABLE_PW}"
+        for name, address in (("sw1", "192.0.2.10"), ("sw3", "192.0.2.12"))]
+    said = [h["new"] for h in st.history(conn, 100)]
+    assert ("login switches: password and enable password given to sw3 at 192.0.2.12") in said
+    kept = _everywhere(conn, env)
+    assert SECRET not in kept and ENABLE_PW not in kept and _devices_page(client)
 
 
-def test_a_devices_form_asks_again_after_its_address_changed(client, conn, env, engine):
+def test_a_device_at_a_new_address_waits_until_its_own_form_is_saved(client, conn, env, engine):
     _two(conn, env)
     _set(conn, env, {"devices": [{"name": "sw1", "address": "192.0.2.99"}, *DEVICES[1:]]})
     page = _devices_page(client)
     assert _asks(_edit_form(page, "sw1")) == (
-        "The password of switches is not saved for this device at its address. Enter it again.", "password",
-        ["password"])
+        "This device waits for the saved password of switches, because its address changed or an "
+        "import gave it the login. Save to send it to 192.0.2.99.", "", [])
     assert _asks(_edit_form(page, "sw2")) == (SAVED, "", [])
     got = st.read(conn)
     assert "sw1" in cb.nodes(got.doc, got.login_secrets, st.Vault(env))[1]     # left out, as said
+    assert "saved, but a device waits for it" in client.get("/settings/logins").text
+    # a new model from setup, whose form shows no address, sends nothing
+    form = {"device": "sw1", "login": "switches", "model": "nxos"}
+    r = client.post("/settings/devices/login", data=form, headers=SAME)
+    assert r.status_code == 303 and [t[0] for t in _opened(conn, env)[0]] == ["sw2"]
+    assert {e["device"]: e["model"] for e in st.read(conn).doc["device_logins"]}["sw1"] == "nxos"
+    # nor does a page from before the change
+    r = client.post("/settings/devices/login", data={**form, "seen": "192.0.2.10"}, headers=SAME)
+    assert r.status_code == 409 and "address of sw1 changed after you opened" in r.text
+    assert [t[0] for t in _opened(conn, env)[0]] == ["sw2"]
+    # its own form, with nothing else to change, does
+    r = client.post("/settings/devices/login", data={**form, "seen": "192.0.2.99"}, headers=SAME)
+    assert r.status_code == 303 and "sw1\t192.0.2.99" in (engine.configs / "router.db").read_text()
+    assert st.history(conn, 1)[0]["new"] == "login switches: password given to sw1 at 192.0.2.99"
+    # saved once more, it changes nothing
+    before = st.read(conn).login_secrets
+    client.post("/settings/devices/login", data={**form, "seen": "192.0.2.99"}, headers=SAME)
+    assert st.read(conn).login_secrets == before
 
 
 def test_a_devices_form_asks_when_nothing_is_saved_or_it_cant_be_read(client, conn, env, engine):
     _set(conn, env, {"devices": DEVICES, "logins": [{"name": "switches", "user": "backup"}]})
     says, asks, posts = _asks(_edit_form(_devices_page(client), "sw1"))
     assert says.startswith("switches has no saved password.") and "also for" not in says
-    assert asks == "password optional" and posts == ["password", "enable"]
+    assert asks == "password" and posts == ["password", "enable"]
     _two(conn, env)
     os.unlink(st.Vault(env).path)
     says, asks, posts = _asks(_edit_form(_devices_page(client), "sw1"))
     assert says == ("patchbay can't read the saved password of switches. Enter it again, and its "
                     "enable password if it has one. They are also for sw2 (2001:db8::2).")
-    assert asks == "password optional" and posts == ["password", "enable"]
+    assert asks == "password" and posts == ["password", "enable"]
     logins = client.get("/settings/logins").text
     assert re.search(r'data-l="Enable password">can(&#39;|\')t tell<', logins)
+    # another device, or a new name, needs it, and the one that can't be read stays
+    before = st.read(conn)
+    rid = login_view.login_id(before.doc, before.login_secrets, "switches")
+    for url, data in (
+            ("/settings/devices/login", {"device": "sw3", "login": "switches", "model": "ios"}),
+            ("/settings/logins", {"old": "switches", "rid": rid, "devices": "keep",
+                                  "name": "access", "user": "backup"})):
+        r = client.post(url, data=data, headers=SAME)
+        assert r.status_code == 400 and "Password: enter it again: patchbay can&#39;t read" in r.text
+        assert re.search(r'name="password"[^>]*aria-invalid="true"', r.text)
+        assert st.read(conn).login_secrets == before.login_secrets
     # what is typed replaces what can't be read, for each device of the login
     r = client.post("/settings/devices/login", headers=SAME, data={
         "device": "sw1", "login": "switches", "model": "ios", "password": SECRET2})
@@ -1120,39 +1188,35 @@ def test_a_devices_form_asks_when_nothing_is_saved_or_it_cant_be_read(client, co
     assert (engine.configs / "router.db").read_text().count(SECRET2) == 2
 
 
-def test_an_import_that_gives_a_login_asks_for_its_password(client, conn, env, engine):
+def test_a_device_that_an_import_gave_a_login_waits(client, conn, env, engine):
     _enabled(conn, env)
     _set(conn, env, {"device_logins": [{"device": d, "login": "switches", "model": "ios"}
                                        for d in ("sw1", "sw3")]})
     says, asks, _ = _asks(_edit_form(_devices_page(client), "sw3"))
-    assert says == ("The password and enable password of switches are not saved for this device "
-                    "at its address. Enter them again.") and asks == "password enable"
+    assert says.startswith("This device waits for the saved password and enable password of")
+    assert says.endswith("Save to send them to 192.0.2.12.") and asks == ""
+    assert [t[0] for t in _opened(conn, env)[0]] == ["sw1"]
 
 
 def test_a_devices_form_never_changes_the_password_of_a_login(client, conn, env, engine):
+    """The form has no box for one: a page from before the login had a
+    password can still post it."""
     _two(conn, env)
     before = st.read(conn)
-    for device, typed, why in (
-            ("sw3", {"password": SECRET2}, "isn&#39;t the one saved for switches"),
-            ("sw1", {"password": SECRET2}, "isn&#39;t the one saved for switches"),
-            ("sw3", {"password": SECRET, "enable": ENABLE_PW}, "switches has none"),
-            ("sw1", {"enable": ENABLE_PW}, "switches has none")):
+    for device, typed in (("sw3", {"password": SECRET2}), ("sw1", {"password": SECRET2}),
+                          ("sw3", {"password": SECRET}), ("sw1", {"enable": ENABLE_PW})):
         r = client.post("/settings/devices/login", headers=SAME, data={
             "device": device, "login": "switches", "model": "ios", **typed})
-        assert r.status_code == 400 and why in r.text and "Config backup logins" in r.text
+        assert r.status_code == 400 and "switches has a saved password now" in r.text
         for pw in (SECRET, SECRET2, ENABLE_PW):
             assert pw not in r.text
+        assert _asks(r.text)[1:] == ("", []) and "Enter the password again" not in r.text
         now = st.read(conn)
         assert (now.doc, now.login_secrets) == (before.doc, before.login_secrets)
-    _set(conn, env, {}, {"switches": st.Typed(None, ENABLE_PW)})
-    r = client.post("/settings/devices/login", headers=SAME, data={
-        "device": "sw3", "login": "switches", "model": "ios", "password": SECRET,
-        "enable": "another"})
-    assert r.status_code == 400 and "Enable password: this isn&#39;t the one saved" in r.text
 
 
 @pytest.mark.parametrize("enable", [None, ENABLE_PW])
-def test_a_password_on_one_devices_form_leaves_another_waiting(client, conn, env, engine, enable):
+def test_a_change_of_something_else_leaves_a_device_waiting(client, conn, env, engine, enable):
     _set(conn, env, {"devices": DEVICES, "logins": [{"name": "switches", "user": "backup"}],
                      "device_logins": [{"device": d, "login": "switches", "model": "ios"}
                                        for d in ("sw1", "sw2")]},
@@ -1160,39 +1224,39 @@ def test_a_password_on_one_devices_form_leaves_another_waiting(client, conn, env
     _set(conn, env, {"devices": [dict(d, address="192.0.2.99") if d["name"] == "sw2" else d
                                  for d in DEVICES]})
     asks = _asks(_edit_form(_devices_page(client), "sw2"))
-    assert "not saved for this device at its address" in asks[0]
-    typed = {"login": "switches", "model": "ios", "password": SECRET, "enable": enable or ""}
-    router = engine.configs / "router.db"
-    for device in ("sw3", "sw1"):
-        r = client.post("/settings/devices/login", data={**typed, "device": device}, headers=SAME)
-        assert r.status_code == 303
-        assert [t[0] for t in _opened(conn, env)[0]] == ["sw1", "sw3"]
-        assert _opened(conn, env)[1:] == (SECRET, enable)
+    assert "This device waits for" in asks[0]
+    router, name = engine.configs / "router.db", "switches"
+
+    def login(**changes):
+        got = st.read(conn)
+        return "/settings/logins", {
+            "old": name, "rid": login_view.login_id(got.doc, got.login_secrets, name),
+            "devices": "keep", "name": name, "user": "backup", **changes}
+
+    def device(device, seen):
+        return "/settings/devices/login", {"device": device, "login": name, "model": "ios", "seen": seen}
+    for post, after in ((lambda: device("sw3", "192.0.2.12"), "switches"),
+                        (lambda: device("sw1", "192.0.2.10"), "switches"),
+                        (lambda: login(user="reader"), "switches"),
+                        (lambda: login(name="access"), "access"),
+                        (lambda: ("/settings/devices/backup", {"name": "sw2", "to": "paused"}), "access"),
+                        (lambda: ("/settings/devices/backup", {"name": "sw2", "to": "on"}), "access")):
+        url, data = post()
+        assert client.post(url, data=data, headers=SAME).status_code == 303
+        name = after
+        assert [t[0] for t in _opened(conn, env, name)[0]] == ["sw1", "sw3"]
+        assert _opened(conn, env, name)[1:] == (SECRET, enable)
         assert "192.0.2.99" not in router.read_text() and router.read_text().count(SECRET) == 2
-        assert _asks(_edit_form(_devices_page(client), "sw2")) == asks
-        assert "sw2" in cb.nodes(st.read(conn).doc, st.read(conn).login_secrets, st.Vault(env))[1]
+    got = st.read(conn)
+    assert "sw2" in cb.nodes(got.doc, got.login_secrets, st.Vault(env))[1]
     # the Logins form says where a password goes, the waiting address included
     form = client.get("/settings/logins").text.split('id="login-1-edit"')[1].split("</form>")[0]
     assert "goes to: sw1, sw2 (waiting for it, at 192.0.2.99), sw3." in " ".join(form.split())
+    assert ("The saved enable password goes with it" in form) == bool(enable)
     # its own form ends the wait
-    r = client.post("/settings/devices/login", data={**typed, "device": "sw2"}, headers=SAME)
-    assert r.status_code == 303 and "192.0.2.99" in router.read_text()
-
-
-def test_a_refused_mismatch_is_logged_without_the_value_and_checked_last(client, conn, env, engine,
-                                                                         caplog):
-    _two(conn, env)
-    data = {"device": "sw3", "login": "switches", "model": "ios", "password": SECRET2}
-    # another field is wrong: that is said, and nothing of the password
-    r = client.post("/settings/devices/login", data={**data, "model": "no model"}, headers=SAME)
-    assert r.status_code == 400 and "the one saved for" not in r.text
-    assert "saved one" not in caplog.text
-    r = client.post("/settings/devices/login", data=data, headers=SAME)
-    assert r.status_code == 400
-    line = next(m for m in caplog.messages if "isn't the saved one" in m)
-    assert "'switches'" in line and "'sw3'" in line and "'operator'" in line
-    assert SECRET not in caplog.text and SECRET2 not in caplog.text
-    assert re.search(r'<a data-change href="/settings/logins\?edit=\w+#login-1-edit">', r.text)
+    url, data = device("sw2", "192.0.2.99")
+    assert client.post(url, data=data, headers=SAME).status_code == 303
+    assert "192.0.2.99" in router.read_text() and _opened(conn, env, name)[1:] == (SECRET, enable)
 
 
 def test_a_new_login_name_differs_in_more_than_case(client, conn, env, engine):
@@ -1248,27 +1312,27 @@ def test_keep_on_a_new_login_keeps_nothing_and_takes_the_devices_it_names(client
 
 def test_a_refused_device_login_shows_the_boxes_it_needs_without_a_script(client, conn, env, engine):
     _enabled(conn, env)
-    _set(conn, env, {"logins": [{"name": "routers", "user": "backup"},
-                                {"name": "switches", "user": "backup"}],
-                     "device_logins": [{"device": "sw1", "login": "switches", "model": "ios"}]},
-         {"routers": SECRET2})
-    # sw1's form has no box, so picking routers there without a script posts none
+    # sw1's form has no box, so picking a new login there without a script posts none
     r = client.post("/settings/devices/login", headers=SAME,
-                    data={"device": "sw1", "login": "routers", "model": "junos"})
-    assert r.status_code == 400
-    assert _asks(r.text, "routers") == ("routers is new to this device. Enter its password.",
-                                        "password", ["password"])
-    assert re.search(r'<option value="routers"[^>]* selected>', r.text)
-    assert 'value="junos"' in r.text and 'name="device" value="sw1"' in r.text
-    # a new login the same way, with what was typed
-    r = client.post("/settings/devices/login", headers=SAME,
-                    data={"device": "sw1", "login": login_view.NEW, "model": "ios"})
+                    data={"device": "sw1", "login": login_view.NEW, "model": "junos"})
     assert r.status_code == 400
     assert _asks(r.text, login_view.NEW)[2] == ["login_name", "login_user", "password", "enable"]
+    assert 'value="junos"' in r.text and 'name="device" value="sw1"' in r.text
     # a stale one doesn't: there is nothing to fix
     r = client.post("/settings/devices/login", headers=SAME,
                     data={"device": "sw1", "login": "gone", "model": "ios"})
     assert r.status_code == 409 and "data-pick" not in r.text
+
+
+def test_a_device_moves_from_one_saved_login_to_another(client, conn, env, engine):
+    _two(conn, env)
+    _set(conn, env, {"logins": [{"name": "routers", "user": "reader"},
+                                {"name": "switches", "user": "backup"}]}, {"routers": SECRET2})
+    r = client.post("/settings/devices/login", headers=SAME, data={
+        "device": "sw1", "login": "routers", "model": "junos", "seen": "192.0.2.10"})
+    assert r.status_code == 303
+    assert _opened(conn, env, "routers")[:2] == ([["sw1", "192.0.2.10"]], SECRET2)
+    assert [t[0] for t in _opened(conn, env)[0]] == ["sw2"]     # and the other one narrows
 
 
 NEW_LOGIN = {"device": "sw3", "login": login_view.NEW, "model": "ios", "login_name": "core",
@@ -1340,15 +1404,63 @@ def test_a_saved_logins_form_keeps_its_devices(client, conn, env, engine):
     assert len(_opened(conn, env, "access")[0]) == 2 and _opened(conn, env, "access")[1] == SECRET2
 
 
+def test_a_renamed_login_keeps_its_passwords(client, conn, env, engine):
+    """#746: nothing to enter. A second form that was open is refused."""
+    _enabled(conn, env, ("sw1", "sw2"))
+    got = st.read(conn)
+    rid = login_view.login_id(got.doc, got.login_secrets, "switches")
+    form = {"old": "switches", "rid": rid, "devices": "keep", "user": "backup", "password": "",
+            "enable": ""}
+    was = _opened(conn, env)
+    r = client.post("/settings/logins", headers=SAME, data={**form, "name": "access"})
+    assert r.status_code == 303 and _opened(conn, env, "access") == was
+    assert list(st.read(conn).login_secrets) == ["access"]
+    assert (engine.configs / "router.db").read_text().count(f"\t{SECRET}\t{ENABLE_PW}\n") == 2
+    assert "login access: password and enable password kept from the login switches" in [
+        h["new"] for h in st.history(conn, 100)]
+    assert SECRET not in _everywhere(conn, env)
+    r = client.post("/settings/logins", headers=SAME, data={**form, "name": "other"})
+    assert r.status_code == 409 and list(st.read(conn).login_secrets) == ["access"]
+    # with a new password in the same save, the enable password goes on too
+    got = st.read(conn)
+    rid = login_view.login_id(got.doc, got.login_secrets, "access")
+    r = client.post("/settings/logins", headers=SAME, data={
+        **form, "old": "access", "rid": rid, "name": "core", "password": SECRET2})
+    assert r.status_code == 303 and _opened(conn, env, "core") == (was[0], SECRET2, ENABLE_PW)
+
+
 def test_a_refused_change_of_a_login_still_keeps_its_devices(client, conn, env, engine):
     _two(conn, env)
     got = st.read(conn)
     rid = login_view.login_id(got.doc, got.login_secrets, "switches")
     r = client.post("/settings/logins", headers=SAME, data={
-        "old": "switches", "rid": rid, "devices": "keep", "name": "access", "user": "backup",
+        "old": "switches", "rid": rid, "devices": "keep", "name": "access", "user": "",
         "password": ""})
     assert r.status_code == 400 and 'name="devices" value="keep"' in r.text
     assert 'name="device"' not in r.text
+
+
+def test_a_login_without_a_password_is_given_and_renamed(client, conn, env, engine):
+    """One that names a variable for an import, for example: the forms save it
+    without a password, and it still has none."""
+    entry = {"name": "switches", "user": "backup", "password_env": "SWITCH_BACKUP_PASSWORD"}
+    _set(conn, env, {"devices": DEVICES, "logins": [entry]})
+    page = _devices_page(client)
+    assert _asks(_edit_form(page, "sw1"))[1:] == ("password", ["password", "enable"])
+    r = client.post("/settings/devices/login", headers=SAME, data={
+        "device": "sw1", "login": "switches", "model": "ios", "seen": "192.0.2.10"})
+    assert r.status_code == 303
+    got = st.read(conn)
+    rid = login_view.login_id(got.doc, got.login_secrets, "switches")
+    r = client.post("/settings/logins", headers=SAME, data={
+        "old": "switches", "rid": rid, "devices": "keep", "name": "access", "user": "backup",
+        "password_env": "SWITCH_BACKUP_PASSWORD"})
+    assert r.status_code == 303
+    got = st.read(conn)
+    assert got.doc["logins"] == [{**entry, "name": "access"}] and got.login_secrets == {}
+    assert "has no password" in cb.nodes(got.doc, got.login_secrets, st.Vault(env))[1]["sw1"]
+    assert not any("password given" in (h["new"] or "") or "kept" in (h["new"] or "")
+                   for h in st.history(conn, 100))
 
 
 def test_a_new_login_can_go_to_several_devices_at_once(client, conn, env, engine):
@@ -1359,30 +1471,30 @@ def test_a_new_login_can_go_to_several_devices_at_once(client, conn, env, engine
     assert add.count('name="device"') == 3
 
 
-def test_a_password_alone_never_drops_a_moved_logins_enable_password(client, conn, env, engine):
+def test_a_new_password_never_drops_a_moved_logins_enable_password(client, conn, env, engine):
     _enabled(conn, env, ("sw1", "sw2"))
     _set(conn, env, {"devices": [{"name": "sw1", "address": "192.0.2.99"}, *DEVICES[1:]]})
-    page = _devices_page(client)
-    assert _asks(_edit_form(page, "sw1"))[1:] == ("password enable", ["password", "enable"])
-    assert _asks(_edit_form(page, "sw2")) == (BOTH_SAVED, "", [])
-    assert "If you type a password, enter this too." in client.get("/settings/logins").text
-    before = st.read(conn).login_secrets
-    rid = login_view.login_id(st.read(conn).doc, before, "switches")
-    posts = [("/settings/devices/login", {"device": d, "login": "switches", "model": "ios",
-                                          "password": SECRET}) for d in ("sw1", "sw2")]
-    posts.append(("/settings/logins", _form(old="switches", rid=rid, password=SECRET2,
-                                            **{"model.sw2": "ios"})))
-    posts.append(("/settings/logins", {"old": "switches", "rid": rid, "devices": "keep",
-                                       "name": "switches", "user": "backup",
-                                       "password": SECRET2}))
-    for url, form in posts:
-        r = client.post(url, data=form, headers=SAME)
-        assert r.status_code == 400 and "enter it again too" in r.text, url
-        assert ENABLE_PW not in r.text and SECRET2 not in r.text and SECRET not in r.text
-        assert st.read(conn).login_secrets == before
-    r = client.post(posts[1][0], data={**posts[1][1], "enable": ENABLE_PW}, headers=SAME)
+    rid = login_view.login_id(st.read(conn).doc, st.read(conn).login_secrets, "switches")
+    r = client.post("/settings/logins", headers=SAME, data={
+        "old": "switches", "rid": rid, "devices": "keep", "name": "switches", "user": "backup",
+        "password": SECRET2})
     assert r.status_code == 303
-    assert _opened(conn, env)[2] == ENABLE_PW
+    assert _opened(conn, env) == ([["sw1", "192.0.2.99"], ["sw2", "2001:db8::2"]], SECRET2, ENABLE_PW)
+
+
+def test_a_key_file_that_goes_during_a_save_loses_no_password(conn, env, engine):
+    """The form said that it keeps the saved password: the save fails whole."""
+    _two(conn, env)
+    before = st.read(conn)
+
+    def edit(doc, saved):
+        os.unlink(st.Vault(env).path)
+        return ({**doc, "logins": [{"name": "access", "user": "backup"}], "device_logins": []},
+                {"access": st.Typed(saved_as="switches")})
+    with pytest.raises(st.KeyProblem):
+        st.change_logins(conn, env, "operator", edit)
+    now = st.read(conn)
+    assert (now.doc, now.login_secrets) == (before.doc, before.login_secrets)
 
 
 def test_what_is_saved_shows_only_where_it_can_be_edited(client, conn, env, engine):
@@ -1475,25 +1587,21 @@ def test_the_backup_switch_takes_a_signed_in_session_from_this_site(client, conn
     assert st.read(conn).doc == before
 
 
-def test_a_device_new_to_a_login_takes_its_password_again(client, conn, env, engine):
+def test_a_devices_login_is_picked_changed_and_taken_away_without_a_password(client, conn, env, engine):
     _two(conn, env)
-    form = {"device": "sw3", "login": "switches", "model": "ios"}
-    r = client.post("/settings/devices/login", data=form, headers=SAME)
-    assert r.status_code == 400 and "enter it again" in r.text and SECRET not in r.text
-    assert len(st.read(conn).doc["device_logins"]) == 2
-    r = client.post("/settings/devices/login", data={**form, "password": SECRET}, headers=SAME)
-    assert r.status_code == 303 and r.headers["location"].endswith("#device-sw3")
-    assert (engine.configs / "router.db").read_text().count(SECRET) == 3
-    # a new model for a device the login has needs no password
-    r = client.post("/settings/devices/login",
-                    data={"device": "sw3", "login": "switches", "model": "nxos"}, headers=SAME)
-    assert r.status_code == 303
-    assert {e["device"]: e["model"] for e in st.read(conn).doc["device_logins"]}["sw3"] == "nxos"
-    # taking a login away narrows where the password goes: no password
+    for model in ("ios", "nxos"):
+        r = client.post("/settings/devices/login", headers=SAME,
+                        data={"device": "sw3", "login": "switches", "model": model})
+        assert r.status_code == 303 and r.headers["location"].endswith("#device-sw3")
+        assert (engine.configs / "router.db").read_text().count(SECRET) == 3
+        assert {e["device"]: e["model"]
+                for e in st.read(conn).doc["device_logins"]}["sw3"] == model
+    # taking a login away narrows where the password goes
     r = client.post("/settings/devices/login", data={"device": "sw3", "login": ""},
                     headers=SAME)
     assert r.status_code == 303
     assert [e["device"] for e in st.read(conn).doc["device_logins"]] == ["sw1", "sw2"]
+    assert [t[0] for t in _opened(conn, env)[0]] == ["sw1", "sw2"]
     assert SECRET not in _everywhere(conn, env)
 
 
@@ -1503,7 +1611,7 @@ def test_a_paused_device_stays_paused_on_another_login(client, conn, env):
                                 {"name": "other", "user": "reader"}]}, {"other": SECRET2})
     st.change_logins(conn, env, "operator", lambda doc, saved: login_view.pause(doc, "sw2", True))
     r = client.post("/settings/devices/login", data={"device": "sw2", "login": "other",
-                                                     "model": "ios", "password": SECRET2},
+                                                     "model": "ios"},
                     headers=SAME)
     assert r.status_code == 303
     assert {"device": "sw2", "login": "other", "model": "ios", "paused": True} in \

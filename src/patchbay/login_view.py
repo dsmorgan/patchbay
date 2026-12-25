@@ -2,9 +2,10 @@
 and its two edits, for settings_store.change_logins.
 
 A saved password never reaches the page. Its input starts empty, and an empty
-one keeps what is saved, but only for the devices it was saved for
-(ADR-0007): giving the login another device, renaming it, or a device that
-moved to another address needs the password again.
+one keeps what is saved. Picking a login for a device, or renaming one, takes no
+password (#746): patchbay opens the saved one and encrypts it again. A device
+that an import gave a login or another address waits until its own form is
+saved, or until the login's form gets a password (ADR-0007).
 
 A login may also have an enable password (#426), for devices whose config
 takes privileged mode. It is optional, sealed with the password, for the
@@ -19,7 +20,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import hmac
 import json
 import sqlite3
 from typing import Any, Mapping
@@ -53,7 +53,7 @@ MODEL_OF = {
 
 STATES = {
     "saved": "saved",
-    "partly": "saved, but not for every device: enter it again",
+    "partly": "saved, but a device waits for it",
     "none": "none: enter one",
     "unreadable": "can't be read: put the key file back, or enter it again",
 }
@@ -73,10 +73,6 @@ def login_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name:
     return hashlib.sha256(json.dumps(
         [sorted(entry.items()), [sorted(e.items()) for e in _mine(doc, name)],
          saved.get(name, ("", ""))[1]]).encode()).hexdigest()[:16]
-
-
-class Mismatch(Refused):
-    """A password typed on a device's form that isn't the login's saved one."""
 
 
 class Internet(Refused):
@@ -105,28 +101,16 @@ def _fix(errors: Mapping[str, str]) -> Refused:
                                                     errors.items()), errors)
 
 
-def _enable_for(vault: Vault | None, saved: Mapping[str, tuple[str, str]],
-                name: str) -> list[list[str]] | None:
-    """The devices that the login's saved enable password was sealed for, or
-    None when it has none, or patchbay can't read it."""
+def _open(vault: Vault | None, saved: Mapping[str, tuple[str, str]],
+          name: str) -> list[list[str]] | None:
+    """The devices that the login's saved password goes to, or None when it
+    has none that patchbay can read."""
     if vault is None or name not in saved:
         return None
     try:
-        was_for, _, enable = store.open_login_all(vault, name, saved[name][0])
+        return store.open_login_all(vault, name, saved[name][0])[0]
     except KeyProblem:
         return None
-    return None if enable is None else was_for
-
-
-def _unreadable(vault: Vault | None, saved: Mapping[str, tuple[str, str]], name: str) -> bool:
-    """The login's saved password is there, but the key file can't open it."""
-    if vault is None or name not in saved:
-        return False
-    try:
-        store.open_login_all(vault, name, saved[name][0])
-    except KeyProblem:
-        return True
-    return False
 
 
 def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
@@ -136,8 +120,9 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     field's values as the page posts them, unstripped: a space can be part of
     a password. The enable password's inputs (`enable`, `no_enable`,
     `enable_env`) are optional (#426). `device` names each device
-    of the login, unless the post keeps the ones it has (`_keeps`). With `vault`, a password entered for
-    new devices also asks for the saved enable password again."""
+    of the login, unless the post keeps the ones it has (`_keeps`). A device
+    that is new to the login gets its saved password, and the password goes on
+    under a new name (#746): only one that `vault` can't read is asked for."""
     def one(key: str) -> str:
         v = form.get(key, [""])
         return v[0] if v else ""
@@ -188,7 +173,7 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
             errors["Enable password"] = f"this {e}."
         if remove:
             errors["Enable password"] = "it goes with the password: keep the password to keep one."
-        elif not password and (old not in saved or _unreadable(vault, saved, old)):
+        elif not password and _open(vault, saved, old) is None:
             errors["Enable password"] = "enter the login's password too."
     if enable and no_enable:
         errors["Enable password"] = "either enter one, or select to delete the saved one."
@@ -223,30 +208,17 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
                                                                   else {})}
                       for d, m in sorted(picked.items())]
     new = {**doc, "logins": logins, "device_logins": device_logins}
-    if not password and not remove and old in saved:
-        added = [t[0] for t in store.login_targets(new, name)
-                 if t not in store.login_targets(doc, old)]
-        if name != old:
-            raise _fix({"Password": "enter it again: a login with a new name needs it."})
-        if added:
-            raise _fix({"Password": "enter it again: patchbay sends a saved password only to "
-                                    f"the devices it was saved for, and {', '.join(added)} "
-                                    f"{'is' if len(added) == 1 else 'are'} new."})
-    # against what it was sealed for, as apply_logins does, not the document's
-    # devices: those may hold an address that an import changed since (#629)
-    sealed = _enable_for(vault, saved, old)
-    if (password and not enable and not no_enable and sealed is not None
-            and (name != old or any(t not in sealed for t in store.login_targets(new, name)))):
-        raise _fix({"Enable password": "enter it again too: a login with a new name needs it."
-                    if name != old else "enter it again too: patchbay sends a saved enable "
-                                        "password only to the devices it was saved for."})
+    mine = {e["device"] for e in _mine(doc, old)} if old else set()
+    gives = tuple(sorted(d for d in picked if d not in mine))
+    if (not password and not remove and old in saved and (gives or name != old)
+            and _open(vault, saved, old) is None):
+        raise _fix({"Password": "enter it again: patchbay can't read the saved one."})
     entered: dict[str, str | store.Typed | None] = {}
     if remove:
         entered[name] = None
-    elif enable or no_enable:
-        entered[name] = store.Typed(password or None, enable or None, no_enable and not enable)
-    elif password:
-        entered[name] = password
+    elif password or enable or no_enable or old and (gives or name != old):
+        entered[name] = store.Typed(password or None, enable or None, no_enable and not enable,
+                                    gives, old or None)
     return new, entered
 
 
@@ -257,8 +229,9 @@ def confirm_public(old: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     that no saved password goes to yet, unless that address is in
     `confirmed` (#673): the engine signs in wherever the address leads. The
     one rule for every form: a password that is entered counts for each
-    device that it is saved for, not only the one on the form, and a device
-    that gets a login counts also before the login has a password. A form has
+    device that it is saved for, not only the one on the form, a saved one for
+    the device that gets it (#746), and a device that gets a login counts also
+    before the login has a password. A form has
     a box for each address that this can ask about (`_ask_public`, `_asks`)."""
     was_for: dict[str, list[list[str]]] = {}
     for name in saved:
@@ -269,7 +242,8 @@ def confirm_public(old: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     ask = []
     for name in {e["login"] for e in new.get("device_logins", ())}:
         targets, had = store.login_targets(new, name), store.login_targets(old, name)
-        ask += [t for t in (store.login_goes(entered[name], targets, was_for.get(name))
+        was = getattr(entered.get(name), "saved_as", None) or name
+        ask += [t for t in (store.login_goes(entered[name], targets, was_for.get(was))
                             if name in entered else [t for t in targets if t not in had])
                 if name_lookup.public(t[1]) and t[1] not in confirmed and t not in reached]
     if ask:
@@ -414,45 +388,40 @@ def _asks(doc: Mapping[str, Any], opened: Mapping[str, tuple[list[list[str]], bo
           device: list[str] | None, public: Mapping[str, str]) -> dict[str, dict[str, str]]:
     """What a device's form says and asks for each login (#637), for `device`
     ([name, address]), or None for one that isn't on the list yet. `asks`
-    names the boxes that the form shows: `password`, `enable` for an enable
-    password that the login has, `optional` for one that it may have, and
-    `to:NAME` for the yes of each other device, of those in `public`, that a
-    password entered on this form goes to as well (confirm_public). It is
-    empty when a save without them keeps a password that goes to this
-    device: the device has the login now (`save` asks again for a new one), at
-    the address it was saved for (config_backup.nodes). Words only: nothing
-    of a password, not its length."""
+    names the boxes that the form shows: `password` for a login with no
+    password that patchbay can read, which then goes to all its devices, and
+    `to:NAME` for the yes of each device, of those in `public`, that a save of
+    this form newly sends the password to (confirm_public). Words only:
+    nothing of a password, not its length."""
     out = {}
     for e in doc.get("logins", ()):
         name = e["name"]
-        others = [f"{n} ({address})" for n, address in store.login_targets(doc, name)
-                  if device is None or n != device[0]]
-        also = f" They are also for {', '.join(others)}." if others else ""
-        mine = device is not None and any(d["device"] == device[0] for d in _mine(doc, name))
+        others = [t for t in store.login_targets(doc, name) if device is None or t[0] != device[0]]
+        also = (f" They are also for {', '.join(f'{n} ({address})' for n, address in others)}."
+                if others else "")
+        asks, goes = ["password"], [n for n, _ in others]
         if name not in opened:
-            says, asks = (f"{name} has no saved password. Enter one, and its enable password if it "
-                          f"has one.{also}"), "password optional"
+            says = (f"{name} has no saved password. Enter one, and its enable password if it "
+                    f"has one.{also}")
         elif (got := opened[name]) is None:
-            says, asks = (f"patchbay can't read the saved password of {name}. Enter it again, and "
-                          f"its enable password if it has one.{also}"), "password optional"
+            says = (f"patchbay can't read the saved password of {name}. Enter it again, and "
+                    f"its enable password if it has one.{also}")
         else:
             was_for, enable = got
-            both = "password and enable password" if enable else "password"
-            asks = "password enable" if enable else "password"
-            if mine and device in was_for:
-                says, asks = (f"The {both} of {name} {'are' if enable else 'is'} saved."
-                              + ("" if enable else " It has no enable password.")), ""
-            elif mine:      # its address changed, or an import gave it the login
-                says = (f"The {both} of {name} {'are' if enable else 'is'} not saved for this "
-                        f"device at its address. Enter {'them' if enable else 'it'} again.")
+            both, are = ("password and enable password", "are") if enable else ("password", "is")
+            asks, goes = [], []
+            if device in was_for:
+                says = (f"The {both} of {name} {are} saved."
+                        + ("" if enable else " It has no enable password."))
+            elif device and any(d["device"] == device[0] for d in _mine(doc, name)):
+                says = (f"This device waits for the saved {both} of {name}, because its address "
+                        f"changed or an import gave it the login. Save to send "
+                        f"{'them' if enable else 'it'} to {device[1]}.")
             else:
-                says = f"{name} is new to this device. Enter its {both}."
-        if asks:
-            here, got = device[0] if device else "", opened.get(name)
-            goes = store.login_goes(store.Typed("what you enter", only=here),
-                                    store.login_targets(doc, name), got[0] if got else None)
-            asks = " ".join([asks, *(f"to:{n}" for n, _ in goes if n in public and n != here)])
-        out[name] = {"says": says, "asks": asks}
+                says = f"patchbay uses the saved {both} of {name}. There is nothing to enter."
+        if device and not (opened.get(name) and device in opened[name][0]):
+            goes.append(device[0])
+        out[name] = {"says": says, "asks": " ".join(asks + [f"to:{n}" for n in goes if n in public])}
     return out
 
 
@@ -467,19 +436,18 @@ def _boxes(doc: Mapping[str, Any], opened: Mapping[str, tuple[list[list[str]], b
 
 def assign(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device: str,
            login: str, model: str, password: str = "", enable: str = "",
-           vault: Vault | None = None,
+           vault: Vault | None = None, waits: bool = False,
            ) -> tuple[dict[str, Any], dict[str, "str | store.Typed | None"]]:
     """Give `device` the login `login` with the engine's model `model`, or no
     login when `login` is empty. The same save as the login's own form, with
-    the device added to its devices, so the same rules hold (ADR-0007): a
-    saved password goes only to the devices it was saved for, so a device new
-    to the login takes the login's password again, and its enable password
-    too when it has one. They must be the saved ones (#637): a device's form
-    never changes the password of a login, which other devices may use. Only
-    a login with no password that patchbay can read takes what is typed, for
-    all its devices. Otherwise it is for `device` alone: another device of the
-    login that waits for the password still does.
-    Taking the login away needs nothing: it narrows where the password goes. A device whose backups are paused stays paused."""
+    the device added to its devices. A device new to the login gets its saved
+    password (#746). One that has the login and waits for the password gets it
+    only with `waits`: its form said so. Another device that waits still does.
+
+    A device's form never changes the password of a login, which other devices
+    may use (#637): only a login with no password that patchbay can read takes
+    what is typed, for all its devices. A device whose backups are paused
+    stays paused."""
     if device not in {d["name"] for d in doc.get("devices", ())}:
         raise Refused(f"Nothing was saved: {device} isn't one of the devices on Settings "
                       "anymore. Reload the page.", stale=True)
@@ -491,6 +459,11 @@ def assign(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device:
     if entry is None:
         raise Refused(f"Nothing was saved: there is no login called {login} anymore. "
                       "Reload the page.", stale=True)
+    goes = _open(vault, saved, login)
+    if goes is not None and (password or enable):   # it got one after the page opened
+        raise Refused(f"Nothing was saved: {login} has a saved password now, so there is nothing "
+                      "to enter here. Save again to use it, or change it on Config backup "
+                      "logins first.")
     form: dict[str, list[str]] = {
         "old": [login], "rid": [login_id(doc, saved, login)], "name": [login],
         "user": [entry["user"]], "password_env": [entry.get("password_env", "")],
@@ -501,40 +474,13 @@ def assign(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device:
         form[f"model.{e['device']}"] = [e["model"]]
     form[f"model.{device}"] = [model]
     new, entered = save(doc, saved, form, vault)
-    _same(vault, saved, login, password, enable)
-    if password:        # for this device alone: another that waits for it still waits
-        entered[login] = store.Typed(password, enable or None, only=device)
+    if waits and goes is not None and not entered and any(
+            t[0] == device and t not in goes for t in store.login_targets(new, login)):
+        entered[login] = store.Typed(gives=(device,), saved_as=login)
     if was is not None and was.get("paused"):
         new["device_logins"] = [{**e, "paused": True} if e["device"] == device else e
                                 for e in new["device_logins"]]
     return new, entered
-
-
-def _same(vault: Vault | None, saved: Mapping[str, tuple[str, str]], name: str,
-          password: str, enable: str) -> None:
-    """Refuse a typed password or enable password that isn't the login's saved
-    one. Names neither."""
-    if vault is None or name not in saved:
-        return
-    try:
-        _, was, was_enable = store.open_login_all(vault, name, saved[name][0])
-    except KeyProblem:
-        return
-
-    def differs(typed: str, kept: str) -> bool:
-        return bool(typed) and not hmac.compare_digest(
-            *(v.encode("utf-8", "surrogatepass") for v in (typed, kept)))
-    errors = {}
-    if differs(password, was):
-        errors["Password"] = (f"this isn't the one saved for {name}. Enter the saved one, or "
-                              "change it on Config backup logins first.")
-    if differs(enable, was_enable or ""):
-        errors["Enable password"] = (
-            f"this isn't the one saved for {name}. Enter the saved one, or change it on Config "
-            "backup logins first." if was_enable else
-            f"{name} has none. Leave this blank, or add one on Config backup logins first.")
-    if errors:
-        raise Mismatch(str(_fix(errors)), errors)
 
 
 def give(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device: str,
@@ -543,11 +489,16 @@ def give(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device: s
     """What a device's form asks for (#637): `assign` with the picked login,
     or with `NEW`, a new login for this device, in one change. `f` has the
     fields `login`, `model`, `password`, and `enable`, and for a new login,
-    `login_name` and `login_user`."""
+    `login_name` and `login_user`. `seen` is the address that the form of a
+    device on the list showed: the password goes to no other one."""
     login, model = f.get("login", ""), f.get("model", "")
-    password, enable = f.get("password", ""), f.get("enable", "")
+    password, enable, seen = f.get("password", ""), f.get("enable", ""), f.get("seen", "")
+    if login and seen and any(d["name"] == device and d["address"] != seen
+                              for d in doc.get("devices", ())):
+        raise Refused(f"Nothing was saved: the address of {device} changed after you opened the "
+                      "page. Reload it.", stale=True)
     if login != NEW:
-        return assign(doc, saved, device, login, model, password, enable, vault)
+        return assign(doc, saved, device, login, model, password, enable, vault, bool(seen))
     if device not in {d["name"] for d in doc.get("devices", ())}:
         raise Refused(f"Nothing was saved: {device} isn't one of the devices on Settings "
                       "anymore. Reload the page.", stale=True)

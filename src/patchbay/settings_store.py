@@ -2234,9 +2234,11 @@ def paused_since(conn: sqlite3.Connection) -> dict[tuple[str, str], float]:
 
 # --- config backup logins (#356) -----------------------------------------------
 # A login's password is encrypted for the devices it goes to: each one's name
-# and address (ADR-0007: a saved credential goes only where it was saved for).
-# Giving the login another device, or a device another address, needs the
-# password again. Taking a device away encrypts it again for the rest.
+# and address (ADR-0007: a saved password goes only where someone signed in sends it).
+# On the forms, giving the login another device opens the saved password and
+# encrypts it again for that one too (#746). An import never does: the device
+# waits until its own form is saved, or the password comes from the environment.
+# Taking a device away encrypts it again for the rest.
 
 def login_targets(doc: Mapping[str, Any], name: str) -> list[list[str]]:
     """The devices that the login `name` goes to, each [name, address]. A
@@ -2259,18 +2261,22 @@ class Typed:
     (#426): the password (None keeps the saved one), and the enable password:
     a new one, `drop_enable` to remove the saved one, or neither to keep it.
     An `entered` mapping may also hold a plain password, or None to remove
-    the login's secrets. `only` names the one device that they were entered
-    for (#637): the login's other devices keep what goes to them, and one that
-    waits for the password still does."""
+    the login's secrets.
+
+    Only the forms set the other two (#746): `saved_as` is the login's name
+    before the change, whose saved secrets go on under the name that it has
+    now, and `gives` names the devices that get the saved password with this
+    change. Another device that waits for it still does."""
     password: str | None = None
     enable: str | None = None
     drop_enable: bool = False
-    only: str | None = None
+    gives: tuple[str, ...] = ()
+    saved_as: str | None = None
 
     def __repr__(self) -> str:      # never a secret through a repr
         return (f"Typed(password={'...' if self.password else None}, "
                 f"enable={'...' if self.enable else None}, drop_enable={self.drop_enable}, "
-                f"only={self.only})")
+                f"gives={self.gives}, saved_as={self.saved_as})")
 
 
 def _typed(value: "str | Typed") -> Typed:
@@ -2287,11 +2293,9 @@ def login_goes(entered: "str | Typed | None", targets: list[list[str]],
     if entered is None:
         return []
     t = _typed(entered)
-    if t.password is None:
-        return [x for x in was_for or () if x in targets]
-    if t.only is not None and was_for is not None:
-        return [x for x in targets if x in was_for or x[0] == t.only]
-    return targets
+    if t.password is not None:
+        return targets
+    return [x for x in targets if x in (was_for or ()) or x[0] in t.gives]
 
 
 def open_login(vault: Vault, name: str, sealed: str) -> tuple[list[list[str]], str]:
@@ -2350,10 +2354,10 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
     stays as it is. Never writes a password anywhere else.
 
     A login's enable password (#426) is sealed with its password, for the
-    same devices. Entering the password again for more devices than the
+    same devices. An import that enters the password for more devices than the
     saved enable password was for removes the enable password, which then
-    goes nowhere: it goes only where it was saved for (ADR-0007). Settings
-    asks for both before it gets here."""
+    goes nowhere: a file never sends a saved one further (ADR-0007). On a
+    form, it goes with the password."""
     saved, out = _login_secrets(conn), []
     names = [e["name"] for e in new.get("logins", ())]
     conn.executemany("DELETE FROM login_secrets WHERE name = ?",
@@ -2368,9 +2372,14 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
                 continue
             t = _typed(entered[name])
             was_for, old_password, old_enable = None, None, None
-            if name in saved:
-                with contextlib.suppress(KeyProblem):
-                    was_for, old_password, old_enable = open_login_all(vault, name, saved[name][0])
+            was = t.saved_as or name
+            if was in saved:
+                try:
+                    was_for, old_password, old_enable = open_login_all(vault, was, saved[was][0])
+                except KeyProblem:
+                    # never drop one that the form said it keeps
+                    if t.saved_as and t.password is None:
+                        raise
             if t.password is None and old_password is None:
                 continue        # an enable password alone goes nowhere
             password = check_login_part(t.password) if t.password is not None else old_password
@@ -2378,11 +2387,18 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
             enable = (check_login_part(t.enable) if t.enable is not None
                       else None if t.drop_enable else old_enable)
             lines = typed_lines(name, Typed(t.password, t.enable))
-            if t.enable is None and enable is not None and not all(x in was_for for x in going):
+            if (t.saved_as is None and t.enable is None and enable is not None
+                    and not all(x in was_for for x in going)):
                 enable = None
             if old_enable is not None and enable is None:
                 lines.append(_secret_line(name, "deleted", ENABLE))
-            may_create(name in saved)
+            if t.password is None:      # where the saved one goes on to
+                kept = f"password and {ENABLE}" if enable and t.enable is None else "password"
+                if was != name:
+                    lines.append(_secret_line(name, f"kept from the login {was}", kept))
+                if to := [f"{n} at {a}" for n, a in going if [n, a] not in was_for]:
+                    lines.append(_secret_line(name, f"given to {', '.join(to)}", kept))
+            may_create(was in saved)
             vault.create()      # someone is entering a password: they need one
             _seal_login(conn, vault, name, going, password, enable)
             out += lines
