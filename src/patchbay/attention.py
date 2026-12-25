@@ -1485,8 +1485,11 @@ def _gateway_degraded(conn, settings, now: float, checked: list[str]) -> list[di
 # status is not "up" (WireGuard "idle" = stale handshake counts as not up),
 # or the row was last refreshed over DEVICE_STALE_S ago. A stale row is
 # missing: nothing has confirmed the tunnel since, and the firewall's own
-# down or stale state is reported by its own rules. Undeclared tunnels never
-# alert.
+# down or stale state is reported by its own rules. A tunnel whose gateway the
+# firewall doesn't monitor is neither up nor missing (#255): the firewall has
+# it, and nobody looks. It raises nothing, as such a gateway doesn't, because
+# the alert could only clear once someone turns monitoring on, and the check
+# says that it left one out. Undeclared tunnels never alert.
 def _expected_tunnel_missing(conn, now: float, checked: list[str]) -> list[dict]:
     from . import expected_tunnels
 
@@ -1495,16 +1498,19 @@ def _expected_tunnel_missing(conn, now: float, checked: list[str]) -> list[dict]
         return []
     idle_is_down = rule_params(conn, "expected-tunnel-missing",
                                {"idle_is_down": True})["idle_is_down"] is not False
-    checked.append("expected tunnels up")
     have = {(r["device"], r["type"], r["name"]): r
             for r in conn.execute("SELECT device, type, name, status, last_seen FROM tunnels")}
     out = []
+    unmonitored = False
     for e in declared:
         row = have.get((e["device"], e["type"], e["name"]))
         if row is None:
             why = "is not reported"
         elif (row["last_seen"] or 0) < now - DEVICE_STALE_S:
             why = "was last reported over two hours ago"
+        elif row["status"] == db.GATEWAY_UNMONITORED:
+            unmonitored = True
+            continue
         elif (row["status"] or "").lower() != "up" and not (
                 not idle_is_down and (row["status"] or "").lower() == "idle"):
             why = f"is {row['status'] or 'not up'}"
@@ -1519,6 +1525,7 @@ def _expected_tunnel_missing(conn, now: float, checked: list[str]) -> list[dict]
             "text": f"expected {e['type']} tunnel {e['name']} on {e['device']} {why}",
             "href": "/routed",
         })
+    checked.append("expected tunnels up" + (", except any not monitored" if unmonitored else ""))
     return out
 
 

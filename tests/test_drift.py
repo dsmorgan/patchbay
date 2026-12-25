@@ -345,9 +345,7 @@ def test_pfsense_records_its_static_mappings(conn, clean_env, monkeypatch, clock
 
         def get(self, url, **kw):
             data, code = None, 404
-            if url.endswith("status/system"):
-                data, code = {"pfsense_version": "2.8.0"}, 200
-            elif url.endswith("services/dhcp_servers"):
+            if url.endswith("services/dhcp_servers"):
                 data, code = [{"interface": "opt1", "staticmap": [
                     {"mac": "02:D3:00:00:99:10", "ipaddr": "192.0.2.40",
                      "hostname": "nas-1"}]}], 200

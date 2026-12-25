@@ -356,7 +356,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # the gateways table to a router or a route otherwise, so pairing by
     # position showed whichever row came first (a WireGuard gateway's
     # "down" while the WAN was up). No matching row means no label, on
-    # purpose: only the OPNsense collector writes routes, and a positional
+    # purpose: not every firewall source writes routes, and a positional
     # fallback would bring the mislabel back. A link-local next hop is only
     # unique with its zone ('fe80::1%igb0'): an exact match wins, and the
     # zone is ignored only when one side has none and one gateway fits.

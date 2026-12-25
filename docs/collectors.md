@@ -316,9 +316,9 @@ so pass the full list on every poll, in one call:
 | `db.save_port_roles(conn, source=…, rows=…, unread=…)` | `(device, interface, role, detail)` | ports with a special purpose; see [Port roles](#port-roles) |
 | `db.save_adapter_vlans(conn, source=…, rows=…)` | `(mac, number, network)` | the VLAN of each VM's or host's virtual adapter; `network`, the port group or bridge, is optional |
 | `db.save_mac_table(conn, source=…, rows=…, unread=…)` | dict: `device`, `interface`, `mac`; optional `vlan`, `seen_at`, `aged` | which switch port learned each MAC; see [MAC tables](#mac-tables) |
-| `db.save_gateways(conn, source=…, rows=…)` | dict: `name`; optional `address`, `status`, `loss`, `delay` | a firewall's gateways. `down` and `offline` raise an alert |
+| `db.save_gateways(conn, source=…, rows=…)` | dict: `name`; optional `address`, `status`, `loss`, `delay` | a firewall's gateways. `down` and `offline` raise an alert, and `not monitored` doesn't |
 | `db.save_routes(conn, source=…, rows=…, unread=…)` | dict: `device`, `destination`; optional `gateway`, `interface`, `proto`, `flags` | a router's routes. A `default` destination needs its `proto`, `ipv4` or `ipv6` |
-| `db.save_tunnels(conn, device=…, source=…, type_=…, rows=…)` | dict: `name`; optional `peer`, `interface`, `status`, `last_handshake`, `detail`, `allowed_ips` | the VPN tunnels of one type on one device: `wireguard`, `openvpn`, `ipsec`, or `vpn`. Never pass key material |
+| `db.save_tunnels(conn, device=…, source=…, type_=…, rows=…)` | dict: `name`; optional `peer`, `interface`, `status`, `last_handshake`, `detail`, `allowed_ips` | the VPN tunnels of one type on one device: `wireguard`, `openvpn`, `ipsec`, or `vpn`. `status` is `up`, `down`, `idle`, or `not monitored` when nothing checks the tunnel, so that an expected one raises no alert for it. Never pass key material |
 | `db.save_subnets(conn, source=…, rows=…)` | dict: `cidr`; optional `description`, `vlan` | the networks you know. The source whose [kind](#what-kind-of-source-it-is) ranks higher owns a shared one, and yours then only fills in what it leaves out |
 | `db.save_ipam_addresses(conn, source=…, rows=…)` | dict: `ip`; optional `hostname`, `mac`, `subnet`, `description`, `state` | an address manager's records, which drift compares with the network. `state` is `offline`, `used`, `reserved`, or `dhcp`. An `ipam` source's record of an address wins over any other source's, and is then the whole record: yours fills in nothing. See [DHCP and DNS servers](#dhcp-and-dns-servers) |
 | `db.save_passthroughs(conn, source=…, rows=…)` | `(device, interface, device, interface)` | the two ports of gear that no switch can see; see [Pass-throughs](#pass-throughs) |
@@ -554,7 +554,9 @@ choice over it after each merge.
 ### Interface addresses
 
 The **Routed** map connects a router or firewall to the networks that it has an
-interface address on. OPNsense and pfSense report their own addresses. For every
+interface address on. OPNsense and pfSense report their own addresses. pfSense also
+saves the networks of its inside interfaces, except those that another source such as
+IPAM has, so its map needs no other source. For every
 other router, such as VyOS, MikroTik, or EdgeOS, patchbay reads the list that
 LibreNMS keeps, with one request for each poll:
 
@@ -838,7 +840,7 @@ The built-in collectors report:
 | vSphere | each VM NIC's addresses from `guest.net` (the guest tools), IPv4 and IPv6, with the adapter's label |
 | UniFi | a client's `ipv6_addresses`, where the controller reports them; an older controller that leaves the field out changes nothing |
 | OPNsense | the NDP table (`diagnostics/interface/get_ndp`), with the **Diagnostics: NDP Table** privilege, beside **Diagnostics: ARP Table** for the ARP table. Without it, the poll notes the 403 and the lists lack those IPv6 addresses; see [OPNsense API user privileges](configuration.md#opnsense-api-user-privileges) |
-| pfSense | nothing: the pfSense REST API has no NDP table, so pfSense gives only the IPv4 addresses of its DHCP static mappings, as sightings |
+| pfSense | nothing: the pfSense REST API has no NDP table, so pfSense gives only IPv4 addresses, those of its ARP table, active DHCP leases, and static mappings, as sightings |
 
 ## Pass-throughs
 

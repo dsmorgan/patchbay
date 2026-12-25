@@ -1174,7 +1174,7 @@ GOOD = {
     "unifi": ({"user": "u", "password": TOKEN}, {"data": []},
               ["GET /api/login", "POST /api/login", "GET /api/s/default/stat/device"]),
     "opnsense": ({"key": "k", "secret": TOKEN}, [], ["GET /api/interfaces/overview/export"]),
-    "pfsense": ({"key": TOKEN}, {"data": {}}, ["GET /api/v2/status/system"]),
+    "pfsense": ({"key": TOKEN}, {"data": {}}, ["GET /api/v2/status/interfaces"]),
 }
 
 

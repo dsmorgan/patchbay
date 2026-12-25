@@ -3127,8 +3127,11 @@ def test_device_page_lists_vpn_tunnels(clean_env, tmp_path, client):
               "('fw1', 'wireguard', 'site-b', '192.0.2.200:51820', 'wg1', "
               "'up', ?, 'allowed 172.16.44.0/24', 'opnsense', ?)",
               (pdb.now() - 120, pdb.now()))
+    c.execute("INSERT INTO tunnels (device, type, name, status, source, last_seen) VALUES "
+              "('fw1', 'wireguard', 'WG_GW', 'not monitored', 'pfsense', ?)", (pdb.now(),))
     c.commit(); c.close()
     body = client.get("/device/fw1").text
+    assert '<span class="dot unmonitored"></span>not monitored' in body      # #255
     assert "VPN tunnels" in body
     assert "192.0.2.200:51820" in body
     assert "allowed 172.16.44.0/24" in body

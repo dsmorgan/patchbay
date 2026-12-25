@@ -299,8 +299,8 @@ def _wan_firewall(net):
 
 
 def test_the_internet_hangs_off_the_firewall_whose_source_wrote_the_gateways(net):
-    """pfSense saves no routes, so nothing says which firewall has the way
-    out. A second firewall sorts first by name, and its role is stated too."""
+    """A firewall that saves no default route, as a pfSense whose way out isn't
+    known: nothing says which firewall has it. A second firewall sorts first by name, and its role is stated too."""
     db.upsert_device(net.conn, name="aa1", source="unifi", role="firewall", status="up")
     db.upsert_device(net.conn, name="fw9", source="pfsense", role="firewall", status="up")
     db.save_gateways(net.conn, source="pfsense", rows=[

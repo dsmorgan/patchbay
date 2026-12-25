@@ -1631,7 +1631,10 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             # +54 not +34: the padlock icon sits inside the right edge and
             # needs clearance the icon-less cloud doesn't
             "w": max(len(tun["name"]), len(tlabel)) * 7.2 + 54,
-            "sub": tlabel, "status": tun["status"] or "unknown",
+            "sub": tlabel,
+            # as a gateway's: this one has a dot of its own, and a space in it
+            "status": ("unmonitored" if tun["status"] == db.GATEWAY_UNMONITORED
+                       else tun["status"] or "unknown"),
             "title": f"{tlabel} tunnel · {tun['name']}"
                      + (f" · peer {tun['peer']}" if tun["peer"] else "")
                      + (f" · {tun['detail']}" if tun["detail"] else ""),

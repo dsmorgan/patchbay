@@ -209,7 +209,7 @@
   <tr>
     <td>{{ t.name }}</td>
     <td class="muted">{{ tunnel_labels.get(t.type, 'VPN') }}</td>
-    <td><span class="dot {{ t.status or 'unknown' }}"></span>{{ t.status or '?' }}</td>
+    <td><span class="dot {{ 'unmonitored' if t.status == 'not monitored' else t.status or 'unknown' }}"></span>{{ t.status or '?' }}</td>
     <td class="mono">{{ t.peer or '-' }}</td>
     <td class="mono muted">{{ t.interface or '-' }}</td>
     <td class="mono">{% if t.last_handshake %}{{ ((now - t.last_handshake) / 60) | age }} ago{% else %}<span class="muted">-</span>{% endif %}</td>
