@@ -1597,9 +1597,10 @@ use it, and never copy a file over the database yourself.
 **Your password stays.** The restore keeps the present password and MCP token, not
 the backup's. On a new host where you haven't set a password, patchbay asks for one
 at `/setup` after the restore. To take the backup's instead, add
-`--with-backup-signin` before the path. Don't add it if the old install had its
-password in the env file, or had sign-in off: the backup then may hold no password,
-and anyone who can reach patchbay can open it.
+`--with-backup-signin` before the path. If the backup holds no password, because the
+old install had it in the env file or had sign-in off, the present password or `/setup`
+stays. Before 0.52.0, don't add the option for such a backup: the restored install then
+asks for no password.
 
 **The key file must be the one that the backup was made with.** If it isn't,
 [put your copy back](#move-files-into-and-out-of-a-volume) before you start the
