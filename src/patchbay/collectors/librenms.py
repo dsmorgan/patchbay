@@ -315,10 +315,10 @@ def _port_addresses(conn: sqlite3.Connection, rows: list[dict]) -> dict[Any, dic
     out: dict[Any, dict[str, str]] = {}
     for row in rows:
         found = _address(row)
-        if found is None:
+        if found is None or not isinstance(row.get("port_id"), int):
             continue
         column, address = found
-        port = out.setdefault(row.get("port_id"), {})
+        port = out.setdefault(row["port_id"], {})
         if column not in port or rank(address) < rank(port[column]):
             port[column] = address
     return out
@@ -333,7 +333,9 @@ class _Addresses:
         from .. import chosen_roles
 
         self.conn = conn
-        self.read = bool(rows)
+        # an answer with no row of the expected shape says nothing either
+        self.read = any(isinstance(r.get("port_id"), int)
+                        and ("ipv4_address" in r or "ipv6_address" in r) for r in rows or ())
         if not self.read:
             return
         self.ports = _port_addresses(conn, rows)
@@ -356,31 +358,41 @@ class _Addresses:
         found = self.ports.get(port_id)
         if not found or INTERNAL_BRIDGE.match(ifname):
             return {}
-        self.now.setdefault(name, {})[ifname] = found
+        # merged, as the port's columns are: a name and port can come twice
+        self.now.setdefault(name, {}).setdefault(ifname, {}).update(found)
         return found
 
-    def settle(self, failed: list[str]) -> None:
+    def settle(self, unread: list[str]) -> None:
         """Call after the ports are written: take away each address that
         LibreNMS wrote and doesn't list now. A device whose ports request
-        failed keeps its own."""
+        failed, or listed none, keeps its own."""
         if not self.read:
             return
-        self.now.update((n, p) for n, p in self.was.items() if n in failed)
-        # by stored name too: a device that LibreNMS calls by a new name is
-        # the same record
-        kept = {(n, ifname, column, address)
-                for name, ports in self.now.items() for n in self.names(name)
+        for name in set(unread) & self.was.keys():
+            for ifname, columns in self.was[name].items():
+                port = self.now.setdefault(name, {}).setdefault(ifname, {})
+                for column, address in columns.items():
+                    port.setdefault(column, address)
+        from ..normalize import canonical_name
+
+        # by record: a name that differs in case or domain alone is the same
+        kept = {(canonical_name(name), ifname, column, address)
+                for name, ports in self.now.items()
                 for ifname, columns in ports.items()
                 for column, address in columns.items()}
+        stored = [(r[0], canonical_name(r[1])) for r in self.conn.execute(
+            "SELECT id, name FROM devices")]
         for name, ports in self.was.items():
+            record = canonical_name(name)
+            ids = [i for i, n in stored if n == record]
             for ifname, columns in ports.items():
                 for column, address in columns.items():
-                    sql = (f"UPDATE interfaces SET {column} = NULL WHERE name = ? "
-                           f"AND {column} = ? AND device_id IN "
-                           "(SELECT id FROM devices WHERE name = ?)")
-                    for n in self.names(name):
-                        if column in ("ip", "ip6") and (n, ifname, column, address) not in kept:
-                            self.conn.execute(sql, (ifname, address, n))
+                    if column not in ("ip", "ip6") or (record, ifname, column, address) in kept:
+                        continue
+                    for i in ids:
+                        self.conn.execute(
+                            f"UPDATE interfaces SET {column} = NULL WHERE device_id = ? "
+                            f"AND name = ? AND {column} = ?", (i, ifname, address))
         db.set_state(self.conn, db.LIBRENMS_ADDRESSES, json.dumps(self.now))
 
 
@@ -931,6 +943,7 @@ class LibreNmsCollector:
             db.save_raw(conn, source=NAME, endpoint="resources/ip/addresses",
                         payload=fetched["addresses"])
         addresses = _Addresses(conn, fetched["addresses"])
+        no_ports: list[str] = []
         for d in devices:
             name = d.get("sysName") or d.get("hostname")
             if not name:
@@ -984,6 +997,7 @@ class LibreNmsCollector:
                       for p in dev_ports if p.get("port_id"))
             if not any(p.get("ifName") for p in dev_ports):
                 unpolled.add(name)
+                no_ports.append(name)
             for p in dev_ports:
                 if not p.get("ifName"):
                     continue
@@ -1065,7 +1079,7 @@ class LibreNmsCollector:
                                 **dict(zip(("in_bps", "out_bps", *db.RATE_COUNTERS),
                                            sample)))
 
-        addresses.settle(list(failed_names))
+        addresses.settle([*failed_names, *no_ports])
         db.set_state(conn, POLL_TIMES_STATE_KEY, json.dumps(seen_times))
         from ..normalize import canonical_name
         db.set_state(conn, UNPOLLED_STATE_KEY, json.dumps({

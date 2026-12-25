@@ -2161,17 +2161,20 @@ def librenms_addresses(conn: sqlite3.Connection) -> dict[str, dict]:
 
 
 def address_owners(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
-    """Two sets of stored device names (#758): those whose ports hold an
-    address from another source than LibreNMS, and those whose every address
-    LibreNMS wrote."""
-    record = librenms_addresses(conn)
-    wrote: set[tuple[str, str, str, str]] = set()
-    if record:
-        names = _namer(conn)
-        wrote = {(dev, port, column, address)
-                 for name, ports in record.items() for dev in names(name)
-                 for port, columns in ports.items()
-                 for column, address in columns.items()}
+    """Two sets of device names (#758): those whose ports hold an address from
+    another source than LibreNMS, and those whose every address LibreNMS
+    wrote. Each has every name of its devices (_namer), so that a name compared
+    with them needs no look at which record it is.
+
+    Whether an address is LibreNMS's goes by the records that merge: names that
+    differ in case or domain alone. An alias doesn't merge two records."""
+    from .normalize import canonical_name
+
+    wrote = {(canonical_name(name), port, column, address)
+             for name, ports in librenms_addresses(conn).items()
+             for port, columns in ports.items()
+             for column, address in columns.items()}
+    names = _namer(conn)
     theirs: set[str] = set()
     ours: set[str] = set()
     for r in conn.execute(
@@ -2180,7 +2183,8 @@ def address_owners(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
             "WHERE i.ip IS NOT NULL OR i.ip6 IS NOT NULL"):
         for column, address in (("ip", r[2]), ("ip6", r[3])):
             if address:
-                (ours if (r[0], r[1], column, address) in wrote else theirs).add(r[0])
+                mine = (canonical_name(r[0]), r[1], column, address) in wrote
+                (ours if mine else theirs).update(names(r[0]))
     return theirs, ours - theirs
 
 
@@ -2188,17 +2192,28 @@ def _claim_addresses(conn: sqlite3.Connection, device_id: int, port: str,
                      columns: Iterable[str]) -> None:
     """Another source wrote these address columns of a port, so LibreNMS's
     record of them ends, even when the address is the same (#758)."""
+    from .normalize import canonical_name
+
     record = librenms_addresses(conn)
     if not record:
         return
     row = conn.execute("SELECT name FROM devices WHERE id = ?", (device_id,)).fetchone()
-    names = _namer(conn)
     changed = False
     for name, ports in record.items():
-        if port in ports and row is not None and row[0] in names(name):
+        if port in ports and row is not None and canonical_name(name) == canonical_name(row[0]):
             for column in columns:
                 changed |= ports[port].pop(column, None) is not None
     if changed:
+        set_state(conn, LIBRENMS_ADDRESSES, json.dumps(record))
+
+
+def rename_librenms_addresses(conn: sqlite3.Connection, old: str, new: str) -> None:
+    """Keep LibreNMS's record with a device whose stored name changes (#758)."""
+    from .normalize import canonical_name
+
+    record = librenms_addresses(conn)
+    for name in [n for n in record if canonical_name(n) == canonical_name(old)]:
+        record[new] = record.pop(name)
         set_state(conn, LIBRENMS_ADDRESSES, json.dumps(record))
 
 

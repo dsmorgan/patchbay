@@ -6779,10 +6779,10 @@ def _port_ips(conn, device=None):
         if device in (None, r[0])}
 
 
-def _poll_addresses(conn, clean_env, monkeypatch, addresses, **kw):
+def _poll_addresses(conn, clean_env, monkeypatch, addresses, *, aliases=None, **kw):
     from patchbay.normalize import normalize
     summary = _lnms_collect(conn, clean_env, monkeypatch, _addr_routes(addresses, **kw))
-    normalize(conn)
+    normalize(conn, aliases)
     return summary
 
 
@@ -6890,3 +6890,104 @@ def test_a_firewalls_own_addresses_win_over_librenms(conn, clean_env, monkeypatc
     _poll_addresses(conn, clean_env, monkeypatch, stale)
     assert _port_ips(conn, "r1") == {("r1", "eth0"): ("192.0.2.1/24",),
                                   ("r1", "eth1"): ("198.51.100.1/24",)}
+
+
+def test_librenms_two_devices_under_one_name_keep_their_addresses(conn, clean_env, monkeypatch):
+    def poll(second, ports={1: [_lnms_port(11, "eth0")], 2: [_lnms_port(21, "eth0")], 3: []}):
+        both = [(1, "r1"), (2, "r1"), (3, "srv1")] if second else [(1, "r1"), (3, "srv1")]
+        routes = _addr_routes([*first, *([_v4(21, second, 24)] if second else [])],
+                              devices=both, ports=ports)
+        for d in routes["devices"][1]["devices"][:len(both) - 1]:
+            d.update(os="vyos", type="network")
+        _lnms_collect(conn, clean_env, monkeypatch, routes)
+        from patchbay.normalize import normalize
+        normalize(conn)
+        return _port_ips(conn)
+
+    first = [_v4(11, "192.0.2.2", 24), _v6(11, "2001:db8:1::2", 64)]
+    for _ in range(3):
+        assert poll("192.0.2.3") == {("r1", "eth0"): ("192.0.2.3/24", "2001:db8:1::2/64")}
+    first = [_v4(11, "192.0.2.20", 24), _v6(11, "2001:db8:1::20", 64)]
+    assert poll("192.0.2.30") == {("r1", "eth0"): ("192.0.2.30/24", "2001:db8:1::20/64")}
+    # the duplicate goes
+    assert poll(None) == {("r1", "eth0"): ("192.0.2.20/24", "2001:db8:1::20/64")}
+    first = [_v4(11, "192.0.2.21", 24)]
+    assert poll(None) == {("r1", "eth0"): ("192.0.2.21/24",)}
+
+
+@pytest.mark.parametrize("aliases", [{"opn": "r1"}, {"r1": "opn"}])
+def test_a_firewall_under_another_name_connects_once(conn, clean_env, monkeypatch, aliases):
+    from patchbay.normalize import normalize
+    reported = [_v4(11, "192.0.2.1", 24), _v4(12, "198.51.100.99", 24)]
+    for _ in range(3):
+        _poll_addresses(conn, clean_env, monkeypatch, reported, aliases=aliases)
+        dev = pdb.upsert_device(conn, name="opn", source="opnsense", role="firewall", status="up")
+        pdb.upsert_interface(conn, device_id=dev, name="eth0", source="opnsense",
+                             ip="192.0.2.1/24")
+        normalize(conn, aliases)
+    _poll_addresses(conn, clean_env, monkeypatch, reported, aliases=aliases)
+    # an alias doesn't merge the two records: only the firewall's has addresses
+    assert _port_ips(conn) == {("opn", "eth0"): ("192.0.2.1/24",)}
+
+
+def test_a_firewall_with_a_domain_name_stays_the_gateway(conn, clean_env, monkeypatch):
+    """A plugin calls it r1.lan, LibreNMS r1, with one address. Before LibreNMS
+    polls again, it is the firewall's address, so a router that only LibreNMS
+    reports, and that sorts first, isn't the gateway."""
+    from patchbay.normalize import normalize
+    from patchbay.routed import build_routed_graph
+    pdb.upsert_subnet(conn, cidr="192.0.2.0/24", source="phpipam")
+    devices = [(1, "r1"), (2, "a-rtr")]
+    ports = {1: [_lnms_port(11, "eth0")], 2: [_lnms_port(21, "eth0")]}
+    routes = _addr_routes([_v4(11, "192.0.2.1", 24), _v4(21, "192.0.2.2", 24)],
+                          devices=devices, ports=ports)
+    for d in routes["devices"][1]["devices"]:
+        d.update(os="vyos", type="network")
+    _lnms_collect(conn, clean_env, monkeypatch, routes)
+    normalize(conn)
+    dev = pdb.upsert_device(conn, name="r1.lan", source="test", role="firewall", status="up")
+    pdb.upsert_interface(conn, device_id=dev, name="eth0", source="test", ip="192.0.2.1/24")
+
+    class S:
+        routed_order = ()
+        wan_names = ()
+
+    def gateway():
+        [rail] = build_routed_graph(conn, S)["rails"]
+        assert rail["routers"][0].startswith("r1")
+        return rail["gateway"]
+
+    assert gateway() == "192.0.2.1/24"      # also while the rows are apart
+    normalize(conn)
+    assert gateway() == "192.0.2.1/24"
+    _lnms_collect(conn, clean_env, monkeypatch, routes)
+    normalize(conn)
+    assert gateway() == "192.0.2.1/24"
+
+
+@pytest.mark.parametrize("rows", [
+    [{"x": 1}], [{"port_id": [11], "ipv4_address": "192.0.2.9", "ipv4_prefixlen": 24}],
+])
+def test_librenms_malformed_addresses_keep_the_last_ones(conn, clean_env, monkeypatch, rows):
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(11, "192.0.2.2", 24)])
+    assert "3 devices" in _poll_addresses(conn, clean_env, monkeypatch, rows)
+    assert _port_ips(conn) == {("r1", "eth0"): ("192.0.2.2/24",)}
+
+
+def test_librenms_keeps_addresses_of_a_device_that_lists_no_ports(conn, clean_env, monkeypatch):
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(11, "192.0.2.2", 24)])
+    ports = {1: [], 2: [_lnms_port(21, "vlan10")], 3: []}
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(21, "192.0.2.3", 24)], ports=ports)
+    assert _port_ips(conn) == {("r1", "eth0"): ("192.0.2.2/24",)}
+    # ...and they still go once the ports are back and the address isn't listed
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(21, "192.0.2.3", 24)])
+    assert _port_ips(conn) == {}
+
+
+def test_librenms_addresses_follow_a_renamed_record(conn, clean_env, monkeypatch):
+    from patchbay.device_rename import _move_record
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(11, "192.0.2.2", 24)])
+    _move_record(conn, "r1", "r9")
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(11, "192.0.2.5", 24)],
+                    devices=[(1, "r9"), (2, "sw1"), (3, "srv1")])
+    assert _port_ips(conn) == {("r9", "eth0"): ("192.0.2.5/24",)}
