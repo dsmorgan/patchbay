@@ -4728,8 +4728,9 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
     ask = [f"{address} is an address on the internet, and the device's credentials go to it. If "
            "it is your device, select the box under the address"] if (
                name_lookup.public(address) and address not in confirmed) else []
+    # `seen`: an import can have given a login to the device before it was on the list
     with_login = _confirmed_public(lambda doc, saved: login_view.give(
-        doc, saved, entry["name"], f, vault), [*confirmed, address])
+        doc, saved, entry["name"], {**f, "seen": address}, vault), [*confirmed, address])
     if why is None and wants:
         try:        # what the save checks again, before the engine is asked
             with_login({**doc, "devices": [*doc.get("devices", ()), entry]},

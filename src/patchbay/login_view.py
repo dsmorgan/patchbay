@@ -489,8 +489,8 @@ def give(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device: s
     """What a device's form asks for (#637): `assign` with the picked login,
     or with `NEW`, a new login for this device, in one change. `f` has the
     fields `login`, `model`, `password`, and `enable`, and for a new login,
-    `login_name` and `login_user`. `seen` is the address that the form of a
-    device on the list showed: the password goes to no other one."""
+    `login_name` and `login_user`. `seen` is the address that the form shows
+    for the device: the password goes to no other one."""
     login, model = f.get("login", ""), f.get("model", "")
     password, enable, seen = f.get("password", ""), f.get("enable", ""), f.get("seen", "")
     if login and seen and any(d["name"] == device and d["address"] != seen

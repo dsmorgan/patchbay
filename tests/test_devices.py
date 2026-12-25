@@ -857,6 +857,23 @@ def test_a_device_is_added_with_its_login_in_one_change(engine, signed_in, caplo
         assert LOGIN_PW not in text
 
 
+def test_a_device_that_an_import_gave_a_login_before_it_was_added_gets_the_password(
+        engine, signed_in):
+    form_credential(signed_in, V2C)
+    _a_login(signed_in)
+    uses = {"device": DEVICE["name"], "login": "backup", "model": "ios"}
+    with db.connect(load_settings().db_path) as c:
+        store.change_logins(c, environment(), "import", lambda doc, saved: (
+            {**doc, "device_logins": [uses]}, {}))
+    r = signed_in.post("/settings/devices/add", data={**DEVICE, "login": "backup", "model": "ios"},
+                       headers=SAME)
+    assert "signs in to it with the login backup next" in r.text
+    doc = stored()
+    assert doc.doc["device_logins"] == [uses]
+    assert store.open_login(store.Vault(environment()), "backup", doc.login_secrets["backup"][0]
+                            ) == ([[DEVICE["name"], DEVICE["address"]]], LOGIN_PW)
+
+
 def test_the_add_form_asks_only_for_what_the_picked_login_needs(engine, signed_in):
     form_credential(signed_in, V2C)
     with db.connect(load_settings().db_path) as c:
