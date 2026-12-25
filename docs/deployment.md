@@ -1066,9 +1066,10 @@ firing after you change a route.
 
 **Overview** has a **Gateways** section, above the fabric, with a card for each
 gateway that a firewall reports, VPN gateways included: its status, address,
-delay, loss, and the firewall that it's on. A card names no firewall when
-patchbay can't tell which one it is, such as when two firewalls report a gateway
-with the same name. Under the device and VM counts, the menu on every page
+delay, loss, and the firewall that it's on. The worst come first. A gateway
+that is up but loses more than the `gateway-degraded` rule allows is amber, and
+its card says so. Two firewalls' gateways with the same name count as one
+gateway, and its card names no firewall. Under the device and VM counts, the menu on every page
 counts the same gateways, shows the worst state, and links to the section.
 A silenced alert doesn't change the count. A gateway that you delete or disable
 in OPNsense leaves both at the next poll. If it was the last one, it stays for

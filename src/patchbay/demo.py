@@ -358,10 +358,9 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
             "INSERT OR REPLACE INTO ipam_addresses (ip, hostname, state, last_seen, source) "
             "VALUES (?, ?, ?, ?, 'phpipam')", (ip, host, state, now))
 
-    conn.execute("INSERT OR REPLACE INTO gateways "
-                 "(name, address, status, loss, delay, source, last_seen) "
-                 "VALUES ('WAN_GW', '100.64.10.1', 'Online', '0.0 %', "
-                 "'8.1 ms', 'opnsense', ?)", (now,))
+    db.save_gateways(conn, source="opnsense", device="fw1", rows=[
+        {"name": "WAN_GW", "address": "100.64.10.1", "status": "Online",
+         "loss": "0.0 %", "delay": "8.1 ms"}])
 
     # firewall config history (#23): a baseline and one change two hours
     # ago, so /configs has a diff and the config-changed rule has an event

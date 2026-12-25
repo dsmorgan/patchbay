@@ -342,7 +342,6 @@ templates.env.filters["stamp"] = local_time
 templates.env.filters["size"] = human_size
 templates.env.globals["local_zone"] = local_zone
 templates.env.filters["ago"] = ago
-templates.env.filters["gateway_state"] = gateway_state
 
 
 def reading(value: str, unit: str) -> str:

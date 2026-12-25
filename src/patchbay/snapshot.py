@@ -25,7 +25,7 @@ import httpx
 
 from . import addresses, db, device_view, link_sources, spare_ports
 from . import routed
-from .attention import DEVICE_STALE_S
+from .attention import current_gateways, gateway_totals
 from .config import Settings
 from .redact import redact_xml, stamp, strip_stamps
 from .retention import alert_prunable, classify, year_of
@@ -421,9 +421,7 @@ def generate(settings: Settings) -> str:
         guest_addrs = {d["name"]: book.for_device(d["name"], d["mgmt_ip"], d["source"])
                        for d in devices if (d["parent"] or d["role"] == "vm")
                        and d["role"] != "unmanaged-switch"}
-        gateways = [dict(r) for r in conn.execute(
-            "SELECT * FROM gateways WHERE last_seen >= ? ORDER BY name",
-            (db.now() - DEVICE_STALE_S,))]
+        gateways, gw_totals = current_gateways(conn), gateway_totals(conn)
         tunnels_by_dev: dict[str, list[dict]] = {}
         for r in conn.execute("SELECT * FROM tunnels ORDER BY device, type, name"):
             tunnels_by_dev.setdefault(r["device"], []).append(dict(r))
@@ -538,7 +536,7 @@ def generate(settings: Settings) -> str:
         graph_json=graph_json, routed_json=routed_json, peak_ready=peak_ready, d3_js=d3_js,
         graphs_error=graphs_error, generated=local_time(time.time()), ages=ages,
         devices=devices, links=links, vlans=vlans, subnets=subnets,
-        endpoints=endpoints, gateways=gateways, configs=configs,
+        endpoints=endpoints, gateways=gateways, gw_totals=gw_totals, configs=configs,
         configs_error=configs_error, configs_waiting=configs_waiting,
         configs_broken=configs_broken,
         n_ipam=n_ipam, is_demo=is_demo, font_url=font_url, totals=totals,

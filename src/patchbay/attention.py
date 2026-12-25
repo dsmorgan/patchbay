@@ -377,41 +377,66 @@ def other_devices(conn: sqlite3.Connection) -> list[sqlite3.Row]:
             and not is_guest(r["role"], r["parent"])]
 
 
-def current_gateways(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+def gateway_loss_limit(conn: sqlite3.Connection) -> float:
+    """The gateway-degraded rule's `loss` threshold, in percent."""
+    try:
+        return float(rule_params(conn, "gateway-degraded",
+                                 {"loss": GATEWAY_LOSS_PCT})["loss"])
+    except (TypeError, ValueError, sqlite3.Error):
+        return GATEWAY_LOSS_PCT
+
+
+def loss_over(gateway, limit: float) -> float | None:
+    """A gateway row's loss if it is over `limit`, else None."""
+    loss = _loss_pct(gateway["loss"])
+    return loss if loss is not None and loss > limit else None
+
+
+# worst first, as worst_count ranks the colors
+_GATEWAY_ORDER = ("down", "unknown", "unmonitored", "up")
+
+
+def current_gateways(conn: sqlite3.Connection) -> list[dict]:
     """The gateways that the Overview shows and the rail counts (#767): each one
-    that a source reported in the last DEVICE_STALE_S."""
-    return conn.execute("SELECT * FROM gateways WHERE last_seen >= ? ORDER BY name",
-                        (db.now() - DEVICE_STALE_S,)).fetchall()
+    that a source reported in the last DEVICE_STALE_S, worst state first, then by
+    name. `state` is gateway_state's, except that an up one that loses more than
+    the alert rule allows is `unknown` (amber), with that threshold in `over`."""
+    limit = gateway_loss_limit(conn)
+    out = []
+    for r in conn.execute("SELECT * FROM gateways WHERE last_seen >= ?",
+                          (db.now() - DEVICE_STALE_S,)):
+        state, over = gateway_state(r["status"]), None
+        if state == "up" and loss_over(r, limit) is not None:
+            state, over = "unknown", f"{limit:g}"
+        out.append({**dict(r), "state": state, "over": over})
+    return sorted(out, key=lambda g: (_GATEWAY_ORDER.index(g["state"]), g["name"]))
 
 
 def gateway_totals(conn: sqlite3.Connection) -> dict:
-    """The rail's count of current_gateways, by gateway_state. A silenced alert
-    changes nothing, as for devices."""
-    tot = {"total": 0, "up": 0, "down": 0, "unmonitored": 0, "unknown": 0}
-    for r in current_gateways(conn):
+    """The rail's count of current_gateways, by state. A silenced alert changes
+    nothing, as for devices."""
+    tot = dict.fromkeys(("total", *_GATEWAY_ORDER), 0)
+    for g in current_gateways(conn):
         tot["total"] += 1
-        tot[gateway_state(r["status"])] += 1
+        tot[g["state"]] += 1
     return tot
 
 
 def gateway_devices(conn: sqlite3.Connection, gateways) -> dict[str, str]:
-    """{gateway name: the stored name of its device}: the one firewall or router
-    that the gateway's source reports. A gateway is left out when that isn't
-    certain: its source reports none or several, or another source lists a
-    gateway by the same name, which only one row can hold."""
+    """{gateway name: the stored name of its firewall}, as its source said to
+    save_gateways. A gateway is left out when that source named none or one that
+    isn't stored, or when two sources list a gateway by the name, which only one
+    row can hold."""
     from .normalize import stored_name_resolver
 
-    seen = db.reported(conn)
+    listings = db.gateway_listings(conn).values()
     resolve = stored_name_resolver(conn)
     stored = {r[0] for r in conn.execute("SELECT name FROM devices")}
     out = {}
     for g in gateways:
-        if any(g["name"] in names for source, names in seen["gateways"].items()
-               if source != g["source"]):
-            continue
-        firewalls = {resolve(n) for n in seen["firewalls"].get(g["source"], ())} & stored
-        if len(firewalls) == 1:
-            out[g["name"]] = firewalls.pop()
+        said = [e["device"] for e in listings if g["name"] in e["names"]]
+        if len(said) == 1 and said[0] and (name := resolve(said[0])) in stored:
+            out[g["name"]] = name
     return out
 
 
@@ -1495,25 +1520,20 @@ def _gateway_degraded(conn, settings, now: float, checked: list[str]) -> list[di
         return []
     checked.append(("monitored " if db.GATEWAY_UNMONITORED in left_out else "") + "gateways up"
                    + (", except any forced down" if db.GATEWAY_FORCED_DOWN in left_out else ""))
-    try:
-        limit = float(rule_params(conn, "gateway-degraded",
-                                  {"loss": GATEWAY_LOSS_PCT})["loss"])
-    except (TypeError, ValueError):
-        limit = GATEWAY_LOSS_PCT
+    limit = gateway_loss_limit(conn)
     out = []
     for g in gws:
         status = (g["status"] or "").lower()
-        loss = _loss_pct(g["loss"])
         if status in GATEWAY_DOWN_STATES:
             sev, what = "crit", f"is {g['status']}"
-        elif loss is not None and loss > limit:
+        elif (loss := loss_over(g, limit)) is not None:
             sev, what = "warn", f"loses {loss:g} % (threshold {limit:g} %)"
         else:
             continue
         out.append({
             "rule": "gateway-degraded", "key": f"gateway:{g['name']}",
             "category": "gateway", "severity": sev,
-            "text": f"gateway {g['name']} {what}", "href": "/",
+            "text": f"gateway {g['name']} {what}", "href": "/#gateways",
             # a gateway is silenced by its name as a device
             "devices": [g["name"]],
         })

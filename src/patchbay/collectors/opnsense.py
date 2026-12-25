@@ -382,7 +382,7 @@ class OpnsenseCollector:
             db.save_raw(conn, source=NAME, endpoint="routes/gateway/status", payload=gws)
             # an empty listing is no evidence that the last gateway went, so it
             # keeps the rows; the views' staleness bound covers that
-            db.save_gateways(conn, source=NAME, rows=[
+            db.save_gateways(conn, source=NAME, device=short_name, rows=[
                 dict(zip(("name", "address", "status", "loss", "delay"),
                          (g["name"], *_gateway_row(g))))
                 for g in gws["items"] if g.get("name")]
