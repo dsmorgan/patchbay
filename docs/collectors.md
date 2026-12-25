@@ -151,6 +151,10 @@ needs an upgrade.
 | 2 | `kind`, `title`, and `contract_version` ([#641](https://github.com/dsmorgan/patchbay/issues/641)), [`db.save_passthroughs`](#pass-throughs) ([#642](https://github.com/dsmorgan/patchbay/issues/642)), and a [helper](#writing-into-the-model) for everything else that a collector stores ([#643](https://github.com/dsmorgan/patchbay/issues/643)) |
 | 3 | `settings_fields`, `settings.values_for`, and `test_connection` ([#644](https://github.com/dsmorgan/patchbay/issues/644)) |
 | 4 | `db.load_state` and `db.save_state`. Requires `settings_fields`, and checks numbers and statuses ([#717](https://github.com/dsmorgan/patchbay/issues/717)) |
+| 5 | [`db.save_links`](#replacing-your-links), and [`db.retire_interfaces`](#replacing-the-ports-that-you-report) without a `prefix` ([#766](https://github.com/dsmorgan/patchbay/issues/766)) |
+
+A version 4 plugin needs no change. Set `contract_version = 5` if your plugin uses
+something that version 5 adds, so that an older patchbay says that it needs an upgrade.
 
 To move a plugin from version 3 or earlier to 4:
 
@@ -228,7 +232,7 @@ These upsert by natural key, so repeated polls converge:
 |---|---|---|
 | `db.upsert_device(conn, name=…, source=…, **fields)` | name | returns device id; `None` fields mean "no opinion" and never overwrite. patchbay sets `last_seen` itself |
 | `db.upsert_interface(conn, device_id=…, name=…, **fields)` | (device, name) | speeds in bps; use `""` (not `None`) to clear a text field. An `up` port's `speed_bps`, if it can be a link's rate (`ports.link_rate`), also sets `last_speed_bps`, which a down port keeps. Pass `last_speed_bps` for a down port only when your source reports the speed it ran at: it fills only a gap, and what patchbay saw wins. Pass `rated_speed_bps` when the port's name states its class (`ports.rated_speed`), `0` to clear it |
-| `db.upsert_link(conn, a_device=…, a_interface=…, b_device=…, b_interface=…, source=…)` | whole row | stored direction-normalized; `"?"` = unknown port |
+| `db.upsert_link(conn, a_device=…, a_interface=…, b_device=…, b_interface=…, source=…)` | whole row | stored direction-normalized; `"?"` = unknown port. It only adds: a link that you stop writing ages out. To remove it at once, use [`db.save_links`](#replacing-your-links) |
 | `db.upsert_endpoint(conn, mac=…, source=…, **fields)` | mac | MAC lowercased; `None` fields never overwrite; a `hostname` you pass replaces a name IPAM lent, and IPAM stops refreshing it |
 | `db.upsert_vm(conn, name=…, source=…, host=…, status=…, **fields)` | name | a VM on `host`; returns `None` when the VM is another source's device; see [VMs](#vms-their-adapters-and-their-vlans) |
 | `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip, hostname), …])` | (mac, ip, kind, source) | one call per listing; `hostname` is optional; see [Address sightings](#address-sightings) |
@@ -318,14 +322,68 @@ so pass the full list on every poll, in one call:
 | `db.save_subnets(conn, source=…, rows=…)` | dict: `cidr`; optional `description`, `vlan` | the networks you know. The source whose [kind](#what-kind-of-source-it-is) ranks higher owns a shared one, and yours then only fills in what it leaves out |
 | `db.save_ipam_addresses(conn, source=…, rows=…)` | dict: `ip`; optional `hostname`, `mac`, `subnet`, `description`, `state` | an address manager's records, which drift compares with the network. `state` is `offline`, `used`, `reserved`, or `dhcp`. An `ipam` source's record of an address wins over any other source's, and is then the whole record: yours fills in nothing. See [DHCP and DNS servers](#dhcp-and-dns-servers) |
 | `db.save_passthroughs(conn, source=…, rows=…)` | `(device, interface, device, interface)` | the two ports of gear that no switch can see; see [Pass-throughs](#pass-throughs) |
+| `db.save_links(conn, source=…, rows=…, lldp=…, unread=…)` | `(device, interface, device, interface)` | your cables; see [Replacing your links](#replacing-your-links) |
 
 These remove what your source no longer lists. `keep` is what it lists now:
 
 | Helper | What it removes |
 |---|---|
 | `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. The clients of an access point that goes, and the wireless clients of another device that goes, such as a router with Wi-Fi, are on no device, and keep their names and addresses. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names. Raises `ValueError` when you have devices and `keep` names none of them, because `keep` then probably holds IDs or labels. Another source's device doesn't count |
-| `db.retire_interfaces(conn, source=…, device=…, prefix=…, keep=[port, …])` | the device's ports whose names start with `prefix`, such as `Network adapter `. A port that LibreNMS reports stays. After a `prefix` that ends in a digit, a longer number doesn't match: `Network adapter 1` leaves `Network adapter 10` alone |
+| `db.retire_interfaces(conn, source=…, device=…, keep=[port, …], prefix=…)` | the device's ports whose names start with `prefix`, such as `Network adapter `. A port that LibreNMS reports stays. After a `prefix` that ends in a digit, a longer number doesn't match: `Network adapter 1` leaves `Network adapter 10` alone. Without a `prefix`, see [Replacing the ports that you report](#replacing-the-ports-that-you-report) |
 | `db.retire_clients(conn, source=…, keep=[mac, …])` | nothing: it takes a wireless client that left off its [access point](#wireless-clients). The client keeps its name and address. Returns how many |
+
+#### Replacing the ports that you report
+
+If your port names share no prefix, such as `enp1s0` and `br-lan`, leave `prefix` out
+and pass every port that you report for the device:
+
+```python
+for port in ports:
+    db.upsert_interface(conn, device_id=device_id, name=port, source=NAME)
+db.retire_interfaces(conn, source=NAME, device="host1", keep=ports)
+```
+
+patchbay stores the list. A port goes, with your links on it, only when all of these
+are true:
+
+- It was in `keep` at your earlier call for this device, and isn't now. So another
+  source's ports stay, and so does a port that you wrote and never listed.
+- No source other than LibreNMS wrote it since that call. If another source has a port
+  of the same name, the port stays while that source reports it.
+- LibreNMS doesn't report it.
+
+Call it after you write the ports, once for each device, with all of its ports. A port
+that you write after the call counts as written since, and stays. Ports from before
+your first call stay too.
+
+#### Replacing your links
+
+`db.save_links` takes every link that you report, as `(device, interface, device,
+interface)`, the two ends in either order, with `"?"` for an unknown port. A link that
+you leave out goes at once, and doesn't wait to age out:
+
+```python
+db.save_links(conn, source=NAME, rows=[("adapter-a", "eth0", "sw1", "1/0/5")])
+```
+
+`lldp` says which of your links the call replaces. Call it once for each kind that you
+report, and pass the full list of that kind:
+
+| Call | Stored as | What `rows` replaces |
+|---|---|---|
+| without `lldp` | your name | every link under your name, also those that you wrote with `db.upsert_link` |
+| `lldp=True`, for [what a device itself says](#link-source-tiers) | `lldp` | only the links that you listed with `lldp=True` at an earlier call |
+
+Several sources write `lldp` links, so yours never replaces another's. A link that you
+listed and now leave out stays if something wrote it again since your last call: another
+source still reports it, and it ages out if that stops. An `lldp` link that you wrote
+with `db.upsert_link` and never listed ages out too.
+
+If you ask each device apart, pass `unread`, the devices that didn't answer. A link with
+an end on one of them stays.
+
+`None` changes nothing, and `[]` says that you have no links. Call it after
+`db.retire_devices`.
 
 #### Wireless clients
 
@@ -350,7 +408,7 @@ nothing changes. An empty list means that the source answered and has none:
 | Helper | `None` | An empty list |
 |---|---|---|
 | each `db.save_…` helper in the first table | rows stay | your rows go |
-| `db.retire_interfaces` | ports stay | every port with the prefix goes |
+| `db.retire_interfaces` | ports stay | every port with the prefix goes, or without a prefix, every port that you listed |
 | `db.retire_clients` | clients stay | none of your clients is connected |
 | `db.retire_devices` | devices stay | **devices stay too**: a source that fails can answer with an empty list, and a device takes its ports, map place, and history with it. So your last device never goes this way |
 | `db.save_config` | nothing is stored | nothing is stored: a device always has some config |
@@ -412,6 +470,30 @@ VLAN. If your platform keeps entries after the switch drops them, pass
 `seen_at`, the time it last saw each one (UTC, ISO 8601), and `aged=True` for
 one that the switch no longer has. Without `seen_at`, every row counts as seen
 now.
+
+**A bridge-wide MAC list is not a MAC table.** Some bridges, such as powerline
+adapters, mesh nodes, and media bridges, list the MACs that they bridge without saying
+which of their ports learned each one. Don't pass such a list to `save_mac_table`,
+not on one of the adapter's ports and not on a port that you make up for the bridge.
+patchbay reads each row as "this switch port learned this MAC", so it can infer an
+unmanaged switch behind the adapter, and move your access points and switches onto it.
+
+Instead, report what you know about the cabling, and keep the list with your raw
+payloads. For example, `plc-a` says that it bridges two MACs, over its powerline peer
+`plc-b`. Both adapters are devices that you wrote with `db.upsert_device`:
+
+```python
+# {"adapter": "plc-a", "bridged": ["02:00:5e:00:53:01", "02:00:5e:00:53:02"]}
+db.save_raw(conn, source=NAME, endpoint="bridge-info", payload=bridge_info)
+# the two ports that are the ends of the powerline: switches learn the hosts
+db.save_passthroughs(conn, source=NAME, rows=[("plc-a", "eth0", "plc-b", "eth0")])
+# only if you know which switch port the adapter is on
+db.save_links(conn, source=NAME, rows=[("plc-a", "eth0", "sw1", "1/0/5")])
+```
+
+With [the pass-through](#pass-throughs) and that cable, patchbay places the hosts that
+`sw1` learns on `1/0/5` behind `plc-b`, from the switch's own MAC table. A raw payload
+is for debugging and is kept only for a while: no page reads it.
 
 ### Device roles
 
@@ -590,7 +672,7 @@ write by where your source learns of a cable:
 
 | Your source | Write | Tier |
 |---|---|---|
-| asks the device itself for its LLDP or CDP neighbors, whatever your kind | `source="lldp"` | device |
+| asks the device itself for its LLDP or CDP neighbors, whatever your kind | `source="lldp"`, or `db.save_links(…, lldp=True)` | device |
 | is a controller that relays what its devices discovered | `source=<your name>`, kind `controller` | controller |
 | knows its own cables, as a powerline or media-bridge manager does | `source=<your name>`, kind `cable` | cable |
 | passes on a neighbor advertisement that comes and goes, as a hypervisor does for its NICs | `source=<your name>`, kind `hypervisor` | hint |

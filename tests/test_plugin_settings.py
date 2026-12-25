@@ -455,7 +455,9 @@ def test_a_bad_declaration_refuses_the_plugin_with_a_reason(client, use, opened,
 
 def test_a_declaration_needs_a_contract_version_that_loads(use):
     assert "written for version 3 " in use(version(A, contract_version=3))[0]["error"]
-    assert use(version(A, contract_version=5))[0]["error"].startswith("it needs version 5")
+    newer = collectors.CONTRACT_VERSION + 1
+    assert use(version(A, contract_version=newer))[0]["error"].startswith(
+        f"it needs version {newer}")
 
 
 def test_the_check_of_a_declaration_never_quotes_it():

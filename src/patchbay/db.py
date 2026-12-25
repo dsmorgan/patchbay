@@ -2330,6 +2330,91 @@ def save_passthroughs(conn: sqlite3.Connection, *, source: str,
     return len(pairs)
 
 
+# app_state (#766): the LLDP links that each source listed at its save_links
+# calls, as [device, port, device, port, time]. `links` says "lldp", not who
+# reported it
+_LLDP_LISTED = "source_links:"
+
+
+def _stored_json(conn: sqlite3.Connection, key: str, empty: Any) -> Any:
+    try:
+        value = json.loads(get_state(conn, key) or "null")
+    except ValueError:
+        return empty
+    return value if isinstance(value, type(empty)) else empty
+
+
+def save_links(conn: sqlite3.Connection, *, source: str, rows: Iterable[tuple] | None,
+               lldp: bool = False, unread: Iterable[str] = ()) -> int:
+    """Replace the links that `source` reported with (device, port, device,
+    port) rows, the two ends in either order (#766). "?" is an unknown port.
+    Pass every link on each call. None (the source couldn't read them) changes
+    nothing, and an empty list removes them. A link with an end on a device in
+    `unread` stays. Other sources' links are never touched, apart from the
+    shared "lldp" rows below.
+
+    Without `lldp`, the source's own links are the ones under its name, and
+    `rows` replaces all of them.
+
+    With `lldp`, the rows are what devices themselves said, stored as "lldp",
+    which several sources write. This source's own links are then only those
+    that it listed with `lldp` at an earlier call. One that it lists no longer
+    goes, unless something wrote it again since that call: then another source
+    still reports it, or it ages out. A link that it wrote with upsert_link and
+    never listed here ages out too. Returns the number of links listed. Never
+    commits."""
+    _source(source)
+    if not isinstance(lldp, bool):
+        raise TypeError(f"lldp must be True or False, not {lldp!r:.40}")
+    listed = _tuples("rows", rows, 4)
+    skip = _unread(unread)
+    if listed is None:
+        return 0
+    found = set()
+    for ad, ai, bd, bi in listed:
+        for v in (ad, ai, bd, bi):
+            _name("a device or a port", v)
+        a, b = sorted([(ad, ai), (bd, bi)])
+        if a != b:
+            found.add((*a, *b))
+    names = functools.cache(_namer(conn))
+    skip = _stored_names(conn, skip)
+
+    def is_unread(a_device: str, b_device: str) -> bool:
+        return bool(skip and skip & (names(a_device) | names(b_device)))
+
+    def same(entry: list, link: sqlite3.Row) -> bool:
+        # normalize can rename a device, turn a link around, and fill in or
+        # take out a port
+        def end(device: str, port: str, to_device: str, to_port: str) -> bool:
+            return to_device in names(device) and (port == to_port or "?" in (port, to_port))
+
+        a, b = (link[1], link[2]), (link[3], link[4])
+        return any(end(*entry[0:2], *x) and end(*entry[2:4], *y) for x, y in ((a, b), (b, a)))
+
+    with _whole(conn):
+        key, held, gone = _LLDP_LISTED + source, [], []
+        if lldp:
+            for e in _stored_json(conn, key, []):
+                if tuple(e[:4]) not in found:
+                    (held if is_unread(e[0], e[2]) else gone).append(e)
+        if gone or not lldp:
+            stored = conn.execute(
+                "SELECT id, a_device, a_interface, b_device, b_interface, last_seen "
+                "FROM links WHERE source = ?", ("lldp" if lldp else source,)).fetchall()
+            conn.executemany("DELETE FROM links WHERE id = ?", [
+                (r[0],) for r in stored if not is_unread(r[1], r[3]) and (
+                    not lldp or any((r[5] or 0) <= e[4] and same(e, r) for e in gone))])
+        # after the deletes, so that none of them takes a listed link
+        for ad, ai, bd, bi in sorted(found):
+            upsert_link(conn, a_device=ad, a_interface=ai, b_device=bd, b_interface=bi,
+                        source="lldp" if lldp else source)
+        if lldp:
+            at = now()
+            set_state(conn, key, json.dumps([*held, *([*row, at] for row in sorted(found))]))
+    return len(found)
+
+
 def upsert_subnet(conn: sqlite3.Connection, *, cidr: str, source: str, **fields: Any) -> None:
     """Insert or update a network. `fields` are SUBNET_FIELDS."""
     _own(source)
@@ -3247,31 +3332,65 @@ def retire_devices(conn: sqlite3.Connection, *, source: str, keep: Iterable[str]
     return drop_devices(conn, source=source, known=known, roles=only)
 
 
-def retire_interfaces(conn: sqlite3.Connection, *, source: str, device: str, prefix: str,
-                      keep: Iterable[str] | None) -> list[str]:
-    """Delete the ports of `device` whose names start with `prefix` and that
-    aren't in `keep`, with the links that `source` reported on them. patchbay
-    doesn't record who named a port, so `prefix` says which names are yours,
-    such as `Network adapter `. One that ends in a digit names a whole number:
-    `eth1` is no prefix of `eth10`. A port that LibreNMS reports too stays. None
-    deletes nothing, and an empty list deletes every port with the prefix.
-    Returns the names of the deleted ports. Never commits."""
+# app_state (#766): the ports that each source listed at its retire_interfaces
+# calls without a prefix, as {its name for the device: [time, [port, ...]]}
+_PORTS_LISTED = "source_ports:"
+
+
+def retire_interfaces(conn: sqlite3.Connection, *, source: str, device: str,
+                      keep: Iterable[str] | None, prefix: str | None = None) -> list[str]:
+    """Delete ports of `device` that aren't in `keep`, with the links that
+    `source` reported on them. A port that LibreNMS reports too stays.
+    patchbay doesn't record who named a port, so which ports are yours goes by
+    `prefix`, or without one, by what you listed before.
+
+    With `prefix`, such as `Network adapter `: every port whose name starts
+    with it. A prefix that ends in a digit names a whole number: `eth1` is no
+    prefix of `eth10`.
+
+    Without `prefix` (#766): `keep` is every port that you report for this
+    device, and only a port that was in `keep` at your earlier call, and isn't
+    now, goes. It stays if a source other than LibreNMS wrote it since that
+    call: then it's that source's too. So call it after you write the ports.
+
+    None changes nothing. An empty list says that there are none: every port
+    with the prefix goes, or every port that you listed. Returns the names of
+    the deleted ports. Never commits."""
     from .normalize import canonical_name
 
     _source(source)
     names = _names_in("keep", keep)
-    _name("prefix", prefix)
-    devices = dict.fromkeys((_name("device", device), canonical_name(device)))
+    if prefix is not None:
+        _name("prefix", prefix)
+    _name("device", device)
     if names is None:
         return []
-    mine = re.compile(re.escape(prefix) + (r"(?!\d)" if prefix[-1].isdigit() else ""))
     gone = []
     with _whole(conn):
+        if prefix is None:
+            key, mine = _PORTS_LISTED + source, canonical_name(device)
+            record = _stored_json(conn, key, {})
+            since, before = record.pop(mine, (0, []))
+            devices = _namer(conn)(device)
+            dropped = set(before) - names
+            if names:
+                record[mine] = [now(), sorted(names)]
+            set_state(conn, key, json.dumps(record))
+
+            def is_gone(port: str, written: float | None) -> bool:
+                return port in dropped and (written or 0) <= since
+        else:
+            devices = dict.fromkeys((device, canonical_name(device)))
+            start = re.compile(re.escape(prefix) + (r"(?!\d)" if prefix[-1].isdigit() else ""))
+
+            def is_gone(port: str, written: float | None) -> bool:
+                return bool(start.match(port)) and port not in names
         for dev in devices:
             for r in conn.execute(
-                    "SELECT i.id, i.name FROM interfaces i JOIN devices d ON d.id = i.device_id "
+                    "SELECT i.id, i.name, i.others_seen FROM interfaces i "
+                    "JOIN devices d ON d.id = i.device_id "
                     "WHERE d.name = ? AND i.librenms_seen IS NULL", (dev,)).fetchall():
-                if mine.match(r[1]) and r[1] not in names:
+                if is_gone(r[1], r[2]):
                     conn.execute("DELETE FROM interfaces WHERE id = ?", (r[0],))
                     gone.append(r[1])
         conn.executemany(

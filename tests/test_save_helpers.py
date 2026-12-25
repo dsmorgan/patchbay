@@ -574,7 +574,7 @@ def test_a_start_on_the_same_release_writes_nothing(tmp_path, monkeypatch):
 
 ALL = [(h, {}) for h in REPLACERS] + [
     ("save_tunnels", {"device": "fw1", "type_": "ipsec"}), ("save_sightings", {"kind": "arp"}),
-    ("save_addresses", {"how": "ndp"})]
+    ("save_addresses", {"how": "ndp"}), ("save_links", {}), ("save_links", {"lldp": True})]
 
 
 def calls(conn, source):
@@ -584,6 +584,7 @@ def calls(conn, source):
     yield lambda: db.save_config(conn, source=source, device="fw1", document={"a": 1}, keep=1)
     yield lambda: db.retire_devices(conn, source=source, keep=[])
     yield lambda: db.retire_interfaces(conn, source=source, device="fw1", prefix="p", keep=[])
+    yield lambda: db.retire_interfaces(conn, source=source, device="fw1", keep=[])
     yield lambda: db.retire_clients(conn, source=source, keep=[])
     yield lambda: db.upsert_vm(conn, name="vm1", source=source, host="h1")
 
@@ -869,3 +870,171 @@ def test_a_built_in_sources_devices_can_all_be_anothers(conn):
     db.upsert_device(conn, name="ap1", source="librenms", role="ap")
     db.upsert_device(conn, name="ap2", source="unifi", role="ap")
     assert db.retire_devices(conn, source="unifi", keep=["ap1"]) == ["ap2"]
+
+
+# --- links and ports that a source replaces (#766) ----------------------------
+
+@pytest.fixture()
+def clock(monkeypatch):
+    """Each call of db.now() is a second later, so no two writes tie."""
+    at = [1_000_000.0]
+
+    def tick():
+        at[0] += 1
+        return at[0]
+
+    monkeypatch.setattr(db, "now", tick)
+
+
+def links(conn, source=None):
+    return sorted((r["a_device"], r["a_interface"], r["b_device"], r["b_interface"], r["source"])
+                  for r in conn.execute("SELECT * FROM links")
+                  if source in (None, r["source"]))
+
+
+ONE = ("host1.example.net", "eth0", "sw1", "1")
+TWO = ("host1.example.net", "eth1", "sw1", "2")
+
+
+def stored(row, source):
+    return (*row, source)
+
+
+def test_save_links_replaces_a_sources_own_links(conn, clock):
+    db.upsert_link(conn, a_device="sw1", a_interface="9", b_device="sw2", b_interface="9",
+                   source="other")
+    db.upsert_link(conn, a_device="sw1", a_interface="8", b_device="sw2", b_interface="8",
+                   source="lldp")
+    theirs = links(conn)
+    assert db.save_links(conn, source="mine", rows=[ONE, TWO]) == 2
+    turned = (*ONE[2:], *ONE[:2])
+    assert db.save_links(conn, source="mine", rows=(r for r in [turned, ONE])) == 1
+    assert links(conn, "mine") == [stored(ONE, "mine")]
+    assert db.save_links(conn, source="mine", rows=None) == 0       # didn't answer
+    assert links(conn, "mine") == [stored(ONE, "mine")]
+    db.save_links(conn, source="mine", rows=[])                     # answered: none
+    assert links(conn) == theirs
+
+
+@pytest.mark.parametrize("lldp", [False, True])
+def test_the_links_of_an_unread_device_stay(conn, clock, lldp):
+    source = "lldp" if lldp else "mine"
+    far = ("host2", "eth0", "sw1", "3")
+    db.save_links(conn, source="mine", rows=[ONE, far], lldp=lldp)
+    for _ in range(2):      # and at the next failed read too
+        db.save_links(conn, source="mine", rows=[], unread=["HOST1"], lldp=lldp)
+        assert links(conn) == [stored(ONE, source)]
+    db.save_links(conn, source="mine", rows=[], lldp=lldp)
+    assert links(conn) == []
+
+
+def test_lldp_sources_keep_each_others_links(conn, clock):
+    theirs = ("host2", "eth0", "sw1", "3")
+    db.save_links(conn, source="mine", rows=[ONE], lldp=True)
+    db.save_links(conn, source="other", rows=[theirs], lldp=True)
+    db.upsert_link(conn, a_device="sw1", a_interface="7", b_device="sw2", b_interface="7",
+                   source="lldp")                                   # a switch's own report
+    db.save_links(conn, source="mine", rows=[TWO], lldp=True)
+    assert stored(ONE, "lldp") not in links(conn)
+    assert len(links(conn)) == 3
+    db.save_links(conn, source="mine", rows=[], lldp=True)
+    assert links(conn) == sorted([stored(theirs, "lldp"), ("sw1", "7", "sw2", "7", "lldp")])
+
+
+def test_an_lldp_link_that_another_source_reports_stays(conn, clock):
+    db.save_links(conn, source="mine", rows=[ONE], lldp=True)
+    db.save_links(conn, source="other", rows=[ONE], lldp=True)
+    db.save_links(conn, source="mine", rows=[], lldp=True)
+    assert links(conn) == [stored(ONE, "lldp")]
+    db.save_links(conn, source="other", rows=[], lldp=True)
+    assert links(conn) == []
+
+
+def test_a_sources_two_kinds_of_links_are_apart(conn, clock):
+    db.save_links(conn, source="mine", rows=[ONE], lldp=True)
+    db.save_links(conn, source="mine", rows=[TWO])
+    assert links(conn) == [stored(ONE, "lldp"), stored(TWO, "mine")]
+    db.save_links(conn, source="mine", rows=[])
+    assert links(conn) == [stored(ONE, "lldp")]
+
+
+def test_an_lldp_link_is_found_after_a_normalize_renamed_it(conn, clock):
+    for name in ("host1", "sw1"):
+        db.upsert_device(conn, name=name, source="mine", role="switch")
+    db.save_links(conn, source="mine", lldp=True,
+                  rows=[("HOST1.example.net", "eth0", "sw1", "?")])
+    conn.execute("UPDATE links SET a_device = 'host1', b_interface = '1'")
+    db.save_links(conn, source="mine", rows=[], lldp=True)
+    assert links(conn) == []
+
+
+def test_a_listed_link_stays_when_its_port_becomes_known(conn, clock):
+    db.save_links(conn, source="mine", rows=[(*ONE[:3], "?")], lldp=True)
+    db.save_links(conn, source="mine", rows=[ONE], lldp=True)
+    assert links(conn) == [stored(ONE, "lldp")]
+
+
+@pytest.mark.parametrize("rows", [[ONE, ("a", "", "b", "1")], [ONE, ("a", "1", "b")],
+                                  [ONE, ("a", None, "b", "1")]])
+def test_a_bad_link_changes_nothing(conn, clock, rows):
+    db.save_links(conn, source="mine", rows=[TWO])
+    with pytest.raises(TypeError):
+        db.save_links(conn, source="mine", rows=rows)
+    assert links(conn) == [stored(TWO, "mine")]
+    with pytest.raises(TypeError, match="lldp"):
+        db.save_links(conn, source="mine", rows=[], lldp="yes")
+    with pytest.raises(TypeError, match="unread"):
+        db.save_links(conn, source="mine", rows=[], unread=None)
+
+
+def report(conn, source, device, names):
+    """One poll of a source that replaces the ports it reports on a device."""
+    dev = db.upsert_device(conn, name=device, source=source)
+    for name in names:
+        db.upsert_interface(conn, device_id=dev, name=name, source=source)
+    return db.retire_interfaces(conn, source=source, device=device, keep=names)
+
+
+def port_names(conn):
+    return sorted(r[0] for r in conn.execute("SELECT name FROM interfaces"))
+
+
+def test_retire_interfaces_without_a_prefix_takes_what_was_listed(conn, clock):
+    dev = db.upsert_device(conn, name="host1", source="mine")
+    db.upsert_interface(conn, device_id=dev, name="theirs0", source="other")
+    db.upsert_interface(conn, device_id=dev, name="snmp0", source="librenms")
+    # nothing listed before, so nothing goes
+    assert report(conn, "mine", "host1", ["br-lan", "enp1s0", "snmp0"]) == []
+    for source in ("mine", "other"):
+        db.upsert_link(conn, a_device="host1", a_interface="enp1s0", b_device="sw1",
+                       b_interface="1", source=source)
+    assert db.retire_interfaces(conn, source="mine", device="host1", keep=None) == []
+    assert report(conn, "mine", "host1", ["br-lan"]) == ["enp1s0"]     # not snmp0
+    assert links(conn) == [("host1", "enp1s0", "sw1", "1", "other")]
+    assert report(conn, "mine", "HOST1", []) == ["br-lan"]
+    assert port_names(conn) == ["snmp0", "theirs0"]
+
+
+def test_a_port_that_another_source_wrote_since_stays(conn, clock):
+    report(conn, "mine", "host1", ["eth0", "eth1"])
+    report(conn, "other", "host1", ["eth0"])
+    assert report(conn, "mine", "host1", []) == ["eth1"]
+    assert port_names(conn) == ["eth0"]
+    assert report(conn, "other", "host1", []) == ["eth0"]
+
+
+def test_two_sources_port_lists_are_apart(conn, clock):
+    report(conn, "mine", "host1", ["a"])
+    report(conn, "other", "host1", ["b"])
+    report(conn, "mine", "host2", ["c"])
+    assert report(conn, "mine", "host1", []) == ["a"]
+    assert port_names(conn) == ["b", "c"]
+
+
+def test_the_ports_are_found_on_the_record_that_normalize_keeps(conn, clock):
+    report(conn, "mine", "host1.example.net", ["eth0", "eth1"])
+    conn.execute("UPDATE devices SET name = 'host1'")
+    dev = db.upsert_device(conn, name="host1.example.net", source="mine")
+    db.upsert_interface(conn, device_id=dev, name="eth0", source="mine")
+    assert db.retire_interfaces(conn, source="mine", device="host1.example.net",
+                                keep=["eth0"]) == ["eth1"]

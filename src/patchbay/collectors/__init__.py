@@ -60,7 +60,8 @@ class Collector(Protocol):
 #   3: settings_fields, settings.values_for, and test_connection (#644)
 #   4: settings_fields is required, the helpers check numbers and statuses, and
 #      db.load_state and db.save_state (#717)
-CONTRACT_VERSION = 4
+#   5: db.save_links, and db.retire_interfaces without a prefix (#766)
+CONTRACT_VERSION = 5
 # The oldest version that still loads. Raise it when a release takes something
 # away, so that a plugin that counts on it says so in place of failing its polls
 OLDEST_VERSION = 4
