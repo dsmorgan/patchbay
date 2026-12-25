@@ -78,6 +78,14 @@ Two ports resist all of it, and patchbay names both rather than guessing:
   switch off the probe port — and marks them on the map. Only a declaration can say
   what a mirror port is cabled to.
 
+The normalizer also merges the records that different sources give for one
+device: the freshest status wins, a versioned OS beats a bare fingerprint, and a
+placeholder value never overwrites real data. Link evidence has a precedence
+(LLDP, then a hypervisor hint, then MAC-table inference), with one cable per
+port, and one cable per switch pair when a controller and LLDP label the same
+port differently. What a source stops reporting is removed, so a deleted VM or
+an undeclared link leaves the map.
+
 ### Host placement on the routed view
 
 The routed view answers "what is on which network" from the same evidence, ranked by
@@ -229,6 +237,7 @@ client. [deployment.md](deployment.md#back-up-and-restore) covers scheduling and
   the LibreNMS token must be allowed to edit devices, or the mode set to
   `off`. Writes to engines that the stack runs for patchbay follow
   [ADR-0007](adr/0007-managed-engines.md).
+- A VPN tunnel on the map shows its status and peer, never key material.
 - UI is LAN-only. Secrets stay on the host, never in the repo or snapshots. Source
   credentials and webhook URLs live in the database, encrypted with a key in a separate
   file, and are kept out of the UI, snapshots, and logs. While sign-in is off, source
