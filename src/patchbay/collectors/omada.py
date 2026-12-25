@@ -15,7 +15,8 @@ switch's authoritative network overview as VLAN membership. Per-device
 topology client lists are authoritative for host placement (switch port,
 AP/SSID); /clients supplies identity, IP and wired-AP port labels. Wired
 switch clients are written as identity + fdb only so normalize places
-them. Read-only:
+them; the site topology materializes opaque 32-hex STP bridge nodes as
+unmanaged-switch devices (aliasable by the operator). Read-only:
 the only POSTs are the token exchange and, when used, read-only query
 endpoints. Config history is composed from controller intent GETs into
 normalized, redacted JSON documents in ``config_revisions``.
@@ -88,6 +89,8 @@ MIN_SAMPLE_GAP_S = 30
 _MACISH = re.compile(r"^[0-9a-f]{2}([ :.-][0-9a-f]{2}){5}$", re.I)
 _SECRET_JSON_KEY = redact.SECRET_KEY_RE
 _STAMPED = re.compile(r"redacted(?::[0-9a-f]{8})?")
+# Omada reports an STP-discovered bridge as an opaque 32-hex id, not a MAC.
+_STP_BRIDGE_ID = re.compile(r"^[0-9a-f]{32}$")
 
 # The controller answers an unsupported path with HTTP 200 and this errorCode;
 # an expired/refused token or lacking permission must fail the poll instead.
@@ -744,6 +747,7 @@ class OmadaCollector:
             switch_ports = api.grid(api._site(1, "switches/ports/overview"),
                                     page_size=200)
             clients = api.grid(api._site(1, "clients"))
+            site_topology = api.try_get(api._site(2, "topology"))
             networks = api.grid(api._site(3, "lan-networks"))
             profiles = api.grid(api._site(2, "lan-profiles"))
 
@@ -823,6 +827,8 @@ class OmadaCollector:
 
         db.save_raw(conn, source=NAME, endpoint="devices/all", payload=devices)
         db.save_raw(conn, source=NAME, endpoint="clients", payload=clients)
+        if isinstance(site_topology, (dict, list)):
+            db.save_raw(conn, source=NAME, endpoint="topology", payload=site_topology)
         db.save_raw(conn, source=NAME, endpoint="lan-networks", payload=networks)
         db.save_raw(conn, source=NAME, endpoint="lan-profiles", payload=profiles)
         if not devices:
@@ -974,8 +980,8 @@ class OmadaCollector:
                 interface = None
                 if dtype == "switch":
                     info = row.get("upSwitchInfo")
-                    port = (((info or {}).get("port") or {}).get("port")
-                            if isinstance(info, dict) else None)
+                    port = ((info or {}).get("port") or {}).get("port") \
+                        if isinstance(info, dict) else None
                     try:
                         pnum = int(port)
                     except (TypeError, ValueError):
@@ -1387,6 +1393,79 @@ class OmadaCollector:
                 "port_vlans": _port_vlans_config(fetched.get("port_vlans")),
             }, "omada api snapshot (ap)"))
 
+        # site topology: materialize opaque STP bridge nodes as unmanaged
+        # switches (so an operator can alias them), and link known devices
+        topology_edge_links: list[tuple[str, str, str, str]] = []
+        if isinstance(site_topology, dict):
+            topology_nodes = [n for n in _rows(site_topology.get("topologyNodes"))
+                              if isinstance(n, dict)]
+            for node in topology_nodes:
+                nmac = _mac(node.get("mac") or node.get("name"))
+                raw = str(node.get("mac") or node.get("name") or "").lower()
+                if node.get("type") == "other" and _STP_BRIDGE_ID.fullmatch(raw):
+                    bridge_name = nmac
+                    db.upsert_device(
+                        conn, name=bridge_name, source=NAME,
+                        role="unmanaged-switch", status="up",
+                        model="omada STP bridge")
+                    seen_name(bridge_name)
+                    mac_to_name[nmac] = bridge_name
+            node_by_mac = {_mac(n.get("mac") or n.get("name")): n
+                           for n in topology_nodes}
+            for edge in _rows(site_topology.get("topologyEdges")):
+                if not isinstance(edge, dict):
+                    continue
+                up_mac = _mac(edge.get("upLinkMac"))
+                down_mac = _mac(edge.get("downLinkMac"))
+                up_name = mac_to_name.get(up_mac)
+                down_name = mac_to_name.get(down_mac)
+                if not up_name or not down_name or up_name == down_name:
+                    continue
+                up_node = node_by_mac.get(up_mac) or {}
+                down_node = node_by_mac.get(down_mac) or {}
+
+                def end_interface(dev_mac: str, node: dict,
+                                  other_node: dict, edge_port: Any,
+                                  *, upstream_side: bool) -> str:
+                    if _STP_BRIDGE_ID.fullmatch(dev_mac.lower()):
+                        return "?"
+                    if isinstance(edge_port, dict):
+                        edge_port = edge_port.get("port") or edge_port.get("name")
+                    if edge_port in (None, "") and upstream_side:
+                        wired = (other_node.get("wiredUpLink")
+                                 if isinstance(other_node, dict) else None)
+                        up_port = (wired.get("upLinkPort")
+                                   if isinstance(wired, dict) else None)
+                        if isinstance(up_port, dict):
+                            edge_port = up_port.get("port")
+                    dev = device_by_mac.get(dev_mac)
+                    dtype = (dev or {}).get("type") or node.get("type")
+                    if dtype == "switch" and edge_port not in (None, ""):
+                        try:
+                            pnum = int(edge_port)
+                        except (TypeError, ValueError):
+                            return str(edge_port)
+                        return port_name_by_num.get((dev_mac, pnum),
+                                                    f"Port{pnum}")
+                    if dtype == "ap":
+                        actx = ap_ctx_by_mac.get(dev_mac)
+                        if actx is not None:
+                            return actx["uplink"]
+                        label = (str(edge_port)
+                                 if edge_port not in (None, "") else None)
+                        if label:
+                            mapped = _ap_resolve_port(
+                                _ap_port_context(dev or {}, {}), label)
+                            if mapped:
+                                return mapped
+                    return "?"
+
+                up_if = end_interface(up_mac, up_node, down_node,
+                                      edge.get("upLinkPort"), upstream_side=True)
+                down_if = end_interface(down_mac, down_node, up_node,
+                                        edge.get("port"), upstream_side=False)
+                topology_edge_links.append((up_name, up_if, down_name, down_if))
+
         # retire devices the controller forgot, scoped and guarded
         if devices:
             if names_seen:
@@ -1414,6 +1493,23 @@ class OmadaCollector:
                 b_if = str(b_port) if b_port not in (None, "") else "?"
             db.upsert_link(conn, a_device=a_dev, a_interface=a_if,
                            b_device=b_dev, b_interface=b_if, source=NAME)
+        # site topology edges: add links for pairs the other reads didn't
+        # already connect (notably the APs around a materialized STP bridge)
+        known_pairs = {frozenset((r["a_device"], r["b_device"]))
+                       for r in conn.execute(
+                           "SELECT a_device, b_device FROM links "
+                           "WHERE source NOT IN ('fdb-inference', 'fdb-uplink')")}
+        known_pairs.update(frozenset((a, b)) for a, _, b, _, _ in pending_links)
+        known_pairs.update(frozenset((a, b)) for a, _, b, _, _ in topology_pending)
+        for a_dev, a_if, b_dev, b_if in topology_edge_links:
+            pair = frozenset((a_dev, b_dev))
+            has_bridge = (_STP_BRIDGE_ID.fullmatch(a_dev) is not None
+                          or _STP_BRIDGE_ID.fullmatch(b_dev) is not None)
+            if pair in known_pairs and not has_bridge:
+                continue
+            db.upsert_link(conn, a_device=a_dev, a_interface=a_if,
+                           b_device=b_dev, b_interface=b_if, source=NAME)
+            known_pairs.add(pair)
 
         # VLANs: refresh only when the listings came back
         if devices and (networks or port_vlan_rows or device_vlan_rows
