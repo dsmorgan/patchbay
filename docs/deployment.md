@@ -1064,6 +1064,16 @@ The clear goes to every transport that got one of those, whatever the
 alert's severity or the rule's route is by then, so a receiver never stays
 firing after you change a route.
 
+**Overview** has a **Gateways** section, above the fabric, with a card for each
+gateway that a firewall reports, VPN gateways included: its status, address,
+delay, loss, and the firewall that it's on. A card names no firewall when
+patchbay can't tell which one it is, such as when two firewalls report a gateway
+with the same name. Under the device and VM counts, the menu on every page
+counts the same gateways, shows the worst state, and links to the section.
+A silenced alert doesn't change the count. A gateway that you delete or disable
+in OPNsense leaves both at the next poll. If it was the last one, it stays for
+up to two hours, as does any gateway that patchbay stops hearing about.
+
 The `gateway-degraded` rule covers only the gateways that your firewall
 monitors. **Overview** shows any other as "not monitored", with a gray dot:
 patchbay can't tell whether it's up, so it raises no alert. To turn on

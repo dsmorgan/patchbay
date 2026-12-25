@@ -90,6 +90,9 @@
        {%- if badge %} aria-label="{{ name }}, {{ badge.n }} active{% if badge.crit %}, {{ badge.crit }} critical{% endif %}"{% endif %}>
       {{ ui.nicon(icon) }}<span class="rail-label">{{ name }}</span>
       {%- if badge %}<span class="rail-badge {{ badge.sev }}">{{ badge.n }}</span>{% endif %}</a>
+    {% macro worst(counts) -%}
+    {% set w = worst_count(counts) %}{% if w %}<span class="tot worst"><i class="dot {{ w[0] }}"></i>{{ w[1] }}</span>{% endif %}
+    {%- endmacro %}
     {% if href == "/" and totals %}
     {# totals (#46, #567), under the page they sum up: the devices it shows
        as cards, then the VMs apart, because a VM that is off is no fault.
@@ -97,9 +100,6 @@
        status said. Collapsed, both lines read alike (#651): an icon, the total,
        and the count of the worst state; each link's name says all of it either way. #}
     {% set vms = totals.vms %}
-    {% macro worst(counts) -%}
-    {% set w = worst_count(counts) %}{% if w %}<span class="tot worst"><i class="dot {{ w[0] }}"></i>{{ w[1] }}</span>{% endif %}
-    {%- endmacro %}
     {% set dev_text %}{{ totals.total }} device{{ "s" if totals.total != 1 }} · {{ totals.up }} up · {{ totals.down }} down{% if totals.paused %} · {{ totals.paused }} paused (polling paused){% endif %}{% if totals.stale %} · {{ totals.stale }} stale (unreported for 2 h){% endif %}{% if totals.changing %} · {{ totals.changing }} changing (upgrading, provisioning, or unknown){% endif %}{% endset %}
     {% set vm_text %}{{ vms.total }} VM{{ "s" if vms.total != 1 }} · {{ vms.up }} up · {{ vms.off }} off{% if vms.paused %} · {{ vms.paused }} paused (polling paused){% endif %}{% if vms.stale %} · {{ vms.stale }} stale (unreported for 2 h){% endif %}{% if vms.changing %} · {{ vms.changing }} changing{% endif %}{% endset %}
     <a class="rail-totals" href="/" title="{{ dev_text }}" aria-label="{{ dev_text }}">
@@ -126,6 +126,22 @@
       </span>
     </a>
     {% endif %}
+    {% endif %}
+    {# the way out (#767): the gateways of the Overview's section, by the same
+       count and in the same form as the two lines above #}
+    {% set gws = gateway_totals %}
+    {% if href == "/" and gws and gws.total %}
+    {% set gw_text %}{{ gws.total }} gateway{{ "s" if gws.total != 1 }} · {{ gws.up }} up · {{ gws.down }} down{% if gws.unmonitored %} · {{ gws.unmonitored }} not monitored{% endif %}{% if gws.unknown %} · {{ gws.unknown }} with another status (such as pending or packet loss){% endif %}{% endset %}
+    <a class="rail-totals gw" href="/#gateways" title="{{ gw_text }}" aria-label="{{ gw_text }}">
+      <span class="rail-tot-head">{{ ui.nicon("gateways") }}<span class="n">{{ gws.total }}</span><span class="rail-label">gateway{{ "s" if gws.total != 1 }}</span></span>
+      <span class="rail-tot-row">
+        <span class="tot more"><i class="dot up"></i>{{ gws.up }}<span class="rail-label">up</span></span>
+        <span class="tot more"><i class="dot down"></i>{{ gws.down }}<span class="rail-label">down</span></span>
+        {% if gws.unmonitored %}<span class="tot more"><i class="dot off"></i>{{ gws.unmonitored }}<span class="rail-label">not monitored</span></span>{% endif %}
+        {% if gws.unknown %}<span class="tot more"><i class="dot unknown"></i>{{ gws.unknown }}<span class="rail-label">other</span></span>{% endif %}
+        {{ worst(gws) }}
+      </span>
+    </a>
     {% endif %}
     {% endfor %}
   </div>
