@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 
-from patchbay import cli, db, premigrate, release, review
+from patchbay import access, cli, db, premigrate, release, review
 
 
 def fingerprint(path):
@@ -1022,8 +1022,7 @@ def test_restore_runs_on_a_database_the_release_refuses(home, capsys):
 def test_restore_replaces_a_database_sqlite_cannot_open(home):
     tmp, path = home
     make(path, "0.49.0")
-    b = str(tmp / "mine.db")
-    db.backup(path, b)
+    b = backup_of(path, tmp, **OLD)
     open(path, "wb").write(b"garbage" * 1000)
     open(path + "-wal", "wb").write(b"stale")
     assert premigrate.run_restore(path, b, False, with_backup_signin=True) == 0
@@ -1152,8 +1151,7 @@ def test_restore_swaps_the_target_of_a_symlinked_database(home):
     tmp, path = home
     real = str(tmp / "real.db")
     make(real, "0.49.0")
-    b = str(tmp / "mine.db")
-    db.backup(real, b)
+    b = backup_of(real, tmp, **OLD)
     os.symlink(real, path)
     open(real, "wb").write(b"garbage" * 1000)
     assert premigrate.run_restore(path, b, False, with_backup_signin=True) == 0
@@ -1398,6 +1396,127 @@ def test_restore_with_backup_signin_takes_the_backups(home, capsys):
     assert "took the backup's" in capsys.readouterr().out
 
 
+TOKEN = {"mcp_token_hash": "old-mcp", "mcp_token_created": "1.5"}
+LIVE_PASSWORD = {"password_hash": "live-hash", "password_set": "2.0"}
+STACK = {"PATCHBAY_STACK": "2"}
+SETUP = {"setup_code_hash": ""}
+
+
+def asks(path):
+    """The sign-in that the restored database gives an install whose env file
+    says nothing: `password`, `setup`, or `off`."""
+    access.forget()
+    env = access.derive({"PATCHBAY_DB": path}, {})
+    access.forget()
+    return "setup" if access.SETUP_FLAG in env else env.get("PATCHBAY_AUTH", "off")
+
+
+@pytest.mark.parametrize("backup, live, left, sign_in, says", [
+    # the backup has no password: the live password or setup mode stays, and
+    # the MCP token is the backup's, or none
+    (TOKEN, LIVE, {**LIVE_PASSWORD, **TOKEN}, "password", "kept the live password"),
+    ({}, LIVE, LIVE_PASSWORD, "password", "kept the live password"),
+    (TOKEN, {"setup_code_hash": "live-code"}, {"setup_code_hash": "live-code", **TOKEN},
+     "setup", "kept the live setup mode"),
+    ({}, SETUP, SETUP, "setup", "/setup"),
+    # a backup taken in setup mode has no password either
+    ({"setup_code_hash": "old-code"}, LIVE, LIVE_PASSWORD, "password", "kept the live password"),
+    ({"setup_code_hash": "old-code"}, SETUP, SETUP, "setup", "kept the live setup mode"),
+    ({"setup_code_hash": "old-code"}, {}, {"setup_code_hash": "old-code"}, "setup",
+     "kept the backup's setup mode"),
+    # neither has one: an install that runs without sign-in stays as it is
+    (TOKEN, {}, TOKEN, "off", "sign-in stays as it was"),
+    # an empty hash is no password
+    ({"password_hash": ""}, LIVE, LIVE_PASSWORD, "password", "kept the live password"),
+])
+def test_backup_signin_without_a_password_keeps_the_live_sign_in(
+        home, clean_env, capsys, backup, live, left, sign_in, says):
+    tmp, path = home
+    clean_env.setenv("PATCHBAY_STACK", "2")     # as in the stack: nothing to do with a live database
+    make(path, "0.49.0")
+    b = backup_of(path, tmp, **backup)
+    put_state(path, **live)
+    assert premigrate.run_restore(path, b, False, with_backup_signin=True) == 0
+    assert get_state(path) == left and asks(path) == sign_in
+    out = capsys.readouterr().out
+    assert "the backup has no password" in out and says in out
+    assert ("took the backup's MCP token" if "mcp_token_hash" in backup
+            else "the backup has no MCP token") in out
+    assert not os.path.exists(path + premigrate.STAGING_SUFFIX)
+
+
+@pytest.mark.parametrize("flag", [True, False])
+@pytest.mark.parametrize("env, sign_in", [
+    (STACK, "setup"),                               # as a first start of the stack
+    ({}, "off"),                                    # any other install starts without it
+    ({**STACK, "PATCHBAY_AUTH": "none"}, "off"),    # the env file sets the mode
+    ({**STACK, "PATCHBAY_AUTH": "oidc"}, "off"),
+    ({**STACK, "PATCHBAY_PASSWORD": "from-env-file"}, "setup"),    # unused while it is set
+])
+def test_restore_without_a_password_or_a_live_database_does_as_a_first_start(
+        home, clean_env, capsys, flag, env, sign_in):
+    tmp, path = home
+    make(path, "0.49.0")
+    b = backup_of(path, tmp, **TOKEN)
+    os.remove(path)
+    for k, v in env.items():
+        clean_env.setenv(k, v)
+    assert premigrate.run_restore(path, b, False, with_backup_signin=flag) == 0
+    assert asks(path) == sign_in
+    assert get_state(path) == (TOKEN | SETUP if sign_in == "setup" else TOKEN)
+    assert ("/setup" in capsys.readouterr().out) == (sign_in == "setup")
+
+
+@pytest.mark.parametrize("env, sign_in", [
+    ({}, "setup"), (STACK, "setup"), ({"PATCHBAY_AUTH": "none"}, "off")])
+def test_backup_signin_without_a_password_over_an_unreadable_database_asks_for_one(
+        home, clean_env, capsys, env, sign_in):
+    """It may have held a password."""
+    tmp, path = home
+    make(path, "0.49.0")
+    b = backup_of(path, tmp, **TOKEN)
+    with open(path, "wb") as f:
+        f.write(b"not a database" * 100)
+    for k, v in env.items():
+        clean_env.setenv(k, v)
+    assert premigrate.run_restore(path, b, False) == 1
+    assert "If the backup has no password, the next start asks for a new one at /setup" \
+        in capsys.readouterr().err
+    assert premigrate.run_restore(path, b, False, with_backup_signin=True) == 0
+    assert asks(path) == sign_in
+    assert "can't be read" in capsys.readouterr().out
+
+
+def test_backup_signin_without_a_password_refuses_a_locked_live_database(home, capsys):
+    tmp, path = home
+    make(path, "0.49.0")
+    b = backup_of(path, tmp)
+    put_state(path, **LIVE)
+    holder = sqlite3.connect(path)
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        with mock.patch.object(sqlite3, "connect", _short):
+            with pytest.raises(premigrate.Unchanged, match="in use"):
+                premigrate.restore(b, path, keep_signin=True, prefer_backup=True)
+    finally:
+        holder.rollback()
+        holder.close()
+    assert get_state(path) == LIVE
+
+
+def test_pre_upgrade_with_backup_signin_keeps_a_password_set_since(home):
+    """The database is then not its backup, so no upgrade may reuse that."""
+    tmp, path = home
+    make(path, "0.49.0")
+    put_state(path)
+    assert premigrate.prepare(path, "web") is None      # the backup has no password
+    put_state(path, **LIVE)
+    assert premigrate.run_restore(path, None, True, with_backup_signin=True) == 0
+    assert get_state(path) == LIVE_PASSWORD and asks(path) == "password"
+    assert premigrate._restored(path) is not None       # the run-twice guard stays
+    assert premigrate._restored(path, reuse=True) is None
+
+
 def test_restore_keeps_a_live_install_in_setup_mode(home):
     tmp, path = home
     make(path, "0.49.0")
@@ -1521,7 +1640,7 @@ def test_a_restore_cut_off_while_staging_leaves_the_database_and_is_cleaned_up(h
     open(staging, "wb").write(b"left by a kill")       # an earlier run, cut off
     real = premigrate._carry
     monkeypatch.setattr(premigrate, "_carry",
-                        lambda conn, live: (_ for _ in ()).throw(sqlite3.OperationalError("full")))
+                        lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("full")))
     with pytest.raises(premigrate.Unchanged):
         premigrate.restore(b, path, keep_signin=True)
     assert fingerprint(path) == before and not os.path.exists(staging)

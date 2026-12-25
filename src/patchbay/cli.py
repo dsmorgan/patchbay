@@ -1236,7 +1236,8 @@ def main(argv: list[str] | None = None) -> int:
                            help="restore the newest backup that an upgrade took")
     p_restore.add_argument("--with-backup-signin", action="store_true",
                            help="also take the backup's password, setup state, and MCP "
-                           "token, instead of keeping the live ones")
+                           "token, instead of keeping the live ones; a backup without "
+                           "a password leaves the live password or setup mode")
     p_restore.set_defaults(func=cmd_restore)
 
     p_settings = sub.add_parser("settings", help="import or export the settings file")
