@@ -344,7 +344,10 @@ db.retire_interfaces(conn, source=NAME, device="host1", keep=ports)
 ```
 
 Write the ports first, then call it once for each device, with all of its ports. A
-name in `keep` that isn't a stored port of the device raises `ValueError`.
+name in `keep` that isn't a stored port of the device raises `ValueError`. If you don't
+catch it, your source's whole poll fails, and its last good data stays. patchbay can't
+detect the wrong order for ports that are already stored: a port that you drop then
+never goes.
 
 patchbay stores the list. A port goes, with your links on it, only when all of these
 are true:
