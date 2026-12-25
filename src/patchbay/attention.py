@@ -400,13 +400,14 @@ def current_gateways(conn: sqlite3.Connection) -> list[dict]:
     """The gateways that the Overview shows and the rail counts (#767): each one
     that a source reported in the last DEVICE_STALE_S, worst state first, then by
     name. `state` is gateway_state's, except that an up one that loses more than
-    the alert rule allows is `unknown` (amber), with that threshold in `over`."""
+    the alert rule allows is `unknown` (amber). `over` is that threshold, for
+    each one that isn't down and loses more."""
     limit = gateway_loss_limit(conn)
     out = []
     for r in conn.execute("SELECT * FROM gateways WHERE last_seen >= ?",
                           (db.now() - DEVICE_STALE_S,)):
         state, over = gateway_state(r["status"]), None
-        if state == "up" and loss_over(r, limit) is not None:
+        if state in ("up", "unknown") and loss_over(r, limit) is not None:
             state, over = "unknown", f"{limit:g}"
         out.append({**dict(r), "state": state, "over": over})
     return sorted(out, key=lambda g: (_GATEWAY_ORDER.index(g["state"]), g["name"]))
