@@ -8,15 +8,17 @@ from urllib.parse import unquote
 import httpx
 import pytest
 
-from patchbay import (config_repo, db, device_rename, devices, expected_tunnels, normalize, poll,
+from patchbay import (cli, config_repo, db, device_rename, devices, expected_tunnels, normalize, poll,
                       settings_store as store, silences, snmp_rotation)
 from patchbay.collectors.librenms import own_names
 from patchbay.config import environment, load_settings
 from patchbay.vault import Vault
 from tests import test_devices
 from tests.test_config_repo import SW1_V1, SW1_V2, T0, build_repo
-from tests.test_devices import V2C, FakeLibreNMS, add_credential, change, secret_of, stored
+from tests.page_forms import forms
+from tests.test_devices import V2C, V3, SAME, FakeLibreNMS, add_credential, change, secret_of, stored
 from tests.test_devices import signed_in  # noqa: F401
+from tests.test_snmp_rotation import answers, requests_dir  # noqa: F401
 
 OLD, NEW, ADDRESS = "sw1", "office", "192.0.2.10"
 PASSWORD = "l0gin-CANARY-pass"
@@ -67,6 +69,7 @@ def engine(tmp_path, clean_env):
     clean_env.setattr(managed, "LINK_DIR", str(link))
     clean_env.setattr(managed, "CONFIG_BACKUP_DIR", str(tmp_path / "no-config-backup"))
     fake = Engine()
+    fake.link = link
     clean_env.setattr(devices, "_client", lambda settings, poll: httpx.Client(
         transport=httpx.MockTransport(fake)))
     clean_env.setattr(devices, "POLL_WAIT_S", 0.0)
@@ -252,7 +255,7 @@ def test_no_rename_during_a_change_of_its_snmp_credential(engine, conn):
         {"nonce": "n", "credential": "switches", "devices": [OLD], "sealed": "x",
          "requested": db.now()}))
     conn.commit()
-    with pytest.raises(store.DevicesRefused, match="still changing the SNMP credential"):
+    with pytest.raises(store.DevicesRefused, match="still changing the secret"):
         rename(conn)
     assert engine.renames() == [] and device_rename.pending(conn) is None
 
@@ -261,7 +264,7 @@ def test_nothing_else_changes_a_device_during_its_rename(engine, conn, signed_in
     there(engine, OLD)
     device_rename.begin(conn, "test", 40, OLD, NEW)
     r = signed_in.post("/settings/devices/polling", data={"name": OLD, "to": "paused"},
-                       headers=test_devices.SAME)
+                       headers=SAME)
     assert r.status_code == 409 and engine.patches_sent() == []
 
 
@@ -309,7 +312,7 @@ def test_a_name_that_another_device_has_or_had_is_refused(engine, conn, new):
 def test_a_new_device_or_a_file_cant_take_an_earlier_name(engine, conn):
     there(engine, OLD)
     rename(conn)
-    with pytest.raises(store.DevicesRefused, match="earlier name of office"):
+    with pytest.raises(store.DevicesRefused, match="The name sw1 belonged to office.*Use another"):
         there(engine, "SW1", "192.0.2.20")
     doc = stored().doc
     again = store.from_toml(store.to_toml(doc))
@@ -490,3 +493,177 @@ def test_the_earlier_names_history_is_the_devices(tmp_path):
     with config_repo.RepoReader(str(tmp_path), former={"sw1": ("office",)}) as r:
         assert [v["oid"] for v in r.versions("sw1")] == [ids[3], ids[2], ids[0]]
         assert r.current_text("sw1") == "new\n"
+
+
+# --- a file, and every other way to add a device ------------------------------------
+
+def _import(tmp_path, doc, monkeypatch):
+    path = tmp_path / "settings.toml"
+    path.write_text(store.to_toml(doc))
+    return cli.main(["settings", "import", str(path)])
+
+
+def test_an_import_cant_take_an_earlier_name_until_a_file_frees_it(engine, conn, tmp_path,
+                                                                  clean_env, capsys):
+    there(engine, OLD)
+    rename(conn)
+    device, = stored().doc["devices"]
+    old_file = {k: v for k, v in device.items() if k != "was"}      # as exported before #747
+    new = {"name": OLD, "address": "192.0.2.20", "snmp": "switches"}
+    doc = {k: v for k, v in stored().doc.items() if k == "snmp_credentials"}
+    assert _import(tmp_path, {**doc, "devices": [old_file, new]}, clean_env) != 0
+    said = capsys.readouterr().err
+    assert "The name sw1 belonged to office" in said and "free this one" in said
+    assert stored().doc["devices"] == [device]
+    assert _import(tmp_path, {**doc, "devices": [old_file]}, clean_env) == 0
+    assert stored().doc["devices"] == [device]                      # it keeps them
+    assert _import(tmp_path, {**doc, "devices": [{**old_file, "was": []}, new]}, clean_env) == 0
+    assert stored().doc["devices"] == [old_file, new]
+
+
+def test_adding_a_device_by_an_earlier_name_never_reaches_the_engine(engine, conn, signed_in):  # noqa: F811
+    there(engine, OLD)
+    rename(conn)
+    r = signed_in.post("/settings/devices/add", headers=SAME, data={
+        "name": "SW1", "address": "192.0.2.20", "snmp": "switches"})
+    assert r.status_code == 409 and "The name sw1 belonged to office" in r.text
+    assert engine.posts() == [] and names() == [NEW]
+
+
+# --- the form (#748's Edit) ----------------------------------------------------------
+
+EDIT = "/settings/devices/edit"
+
+
+@pytest.fixture()
+def client(engine, signed_in, answers):  # noqa: F811
+    change(lambda d: add_credential(d, V3), secret_of(V3))
+    there(engine, OLD)
+    run_poll(engine)
+    return signed_in
+
+
+def form(client, name=OLD):
+    page = client.get("/settings/devices").text
+    return next(f for f in forms(page, EDIT) if f.fields["device"] == name)
+
+
+def edit(client, f=None, **changes):
+    f = f or form(client)
+    if "login" in changes:
+        f.pick_login(changes["login"])
+    return client.post(EDIT, data=f.filled(**changes), headers=SAME, follow_redirects=False)
+
+
+def _login(client):
+    r = client.post("/settings/logins", headers=SAME, follow_redirects=False,
+                    data={"name": "backup", "user": "ro", "password": PASSWORD})
+    assert r.status_code == 303
+
+
+def test_the_form_renames_and_saves_the_rest_for_the_new_name(engine, client, conn):
+    _login(client)
+    r = edit(client, name="sw1.example.net", login="backup", model="ios", note="rack 2")
+    assert r.status_code == 303 and "renamed=yes" in r.headers["location"], r.text
+    device, = stored().doc["devices"]
+    assert device == {"name": "sw1.example.net", "address": ADDRESS, "snmp": "switches",
+                      "note": "rack 2", "was": [OLD]}
+    assert stored().doc["device_logins"] == [
+        {"device": "sw1.example.net", "login": "backup", "model": "ios"}]
+    assert _sealed(conn)[0] == [["sw1.example.net", ADDRESS]]
+    page = client.get(r.headers["location"]).text
+    assert "The device has its new name, and keeps its graphs and history." in page
+    assert "Earlier name: " in page and PASSWORD not in page
+    who = conn.execute("SELECT who FROM settings_history WHERE new LIKE '%\"was\"%'").fetchone()
+    assert who[0] == "operator"
+
+
+def test_a_name_and_a_credential_take_two_saves(engine, client, answers):  # noqa: F811
+    r = edit(client, name=NEW, snmp="core", note="rack 2")
+    assert r.status_code == 409 and "in two saves" in r.text
+    kept = next(f for f in forms(r.text, EDIT))
+    assert (kept.fields["name"], kept.fields["snmp"], kept.fields["note"]) == (NEW, "core", "rack 2")
+    assert engine.renames() == [] and answers.seen == [] and names() == [OLD]
+    # one at a time, from the page that kept what was typed
+    assert edit(client, kept, snmp="switches").status_code == 303
+    answers.reason = f"{NEW} uses the SNMP credential core now."
+    assert edit(client, form(client, NEW), snmp="core").status_code == 303
+    assert answers.seen[0][0]["devices"] == [NEW]
+    assert stored().doc["devices"][0]["snmp"] == "core"
+
+
+@pytest.mark.parametrize("name,why", [("sw2", "sw2 has that name already"), ("a b", "must be a hostname"),
+                                      ("", "The device&#39;s name")])
+def test_a_refused_name_saves_nothing_and_stays_in_the_form(engine, client, name, why):
+    there(engine, "sw2", "192.0.2.20")
+    r = edit(client, name=name, note="rack 2")
+    assert r.status_code in (400, 409) and why in r.text
+    kept = next(f for f in forms(r.text, EDIT))
+    assert kept.fields["note"] == "rack 2" and kept.fields["name"] == (name or OLD)
+    assert "note" not in stored().doc["devices"][0] and engine.renames() == []
+
+
+def test_an_engine_that_refuses_saves_nothing_of_the_form(engine, client):
+    engine.on_rename = (500, "there's an existing RRD folder")
+    r = edit(client, name=NEW, note="rack 2")
+    assert r.status_code == 502 and "Nothing was saved. The monitoring engine refused it" in r.text
+    assert stored().doc["devices"] == [{"name": OLD, "address": ADDRESS, "snmp": "switches"}]
+
+
+def test_a_rename_without_an_answer_says_what_happens_next(engine, client, conn):
+    engine.on_rename = "lost"
+    r = edit(client, name=NEW, note="rack 2")
+    assert r.status_code == 502 and "Rename under way" in r.text and "aren&#39;t saved" in r.text
+    assert "note" not in stored().doc["devices"][0]
+    # no credential change starts meanwhile, in either form
+    with pytest.raises(snmp_rotation.Refused, match="still finding out"):
+        snmp_rotation.ask_device(conn, environment(), "test", OLD, "core", "switches", ADDRESS)
+    with pytest.raises(snmp_rotation.Refused, match="still finding out"):
+        snmp_rotation.ask(conn, environment(), "test", "switches", {"community": "another"})
+    engine.do(40, NEW)
+    run_poll(engine)
+    assert names() == [NEW]
+    page = client.get("/settings/devices").text
+    assert next(f for f in forms(page, EDIT)).fields["name"] == NEW
+
+
+def test_a_busy_database_after_the_engine_renamed_it_leaves_it_to_the_poll(engine, client, clean_env):
+    import sqlite3
+
+    def busy(*a):
+        raise sqlite3.OperationalError("database is locked")
+    with clean_env.context() as m:
+        m.setattr(device_rename, "save", busy)
+        r = edit(client, name=NEW)
+    assert r.status_code == 502 and "couldn&#39;t save that yet" in r.text
+    run_poll(engine)
+    assert names() == [NEW] and engine.posts() == []
+
+
+def test_no_rename_while_the_engine_checks_another_credential(engine, client, conn, answers):  # noqa: F811
+    answers.state = None        # the engine hasn't answered yet
+    snmp_rotation.ask_device(conn, environment(), "test", OLD, "core", "switches", ADDRESS)
+    r = edit(client, name=NEW)
+    assert r.status_code == 409 and "still checking sw1" in r.text
+    assert engine.renames() == [] and names() == [OLD]
+
+
+def test_forms_from_before_a_rename_are_refused(engine, client, conn):
+    _login(client)
+    old = form(client)
+    logins = next(f for f in forms(client.get("/settings/logins").text, "/settings/logins")
+                  if f.fields.get("old") == "backup")
+    rename(conn)
+    before = stored()
+    r = edit(client, old, note="late", login="backup", model="ios")
+    assert r.status_code == 409 and "sw1 is called office now" in r.text
+    r = client.post("/settings/logins", headers=SAME, follow_redirects=False,
+                    data={**logins.fields, "device": OLD, f"model.{OLD}": "ios"})
+    assert r.status_code >= 400
+    for path, data in (("remove", {"name": OLD, "confirmed": "yes"}),
+                       ("polling", {"name": OLD, "to": "paused"}),
+                       ("login", {"device": OLD, "login": "backup", "model": "ios"}),
+                       ("backup", {"name": OLD, "to": "paused"})):
+        r = client.post(f"/settings/devices/{path}", data=data, headers=SAME, follow_redirects=False)
+        assert r.status_code >= 400, path
+    assert stored() == before and list(engine.devices) == [NEW]

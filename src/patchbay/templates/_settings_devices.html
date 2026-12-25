@@ -12,7 +12,7 @@
   <p class="help">The devices that the monitoring engine checks over SNMP and the config backup engine
     signs in to. patchbay adds each one by its address, and again where an engine lacks it, as after a
     restore. Pause a device to stop polling it or backing it up without deleting it: the engines keep
-    its history. <b>Edit</b> changes a device's SNMP credential, its config backup login, and its note. Change a login's password on
+    its history. <b>Edit</b> changes a device's name, its SNMP credential, its config backup login, and its note. Change a login's password on
     <a href="{{ settings_url('logins') }}">Config backup logins</a>.
     <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#devices">More in the docs</a></p>
   {% if dv.replaced %}

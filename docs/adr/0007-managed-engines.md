@@ -27,7 +27,9 @@ patchbay writes its own database, key file, backups, and snapshots freely.
 - **The monitoring engine, through its API:** add and remove devices,
   set their SNMP credentials, set the IP override, pause and resume a
   device's polling with the engine's own disable flag
-  ([#552](https://github.com/dsmorgan/patchbay/issues/552)), and queue a
+  ([#552](https://github.com/dsmorgan/patchbay/issues/552)), rename a device,
+  which keeps its id, graphs, and history
+  ([#747](https://github.com/dsmorgan/patchbay/issues/747)), and queue a
   rediscovery. patchbay may change or remove any device in a managed engine, including
   one that someone added there by hand. It treats every device in the engine
   as its own and keeps no per-device marker, which is simpler and matches

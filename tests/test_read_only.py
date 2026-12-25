@@ -947,13 +947,13 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
 # where devices.py may be imported, and the functions that call its writes
 DEVICE_IMPORTERS = {"web.py": None, "poll.py": {"_restore"}}
 DEVICE_WRITERS = {("web.py", "devices_add", "add"), ("web.py", "devices_remove", "remove"),
-                  ("web.py", "devices_polling", "set_polling"),
+                  ("web.py", "devices_polling", "set_polling"), ("web.py", "devices_edit", "rename"),
                   ("devices.py", "restore_step", "add"), ("devices.py", "restore_step", "set_polling")}
 
 
 def test_only_settings_and_the_restore_step_write_devices():
-    """devices.py sends three writes to the managed monitoring engine. Only
-    the three Settings routes and the poll's restore step reach them: never
+    """devices.py sends four writes to the managed monitoring engine. Only
+    the four Settings routes and the poll's restore step reach them: never
     a collector, another page, the command line, or the MCP server."""
     trees = dict(_sources())
     assert {rel for rel, tree in trees.items() if _imports_of(tree, "devices")} \
@@ -968,8 +968,8 @@ def test_only_settings_and_the_restore_step_write_devices():
                     continue
                 name = ast.unparse(n.func)
                 if name in ("managed_devices.add", "managed_devices.remove",
-                            "managed_devices.set_polling") or (
-                        rel == "devices.py" and name in ("add", "remove", "set_polling")):
+                            "managed_devices.set_polling", "managed_devices.rename") or (
+                        rel == "devices.py" and name in ("add", "remove", "set_polling", "rename")):
                     calls.add((rel, f.name, name.rpartition(".")[2]))
     assert calls == DEVICE_WRITERS
 
@@ -982,7 +982,7 @@ def test_the_device_writes_go_only_to_the_managed_engine():
     assert "_base(settings)" in ast.unparse(_function(trees["devices.py"], "rename"))
     for name in ("add", "remove", "set_polling"):
         assert "base = _base(settings)" in ast.unparse(_function(trees["devices.py"], name))
-    for route in ("devices_add", "devices_remove", "devices_polling", "devices_credential_add",
+    for route in ("devices_add", "devices_remove", "devices_polling", "devices_edit", "devices_credential_add",
                   "devices_credential_remove", "devices_credential_rotate", "devices_edit"):
         assert "_device_settings()" in ast.unparse(_function(trees["web.py"], route))
         assert "Depends(_device_editor)" in ast.unparse(_function(trees["web.py"], route))
