@@ -571,7 +571,7 @@
         say(section, "");
         if (stale) await refresh();
         (was?.isConnected ? $("[data-do=edit]", was)
-          : own && $(own, section) || $("[data-do=add]", section)).focus();
+          : own && $(own, section) || $("[data-do=add]", section))?.focus();
         break;
       }
       case "undo":
