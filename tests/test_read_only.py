@@ -59,7 +59,7 @@ PATHS = {
     "unifi": r"/|/api/login|/api/auth/login"
              r"|(/proxy/network)?/api/(self/sites|s/default/stat/(device|sta))",
     "librenms": r"/api/v0/(devices|devices/\d+/ports|ports/\d+"
-                r"|resources/(links|vlans|fdb))",
+                r"|resources/(links|vlans|fdb|ip/addresses))",
     "phpipam": r"/api/app/(vlan/|subnets/|subnets/\d+/addresses/)",
     "oxidized": r"/(nodes\.json|node/fetch/[^/]+)",
 }
@@ -119,7 +119,8 @@ def _answer(name: str, request: httpx.Request) -> httpx.Response:
                 {"port_id": 7, "ifName": "eth0", "poll_time": 1000}]})
         if "/ports/" in path:
             return httpx.Response(200, json={"port": [{}]})
-        listing = {"links": "links", "vlans": "vlans", "fdb": "ports_fdb"}
+        listing = {"links": "links", "vlans": "vlans", "fdb": "ports_fdb",
+                   "addresses": "ip_addresses"}
         return httpx.Response(200, json={listing[path.rsplit("/", 1)[1]]: []})
     if name == "phpipam":
         data = ([{"id": "3", "subnet": "192.0.2.0", "mask": "24"}]

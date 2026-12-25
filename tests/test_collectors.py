@@ -1,6 +1,7 @@
 """Collector units that run without a network: pure parsers, guard behavior,
 and the phpIPAM fetch-before-delete atomicity — all against synthetic data."""
 
+import ipaddress
 import json
 import os
 import re
@@ -1845,7 +1846,7 @@ class _LnmsRatesClient(_LnmsClient):
                     cols = url.split("columns=", 1)[1].split(",")
                     return {"ports": [{k: v for k, v in outer.port.items()
                                        if k in cols}]}
-                return {"links": [], "vlans": [], "ports_fdb": []}
+                return {"links": [], "vlans": [], "ports_fdb": [], "ip_addresses": []}
         return R()
 
 
@@ -6739,3 +6740,153 @@ def test_oxidized_never_says_that_an_untried_node_failed(conn, clean_env, monkey
     assert config_view.unread_note("not_run") == (
         "The config backup engine hasn't run a backup of this device since it started, "
         "so these VLANs are from an earlier backup.")
+
+
+# --- LibreNMS: interface addresses and the routed map (#758) ------------------
+
+def _v4(port_id, address, prefix):
+    return {"ipv4_address_id": 1, "ipv4_address": address, "ipv4_prefixlen": prefix,
+            "ipv4_network_id": 1, "port_id": port_id, "context_name": ""}
+
+
+def _v6(port_id, address, prefix):
+    return {"ipv6_address_id": 1, "ipv6_address": ipaddress.ip_address(address).exploded,
+            "ipv6_compressed": address, "ipv6_prefixlen": prefix, "ipv6_origin": "manual",
+            "ipv6_network_id": 1, "port_id": port_id, "context_name": ""}
+
+
+def _addr_routes(addresses, devices=None, ports=None):
+    """r1 (VyOS), sw1 (a switch), and srv1 (a Linux host), with `addresses`
+    as the answer to resources/ip/addresses (None: LibreNMS's empty answer)."""
+    routes = _lnms_routes(
+        devices or [(1, "r1.example.net"), (2, "sw1"), (3, "srv1")],
+        ports or {1: [_lnms_port(11, "eth0"), _lnms_port(12, "eth1"), _lnms_port(13, "lo")],
+                  2: [_lnms_port(21, "vlan10")],
+                  3: [_lnms_port(31, "eth0"), _lnms_port(32, "docker0")]})
+    for d, (os_, kind) in zip(routes["devices"][1]["devices"],
+                              (("vyos", "network"), ("netgear", "network"), ("linux", "server"))):
+        d.update(os=os_, type=kind)
+    if addresses is not None:
+        routes["resources/ip/addresses"] = (200, {
+            "status": "ok", "ip_addresses": addresses, "count": len(addresses)})
+    return routes
+
+
+def _port_ips(conn, device=None):
+    return {(r[0], r[1]): tuple(a for a in (r[2], r[3]) if a) for r in conn.execute(
+        "SELECT d.name, i.name, i.ip, i.ip6 FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id WHERE i.ip IS NOT NULL OR i.ip6 IS NOT NULL")
+        if device in (None, r[0])}
+
+
+def _poll_addresses(conn, clean_env, monkeypatch, addresses, **kw):
+    from patchbay.normalize import normalize
+    summary = _lnms_collect(conn, clean_env, monkeypatch, _addr_routes(addresses, **kw))
+    normalize(conn)
+    return summary
+
+
+def test_librenms_stores_the_addresses_of_routers_only(conn, clean_env, monkeypatch):
+    _poll_addresses(conn, clean_env, monkeypatch, [
+        _v4(11, "192.0.2.2", 24), _v6(11, "2001:db8:1::2", 64), _v4(12, "198.51.100.1", 24),
+        # name no network
+        _v4(12, "169.254.1.1", 16), _v6(12, "fe80::1", 64), _v4(13, "127.0.0.1", 8),
+        _v4(13, "203.0.113.1", 32), _v6(13, "2001:db8:ffff::1", 128), _v4(13, "bogus", 24),
+        # a switch, a host, and its container bridge
+        _v4(21, "192.0.2.3", 24), _v4(31, "192.0.2.4", 24), _v4(32, "172.17.0.1", 16)])
+    assert _port_ips(conn) == {
+        ("r1", "eth0"): ("192.0.2.2/24", "2001:db8:1::2/64"),
+        ("r1", "eth1"): ("198.51.100.1/24",)}
+
+
+def test_librenms_leaves_out_a_routers_container_bridge(conn, clean_env, monkeypatch):
+    ports = {1: [_lnms_port(11, "eth0"), _lnms_port(12, "docker0")], 2: [], 3: []}
+    _poll_addresses(conn, clean_env, monkeypatch, [
+        _v4(11, "192.0.2.2", 24), _v4(12, "172.17.0.1", 16)], ports=ports)
+    assert _port_ips(conn) == {("r1", "eth0"): ("192.0.2.2/24",)}
+
+
+def test_librenms_addresses_follow_the_chosen_role(conn, clean_env, monkeypatch):
+    conn.execute("INSERT INTO settings (setting, position, entry) VALUES "
+                 "('device_roles', 0, ?)", (json.dumps({"device": "sw1", "role": "router"}),))
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(21, "192.0.2.3", 24)])
+    assert _port_ips(conn) == {("sw1", "vlan10"): ("192.0.2.3/24",)}
+
+
+def test_librenms_picks_one_address_of_several_on_a_port(conn, clean_env, monkeypatch):
+    # the one on a network that patchbay knows, else the lowest
+    conn.execute("INSERT INTO subnets (cidr, source) VALUES ('198.51.100.0/24', 'phpipam')")
+    rows = [_v4(11, "192.0.2.9", 24), _v4(11, "198.51.100.9", 24),
+            _v4(12, "203.0.113.20", 24), _v4(12, "203.0.113.3", 24)]
+    for order in (rows, rows[::-1]):
+        _poll_addresses(conn, clean_env, monkeypatch, order)
+        assert _port_ips(conn) == {("r1", "eth0"): ("198.51.100.9/24",),
+                                ("r1", "eth1"): ("203.0.113.3/24",)}
+
+
+def test_librenms_addresses_that_went_leave(conn, clean_env, monkeypatch):
+    both = [_v4(11, "192.0.2.2", 24), _v6(11, "2001:db8:1::2", 64), _v4(12, "198.51.100.1", 24)]
+    _poll_addresses(conn, clean_env, monkeypatch, both)
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(11, "192.0.2.5", 24)])
+    assert _port_ips(conn) == {("r1", "eth0"): ("192.0.2.5/24",)}
+    # a new name for the same record keeps them
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(11, "192.0.2.5", 24)],
+                    devices=[(1, "r1"), (2, "sw1"), (3, "srv1")])
+    assert _port_ips(conn) == {("r1", "eth0"): ("192.0.2.5/24",)}
+
+
+@pytest.mark.parametrize("answer", [
+    (404, "<html>404 Not Found</html>"), (500, {"status": "error"}), (200, "<html>sign in</html>"),
+    (200, {"status": "ok"}), httpx.ReadTimeout("boom"),
+    _lnms_empty("IP addresses do not exist"),
+    (200, {"status": "ok", "ip_addresses": [], "count": 0}),
+])
+def test_librenms_keeps_addresses_when_it_cannot_list_them(conn, clean_env, monkeypatch, answer):
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(11, "192.0.2.2", 24)])
+    routes = _addr_routes(None)
+    routes["resources/ip/addresses"] = answer
+    summary = _lnms_collect(conn, clean_env, monkeypatch, routes)
+    from patchbay.normalize import normalize
+    normalize(conn)
+    assert "3 devices" in summary
+    failed = not isinstance(answer, tuple) or not (
+        answer[0] == 404 and isinstance(answer[1], dict)
+        or isinstance(answer[1], dict) and answer[1].get("ip_addresses") == [])
+    assert ("addresses request failed" in summary) == failed
+    assert _port_ips(conn) == {("r1", "eth0"): ("192.0.2.2/24",)}
+
+
+def test_librenms_keeps_addresses_of_a_device_whose_ports_failed(conn, clean_env, monkeypatch):
+    _poll_addresses(conn, clean_env, monkeypatch, [_v4(11, "192.0.2.2", 24)])
+    routes = _addr_routes([_v4(31, "192.0.2.4", 24)])
+    routes["devices/1/ports"] = httpx.ReadTimeout("boom")
+    _lnms_collect(conn, clean_env, monkeypatch, routes)
+    from patchbay.normalize import normalize
+    normalize(conn)
+    assert _port_ips(conn) == {("r1", "eth0"): ("192.0.2.2/24",)}
+
+
+def _firewall_reports(conn, ports):
+    """What a firewall source writes for r1: {port: (ip, ip6)}."""
+    from patchbay.normalize import normalize
+    dev = pdb.upsert_device(conn, name="r1", source="opnsense", role="firewall", status="up")
+    for name, (ip, ip6) in ports.items():
+        pdb.upsert_interface(conn, device_id=dev, name=name, source="opnsense", ip=ip, ip6=ip6)
+    normalize(conn)
+
+
+@pytest.mark.parametrize("firewall_first", [True, False])
+def test_a_firewalls_own_addresses_win_over_librenms(conn, clean_env, monkeypatch,
+                                                     firewall_first):
+    # LibreNMS has one the same, one that is old, and one that the firewall
+    # doesn't report
+    stale = [_v4(11, "192.0.2.1", 24), _v4(12, "198.51.100.99", 24),
+             _v6(12, "2001:db8:2::99", 64)]
+    own = {"eth0": ("192.0.2.1/24", None), "eth1": ("198.51.100.1/24", None)}
+    steps = [lambda: _firewall_reports(conn, own),
+             lambda: _poll_addresses(conn, clean_env, monkeypatch, stale)]
+    for step in (steps if firewall_first else steps[::-1]) * 3:
+        step()
+    _poll_addresses(conn, clean_env, monkeypatch, stale)
+    assert _port_ips(conn, "r1") == {("r1", "eth0"): ("192.0.2.1/24",),
+                                  ("r1", "eth1"): ("198.51.100.1/24",)}

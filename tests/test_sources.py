@@ -1620,15 +1620,15 @@ def test_every_request_uses_the_sources_own_check(opened, client, clean_env, mon
 
 def test_a_change_applies_to_the_next_poll_without_a_restart(opened, client, stub, capsys):
     start(opened)
-    stub.body = {"devices": [], "links": [], "vlans": [], "ports_fdb": []}
+    stub.body = {"devices": [], "links": [], "vlans": [], "ports_fdb": [], "ip_addresses": []}
     assert post(client, "librenms", address=stub.url, token=TOKEN).status_code == 200
     assert cli.main(["poll"]) == 0              # the poller's process
     client.post("/ops/poll")                    # and the web UI's
-    assert {h["X-Auth-Token"] for _, _, h, _ in stub.seen} == {TOKEN} and len(stub.seen) == 8
+    assert {h["X-Auth-Token"] for _, _, h, _ in stub.seen} == {TOKEN} and len(stub.seen) == 10
     post(client, "librenms", token=OTHER)
     stub.seen.clear()
     cli.main(["poll"]), client.post("/ops/poll")
-    assert {h["X-Auth-Token"] for _, _, h, _ in stub.seen} == {OTHER} and len(stub.seen) == 8
+    assert {h["X-Auth-Token"] for _, _, h, _ in stub.seen} == {OTHER} and len(stub.seen) == 10
 
 
 def test_a_source_removed_while_a_poll_waited_isnt_polled(librenms, client, monkeypatch):

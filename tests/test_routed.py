@@ -1707,3 +1707,37 @@ def test_a_vm_adapter_is_off_only_on_a_current_report(conn, seen_ago, status, le
     placed = [k for hy in g["hypervisors"] for k, names in hy["groups"].items()
               if "guest8" in names]
     assert (placed == ["v20"]) is leg
+
+
+def _monitored(c, name, ports, role="router"):
+    """A router whose addresses only LibreNMS reports (#758)."""
+    did = dev(c, name, role=role)
+    for port, columns in ports.items():
+        pdb.upsert_interface(c, device_id=did, name=port, source="librenms", **columns)
+    pdb.set_state(c, pdb.LIBRENMS_ADDRESSES, json.dumps({name: ports}))
+
+
+@pytest.mark.parametrize("name", ["a-router", "z-router"])
+@pytest.mark.parametrize("role", ["router", "firewall"])
+def test_a_firewall_stays_the_gateway_beside_a_monitored_router(conn, name, role):
+    subnet(conn, "192.0.2.0/24")                # transit
+    subnet(conn, "2001:db8:1::/64")
+    subnet(conn, "198.51.100.0/24")             # behind the router
+    fw = dev(conn, "m-fw", role="firewall")
+    pdb.upsert_interface(conn, device_id=fw, name="vmx0", source="opnsense", ip="192.0.2.1/24")
+    pdb.upsert_interface(conn, device_id=fw, name="vmx1", source="opnsense",
+                         ip="2001:db8:1::1/64")
+    before = build_routed_graph(conn, _S)
+    _monitored(conn, name, {"eth0": {"ip": "192.0.2.2/24", "ip6": "2001:db8:1::2/64"},
+                            "eth1": {"ip": "198.51.100.1/24"}}, role=role)
+    g = build_routed_graph(conn, _S)
+    rails = {r["key"]: r for r in g["rails"]}
+    transit = rails["net:192.0.2.0/24"]
+    assert transit["gateway"] == "192.0.2.1/24" and transit["gateway6"] is None
+    assert transit["routers"] == ["m-fw", name]
+    assert rails["net:2001:db8:1::/64"]["gateway"] == "2001:db8:1::1/64"
+    assert rails["net:198.51.100.0/24"]["gateway"] == "198.51.100.1/24"
+    assert [r["name"] for r in g["routers"]] == sorted(["m-fw", name])
+    # nothing about the firewall changed
+    fw_after = next(r for r in g["routers"] if r["name"] == "m-fw")
+    assert fw_after["gateways"] == before["routers"][0]["gateways"]

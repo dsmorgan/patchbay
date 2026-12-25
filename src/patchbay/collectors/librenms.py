@@ -6,6 +6,7 @@ LibreNMS is the SNMP data plane; this collector never talks SNMP itself.
 
 from __future__ import annotations
 
+import ipaddress
 import itertools
 import json
 import math
@@ -210,6 +211,10 @@ class _Roles:
                 return row
         return None
 
+    def of(self, name: str) -> str | None:
+        row = self._role(name)
+        return None if row is None else row["role"]
+
     def before(self, name: str) -> None:
         """Call before the device is written."""
         row = self._role(name)
@@ -263,6 +268,120 @@ def _withdraw_legacy_vendor(conn: sqlite3.Connection, name: str,
         f"UPDATE devices SET vendor = NULL WHERE name IN "
         f"({','.join('?' * len(names))}) AND vendor IN "
         f"({','.join('?' * len(spellings))})", (*sorted(names), *sorted(spellings)))
+
+
+# whose addresses patchbay stores (#758): the routed map draws only these from
+# them, and a switch's or a host's addresses would change other pages
+ROUTING_ROLES = ("firewall", "router")
+
+# a container or VM bridge's address is inside its host, not on a network
+INTERNAL_BRIDGE = re.compile(r"^(docker\d|br-[0-9a-f]{12}|podman|cni|virbr|veth)")
+
+
+def _address(row: dict) -> tuple[str, str] | None:
+    """One row of LibreNMS's address list as ("ip" or "ip6", "address/prefix"),
+    or None for one that names no network: loopback, link-local, a host prefix
+    (/32, /128), or one that isn't an address."""
+    column = "ip6" if row.get("ipv6_address") else "ip"
+    v = "ipv6" if column == "ip6" else "ipv4"
+    try:
+        ifc = ipaddress.ip_interface(
+            f"{str(row[v + '_address']).strip()}/{int(row[v + '_prefixlen'])}")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    ip = ifc.ip
+    if (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast
+            or not 0 < ifc.network.prefixlen < ifc.max_prefixlen):
+        return None
+    return column, ifc.with_prefixlen
+
+
+def _port_addresses(conn: sqlite3.Connection, rows: list[dict]) -> dict[Any, dict[str, str]]:
+    """LibreNMS port_id -> {"ip": ..., "ip6": ...}. A port stores one address
+    of each family: of several, one on a network that patchbay knows, and of
+    those the lowest, so that it stays the same from poll to poll."""
+    nets = []
+    for r in conn.execute("SELECT cidr FROM subnets"):
+        try:
+            nets.append(ipaddress.ip_network(r[0], strict=False))
+        except ValueError:
+            pass
+
+    def rank(address: str) -> tuple:
+        ifc = ipaddress.ip_interface(address)
+        known = any(ifc.version == n.version and ifc.ip in n for n in nets)
+        return (not known, ifc.version, int(ifc.ip), ifc.network.prefixlen)
+
+    out: dict[Any, dict[str, str]] = {}
+    for row in rows:
+        found = _address(row)
+        if found is None:
+            continue
+        column, address = found
+        port = out.setdefault(row.get("port_id"), {})
+        if column not in port or rank(address) < rank(port[column]):
+            port[column] = address
+    return out
+
+
+class _Addresses:
+    """One collection's interface addresses (#758). Only routers and firewalls
+    get them, and none that another source reports addresses for. `rows` is
+    None when LibreNMS didn't list them: the last ones then stay."""
+
+    def __init__(self, conn: sqlite3.Connection, rows: list[dict] | None) -> None:
+        from .. import chosen_roles
+
+        self.conn = conn
+        self.read = bool(rows)
+        if not self.read:
+            return
+        self.ports = _port_addresses(conn, rows)
+        self.was = db.librenms_addresses(conn)
+        self.now: dict[str, dict] = {}
+        self.theirs = db.address_owners(conn)[0]
+        self.names = db._namer(conn)
+        resolve = chosen_roles.resolver(conn)
+        self.chosen = {resolve(d): role for d, role in chosen_roles._choices(conn)}
+
+    def device(self, name: str, role: str | None) -> bool:
+        """Whether this device's addresses are stored."""
+        if not self.read:
+            return False
+        names = self.names(name)
+        role = next((self.chosen[n] for n in names if n in self.chosen), role)
+        return role in ROUTING_ROLES and not names & self.theirs
+
+    def port(self, name: str, ifname: str, port_id: Any) -> dict[str, str]:
+        found = self.ports.get(port_id)
+        if not found or INTERNAL_BRIDGE.match(ifname):
+            return {}
+        self.now.setdefault(name, {})[ifname] = found
+        return found
+
+    def settle(self, failed: list[str]) -> None:
+        """Call after the ports are written: take away each address that
+        LibreNMS wrote and doesn't list now. A device whose ports request
+        failed keeps its own."""
+        if not self.read:
+            return
+        self.now.update((n, p) for n, p in self.was.items() if n in failed)
+        # by stored name too: a device that LibreNMS calls by a new name is
+        # the same record
+        kept = {(n, ifname, column, address)
+                for name, ports in self.now.items() for n in self.names(name)
+                for ifname, columns in ports.items()
+                for column, address in columns.items()}
+        for name, ports in self.was.items():
+            for ifname, columns in ports.items():
+                for column, address in columns.items():
+                    sql = (f"UPDATE interfaces SET {column} = NULL WHERE name = ? "
+                           f"AND {column} = ? AND device_id IN "
+                           "(SELECT id FROM devices WHERE name = ?)")
+                    for n in self.names(name):
+                        if column in ("ip", "ip6") and (n, ifname, column, address) not in kept:
+                            self.conn.execute(sql, (ifname, address, n))
+        db.set_state(self.conn, db.LIBRENMS_ADDRESSES, json.dumps(self.now))
 
 
 def hardware_model(hardware: str | None) -> str | None:
@@ -746,7 +865,16 @@ class LibreNmsCollector:
                                            _prev_poll_times(conn))
                 discards, calls, stats_error = self._statistics(
                     client, settings, targets)
+            # one request for every device's addresses (#758). Without it
+            # the poll goes on, and the last addresses stay
+            addresses, addresses_error = None, None
+            try:
+                addresses = self._list(client, settings, "resources/ip/addresses",
+                                       "ip_addresses")
+            except (httpx.HTTPError, ValueError) as e:
+                addresses_error = _error_name(e)
             return {
+                "addresses": addresses, "addresses_error": addresses_error,
                 "devices": devices, "ports": ports,
                 "discards": discards, "statistics_calls": calls,
                 "statistics_error": stats_error, "failed": failed,
@@ -799,6 +927,10 @@ class LibreNmsCollector:
         aliases = {a.lower(): c for a, c in conn.execute(
             "SELECT alias, canonical FROM aliases")}
         roles = _Roles(conn)
+        if fetched["addresses"]:
+            db.save_raw(conn, source=NAME, endpoint="resources/ip/addresses",
+                        payload=fetched["addresses"])
+        addresses = _Addresses(conn, fetched["addresses"])
         for d in devices:
             name = d.get("sysName") or d.get("hostname")
             if not name:
@@ -847,6 +979,7 @@ class LibreNmsCollector:
             # a port whose speed went from a real one to the ceiling marks
             # this poll of the whole device as bad (#302)
             dev_ports = fetched["ports"][d["device_id"]]
+            routes = addresses.device(name, roles.of(name))
             bad = any(_bad_poll(p.get("ifSpeed")) and str(p.get("port_id")) in prev_real
                       for p in dev_ports if p.get("port_id"))
             if not any(p.get("ifName") for p in dev_ports):
@@ -888,6 +1021,8 @@ class LibreNmsCollector:
                             if p.get("ifInOctets_rate") is not None else None),
                     out_bps=(int(p["ifOutOctets_rate"] * 8)
                              if p.get("ifOutOctets_rate") is not None else None),
+                    **(addresses.port(name, p["ifName"], p.get("port_id"))
+                       if routes else {}),
                 )
                 n_ports += 1
                 # a poll_time equal to the last one seen for this port is the
@@ -930,6 +1065,7 @@ class LibreNmsCollector:
                                 **dict(zip(("in_bps", "out_bps", *db.RATE_COUNTERS),
                                            sample)))
 
+        addresses.settle(list(failed_names))
         db.set_state(conn, POLL_TIMES_STATE_KEY, json.dumps(seen_times))
         from ..normalize import canonical_name
         db.set_state(conn, UNPOLLED_STATE_KEY, json.dumps({
@@ -1034,6 +1170,9 @@ class LibreNmsCollector:
             if fetched["statistics_error"]:
                 summary += (f" (stopped after {fetched['statistics_error']}; "
                             "discards skipped for the rest)")
+        if fetched["addresses_error"]:
+            summary += (f"; addresses request failed ({fetched['addresses_error']}), "
+                        "kept from the last good poll")
         if failed_names:
             summary += ("; ports request failed on "
                         + ", ".join(f"{n} ({err})" for n, err in failed_names.items())

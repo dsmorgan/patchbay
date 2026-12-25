@@ -309,9 +309,13 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # network; the interface address is its gateway (shown on hover). Every
     # router draws (#50): a rail lists each claimant — an HA pair, a core
     # router behind the edge firewall — and its first claimant's address is
-    # THE gateway, per family, for the protocol view.
+    # THE gateway, per family, for the protocol view. A router whose addresses
+    # only LibreNMS reports claims after the others (#758), and on a network
+    # that another router has, it is never the gateway.
     routers = []
-    for name in sorted(router_names):
+    monitored = db.address_owners(conn)[1]
+    claimed_by_source: set[str] = set()
+    for name in sorted(router_names, key=lambda n: (n in monitored, n)):
         claimed = []
         gateways: dict[str, dict] = {}
         for leg in legs.get(name, {}).values():
@@ -320,10 +324,13 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
             ips = leg.get("ips") or [leg["ip"]]
             v4 = next((a for a in ips if a and ":" not in a), None)
             v6 = next((a for a in ips if a and ":" in a), None)
-            if rl["gateway"] is None:
-                rl["gateway"] = v4 or v6
-            if rl["gateway6"] is None:
-                rl["gateway6"] = v6
+            if name not in monitored:
+                claimed_by_source.add(leg["rail"])
+            if name not in monitored or leg["rail"] not in claimed_by_source:
+                if rl["gateway"] is None:
+                    rl["gateway"] = v4 or v6
+                if rl["gateway6"] is None:
+                    rl["gateway6"] = v6
             rl["routers"].append(name)
             rl["gateways"].append({"router": name, "ip": v4 or v6})
             gateways[leg["rail"]] = {"ip": v4 or v6, "ip6": v6}
@@ -332,6 +339,8 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
                         "gateways": gateways,
                         "role": devices.get(name, {}).get("role"),
                         "parent": devices.get(name, {}).get("parent")})
+
+    routers.sort(key=lambda rt: rt["name"])
 
     # default routes + WAN health: one default per router that holds one
     # (a multi-egress site has two clouds); `default` stays the first for
