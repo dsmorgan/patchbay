@@ -1336,11 +1336,25 @@ If the device reports a system name over SNMP, the maps go on showing it by that
 - **If the engine refuses**, nothing changes, and the page says why. If it doesn't answer,
   the page says so, and the next poll finds out which name the device has and finishes the
   rename. Until then, you can't change the device.
+- **The address** stays. If the device has no IP override in the engine, as one that you
+  adopted can, patchbay first sets the override to the device's address on **Settings**, so
+  that the engine doesn't look for the device at the new name's DNS address. It does that for a
+  device marked **Don't pin** too, and with pinning `off`. If the engine doesn't take the
+  override, or polls the device at another address now, nothing is renamed. With
+  **Pin LibreNMS devices to their DNS addresses** on `follow`, a pin that patchbay set from DNS
+  moves to the new name's DNS address, so check that DNS has the right one.
 - **A new name and another SNMP credential** take two saves. A rename also waits while the
   engine works on a change of the device's credential, and for up to 30 seconds while
   patchbay polls.
 - **A name that another device has or had** is refused, in any case and with or without its
-  domain. The device can take back a name that it had itself.
+  domain. The device can take back a name that it had itself. So is a name that the engine
+  can't have: one with more than 128 characters, or with a part that starts with an
+  underscore.
+- **An SSH host key that you confirmed** with **Forget key**, and that the config backup engine
+  hasn't recorded yet, holds a rename back: the engine knows the key by the device's name.
+- **After you restore a backup from before the rename**, patchbay has the old name, and the
+  engine has the new one. Rename the device to the engine's name again. If the engine has it
+  at the same IP override, patchbay takes it over.
 
 A new device can't take an earlier name of another one, because the two would share one config
 history. To use the name anyway, as for a switch that replaces the renamed one, free it:

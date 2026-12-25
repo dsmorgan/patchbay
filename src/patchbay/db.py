@@ -1512,6 +1512,12 @@ def poll_lease_owner(conn: sqlite3.Connection) -> str | None:
     return held["owner"] if held else None
 
 
+def leased_for(conn: sqlite3.Connection, kind: str) -> bool:
+    """Whether a `kind` of work (lease_owner) holds the poll lease now."""
+    held = _lease_holder(conn)
+    return held is not None and held["owner"].startswith(f"{kind}:") and held["until"] > now()
+
+
 # claim_poll_lease's answers: the lease is ours; another poll holds it; or
 # the database stayed locked past the busy timeout, so nobody can say
 LEASE_CLAIMED, LEASE_HELD, LEASE_BUSY = "claimed", "held", "busy"

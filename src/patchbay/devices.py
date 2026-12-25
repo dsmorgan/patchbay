@@ -37,7 +37,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import (chosen_roles, db, device_rename, limits, name_lookup, settings_store as store,
+from . import (chosen_roles, db, device_rename, host_keys, limits, name_lookup, pins, settings_store as store,
                snmp_rotation, sources)
 from .device_rename import gave_nothing
 from .dns_fallback import name_key
@@ -238,6 +238,8 @@ def add(settings: Any, device: Mapping[str, Any], credential: Mapping[str, Any],
     """Add a device to the managed monitoring engine. Returns what the engine
     found (FOUND), or raises EngineError with its answer, the secret hidden."""
     base = _base(settings)
+    if why := store.engine_name_problem(device["name"]):
+        raise EngineError(why)
     headers = {"X-Auth-Token": settings.librenms_token}
     try:
         with _client(settings, poll) as client:
@@ -418,11 +420,15 @@ def _rename(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str], who
                 raise store.DevicesRefused(why)
             if old == new:
                 return
+            device = next(d for d in doc["devices"] if d["name"] == old)
+            if why := (store.engine_name_problem(new)
+                       or host_keys.rename_waits(conn, settings, old, device["address"])):
+                raise store.DevicesRefused(why)
             row = None
-            if any(d["name"] == old and "snmp" in d for d in doc["devices"]):
+            if "snmp" in device:
                 listed = _listed(client, base, headers) if listed is None else listed
                 row = _rename_there(client, conn, base, headers, settings, who, old, new, listed,
-                                    next(d for d in doc["devices"] if d["name"] == old))
+                                    device)
     except httpx.HTTPError as e:
         raise EngineError(_no_answer(e)) from None
     except sources.BadCA as e:
@@ -435,6 +441,44 @@ def _rename(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str], who
         why = str(e) if isinstance(e, store.DevicesRefused) else "Its database was busy."
         raise RenameOpen(f"The monitoring engine renamed {old} to {new}, but patchbay couldn't save "
                          f"that yet. {why} The next poll tries again.") from None
+
+
+ADDRESS_FIELD = "overwrite_ip"
+
+
+def _hold_address(client: httpx.Client, base: str, headers: Mapping[str, str], settings: Any,
+                  row: Mapping[str, Any], device: Mapping[str, Any]) -> None:
+    """Before a rename, give a device without an IP override the one that
+    patchbay's add gives: its address on Settings. The engine polls a device
+    without one at its hostname, so a new name would send its SNMP credential
+    to wherever DNS has that name, and put what answers there in its graphs.
+
+    A device with an override keeps it, whoever set it: a rename doesn't
+    change where that one is polled. One that the engine polls elsewhere is
+    refused, because the override would move it. As with an add, the override
+    isn't recorded as patchbay's pin to a DNS address (pins.disown), so the pin
+    step leaves it when the new name has another address in DNS, in each mode.
+    A Don't pin mark stays. The override may stay after a rename that fails: it
+    is the address that the device had already."""
+    name, address = device["name"], device["address"]
+    now = store.ipaddress_text(row.get("hostname")) or store.ipaddress_text(row.get("ip"))
+    if now not in (None, "0.0.0.0", "::", address):
+        raise store.DevicesRefused(
+            f"The monitoring engine polls {name} at {now}, and Settings has {address}. Set the "
+            "device's IP override first, with Sync on Ops > LibreNMS pins, or delete the device "
+            "and add it again at its right address.")
+    try:
+        r = client.patch(f"{base}{API}/{row['device_id']}",
+                         json={"field": ADDRESS_FIELD, "data": address}, headers=headers)
+        there = next((d for d in _listed(client, base, headers)
+                      if d.get("device_id") == row["device_id"]), {})
+    except httpx.HTTPError as e:
+        raise EngineError(_no_answer(e)) from None
+    if there.get(ADDRESS_FIELD) != address or there.get("hostname") != row["hostname"]:
+        raise EngineError(
+            f"The monitoring engine didn't take {address} as the IP override of {name}, which "
+            "keeps it polled there under a new name, so patchbay didn't rename it (HTTP "
+            f"{r.status_code}): {_said(r, settings, None)}", r.status_code)
 
 
 def _rename_there(client: httpx.Client, conn: sqlite3.Connection, base: str,
@@ -456,6 +500,10 @@ def _rename_there(client: httpx.Client, conn: sqlite3.Connection, base: str,
         raise store.DevicesRefused(f"Settings is changing {old} now, in another tab for example. "
                                    "Try again in a moment.")
     found = row["device_id"]
+    if not str(row.get("overwrite_ip") or "").strip():
+        _hold_address(client, base, headers, settings, row, device)
+        pins.disown(conn, found)
+        conn.commit()
     device_rename.begin(conn, who, found, old, new)
     why, status, sent = "", None, True
     try:
@@ -490,12 +538,15 @@ def settle(conn: sqlite3.Connection, env: Mapping[str, str], listed: Iterable[Ma
     row = next((d for d in listed if d.get("device_id") == p["id"]), {})
     if row.get("hostname") == p["new"]:
         try:
-            device_rename.save(conn, env, p["who"], p["old"], p["new"], row)
+            device_rename.save(conn, env, p["who"], p["old"], p["new"], row, settled=True)
         except store.DevicesRefused as e:
-            if any(d["name"] == p["old"] for d in store.read(conn).doc.get("devices", ())):
+            if (any(d["name"] == p["old"] for d in store.read(conn).doc.get("devices", ()))
+                    and 0 <= db.now() - p["at"] < RETRY_S):
                 return [f"[warn] devices: the monitoring engine renamed {p['old']} to {p['new']}, "
                         f"and patchbay can't: {e}"]
-            device_rename.drop(conn)        # it was deleted here since
+            # it was deleted here since. Or its name went to another device, which
+            # device_rename.claimed prevents: then this doesn't block Settings for good
+            device_rename.drop(conn)
             return []
         return [f"[ok]   devices: {p['old']} is now {p['new']}, as the monitoring engine has it"]
     if 0 <= db.now() - p["at"] < 2 * TIMEOUT_S + 60:

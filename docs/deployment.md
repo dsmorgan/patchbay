@@ -1251,7 +1251,9 @@ patchbay wrote, it's yours from then on.
 
 To keep patchbay away from a device altogether, turn on its **Don't pin**
 switch on **Ops**: patchbay then never writes to that device, in any mode or
-sync.
+sync. There is one exception, in the monitoring engine that the stack runs: when you
+[rename a device](configuration.md#rename-a-device) that has no override, patchbay first
+gives it one, its address on **Settings**. That override is yours too.
 
 ### The LibreNMS pins panel on Ops
 

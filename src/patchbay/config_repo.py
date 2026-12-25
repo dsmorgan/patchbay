@@ -606,7 +606,9 @@ class RepoReader:
         self.folder = folder or config_backup.CONFIGS_DIR
         # the earlier names of renamed devices (#747): the engine keeps a file
         # for each name, and a device's versions are those of all of its files
-        self.former = former or {}
+        # its own name among them would list each version twice
+        self.former = {n: tuple(o for o in dict.fromkeys(olds) if o != n)
+                       for n, olds in (former or {}).items()}
         self.most = most            # bytes of one config, at most
         self._store: DiskObjectStore | None = None
         self._refs: DiskRefsContainer | None = None

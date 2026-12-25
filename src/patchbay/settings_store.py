@@ -280,6 +280,25 @@ def _device_name(v: Any) -> str:
     return v
 
 
+ENGINE_NAME_MAX = 128       # LibreNMS's devices.hostname, which it cuts a longer name to
+
+
+def engine_name_problem(name: str) -> str | None:
+    """Why the monitoring engine can't have a device called `name`, or None.
+    Not part of the entry's check, which also reads the lists saved before.
+    LibreNMS gives a longer name's graphs a folder that it doesn't find again
+    (#747), and refuses the others."""
+    if ipaddress_text(name):
+        return None
+    if len(name) > ENGINE_NAME_MAX:
+        return (f"The name has {len(name)} characters, and the monitoring engine takes "
+                f"{ENGINE_NAME_MAX} at most.")
+    if any(part[0] in "_-" or part[-1] == "-" for part in name.split(".")):
+        return ("The monitoring engine takes no name with a part that starts with an underscore "
+                "or ends with a hyphen.")
+    return None
+
+
 def _device_names(v: Any) -> list[str]:
     if not isinstance(v, list):
         raise ValueError("must be a list of names")
@@ -1340,9 +1359,10 @@ def _initial(cfg: Mapping[str, str], env: Mapping[str, str],
 
 def _tidy(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Without unset settings, and in the order `read` returns."""
-    if any(d.get("was") == [] for d in doc.get("devices") or ()):   # an import's: none
-        doc = {**doc, "devices": [{k: v for k, v in d.items() if k != "was" or v}
-                                  for d in doc["devices"]]}
+    if any("was" in d for d in doc.get("devices") or ()):   # an import's can be [], or its own
+        doc = {**doc, "devices": [
+            {k: v for k, v in d.items() if k != "was"} | ({"was": was} if (was := [
+                n for n in d.get("was", ()) if n != d["name"]]) else {}) for d in doc["devices"]]}
     return {n: doc[n] for n in sorted(doc)
             if doc[n] is not None and (doc[n] != [] or n == "sources")}
 
@@ -2164,6 +2184,11 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
                 raise SourcesLocked("Devices and SNMP credentials change only from a signed-in "
                                     "session, on Settings, or with patchbay settings import.")
             _device_edits(doc, new, renamed)
+            if not renamed:
+                from . import device_rename     # it imports this module
+
+                if why := device_rename.claimed(conn, new):
+                    raise DevicesRefused(why)
         merged, again = merge_credentials(vault, saved, source_entries(doc),
                                           source_entries(new), entered)
         plugins = held_by_plugins(doc) - {e["source"] for e in new.get("sources", ())}

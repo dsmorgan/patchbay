@@ -72,10 +72,10 @@ def _device(doc: Mapping[str, Any], name: str) -> dict | None:
     return next((d for d in doc.get("devices", ()) if d["name"] == name), None)
 
 
-def problem(conn: sqlite3.Connection, doc: Mapping[str, Any], old: str, new: str) -> str | None:
-    """Why the device `old` can't be called `new`: another device has that name,
-    or had it, in any spelling that patchbay takes for the same. Its own short
-    or full name, and a name that it had before, are fine."""
+def taken(doc: Mapping[str, Any], old: str, new: str) -> str | None:
+    """Why the device `old` on Settings can't be called `new`: another device
+    there has that name, or had it, in any spelling that patchbay takes for the
+    same."""
     from .normalize import canonical_name
 
     device = _device(doc, old)
@@ -92,6 +92,17 @@ def problem(conn: sqlite3.Connection, doc: Mapping[str, Any], old: str, new: str
                     "name.")
         if d["address"] == store.ipaddress_text(new):
             return f"{new} is the address of {d['name']}."
+    return None
+
+
+def problem(conn: sqlite3.Connection, doc: Mapping[str, Any], old: str, new: str) -> str | None:
+    """`taken`, or why the map would show the device under another one's record.
+    Its own short or full name, and a name that it had before, are fine."""
+    from .normalize import canonical_name
+
+    if why := taken(doc, old, new):
+        return why
+    device, short = _device(doc, old), canonical_name(new)
     if short in {canonical_name(n) for n in (old, *device.get("was", ()))}:
         return None
     resolve = chosen_roles.resolver(conn)
@@ -143,6 +154,16 @@ def waits(conn: sqlite3.Connection, names: Iterable[str]) -> str | None:
             f"{p['new']}. The next poll does that.")
 
 
+def claimed(conn: sqlite3.Connection, doc: Mapping[str, Any]) -> str | None:
+    """Why the settings can't become `doc` while a rename is open: another
+    device would have the name that the engine gave, or is giving, to the
+    renamed one, and patchbay could never save the rename."""
+    p = pending(conn)
+    if p is None or _device(doc, p["old"]) is None or not taken(doc, p["old"], p["new"]):
+        return None
+    return waits(conn, [p["old"]])
+
+
 def begin(conn: sqlite3.Connection, who: str, device_id: int, old: str, new: str) -> None:
     """Note the rename before the engine gets it. Raises DevicesRefused while
     the engine works on a change of its SNMP credential, which finds the
@@ -154,6 +175,8 @@ def begin(conn: sqlite3.Connection, who: str, device_id: int, old: str, new: str
         change = snmp_rotation.pending(conn)
         if change and old in (*change.get("devices", ()), snmp_rotation.device_of(change)):
             raise store.DevicesRefused(snmp_rotation.wait_text(change))
+        if why := taken(store.read(conn).doc, old, new):    # since the caller looked
+            raise store.DevicesRefused(why)
         db.set_state(conn, RENAME_KEY, json.dumps(
             {"id": device_id, "old": old, "new": new, "who": who, "at": db.now()}))
         conn.commit()
@@ -171,12 +194,14 @@ def drop(conn: sqlite3.Connection) -> None:
 # --- patchbay's side ----------------------------------------------------------------
 
 def save(conn: sqlite3.Connection, env: Mapping[str, str], who: str, old: str, new: str,
-         row: Mapping[str, Any] | None) -> None:
+         row: Mapping[str, Any] | None, settled: bool = False) -> None:
     """Rename the device in the settings and in everything that patchbay stores
     by name, in one transaction. `row` is the engine's row of the device, None
-    if it has none. Raises DevicesRefused, and then nothing changed."""
+    if it has none. `settled`: a poll found, by its id, that the engine renamed
+    it, so a record with the new name is this device's, from a poll in between.
+    Raises DevicesRefused, and then nothing changed."""
     def edit(doc: dict[str, Any]) -> dict[str, Any]:
-        if why := problem(conn, doc, old, new):
+        if why := taken(doc, old, new) if settled else problem(conn, doc, old, new):
             raise store.DevicesRefused(why)
         device = _device(doc, old)
         assert device is not None       # problem() says so
@@ -232,6 +257,12 @@ def _move_record(conn: sqlite3.Connection, old: str, new: str) -> None:
         conn.execute("UPDATE devices SET name = ? WHERE id = ?", (new, ids[old]))
     conn.execute("DELETE FROM aliases WHERE alias = ?", (new,))
     conn.execute("UPDATE aliases SET canonical = ? WHERE canonical = ?", (new, old))
+    # the switches that patchbay guesses behind its ports are named after it
+    head = f"unmanaged@{old}:"
+    for (name,) in conn.execute("SELECT name FROM positions WHERE substr(name, 1, ?) = ?",
+                                (len(head), head)).fetchall():
+        conn.execute("UPDATE OR REPLACE positions SET name = ? WHERE name = ?",
+                     (f"unmanaged@{new}:{name[len(head):]}", name))
     normalize.retire_name(conn, old, new)
     normalize._rename_refs(conn)
     conn.execute("UPDATE device_boot SET device = ? WHERE device = ?", (new, old))
@@ -266,8 +297,16 @@ NAMED = {"cables": ("from", "to"), "unmanaged_switches": ("port",),
          "aliases": ("device",)}
 
 
+# ... and what one entry says about a device or a port, where a second one
+# for it would win, or make the settings file unreadable
+ONE_FOR = {"unmanaged_switches": "port", "components": "component", "vlan_filters": "port",
+           "capacities": "port", "internet": "port", "device_roles": "device"}
+
+
 def _declared(doc: dict[str, Any], old: str, new: str) -> dict[str, Any]:
-    """The settings with the record's new name, however the old one was typed."""
+    """The settings with the record's new name, however the old one was typed.
+    An entry that already named `new`, left over from a device that is gone,
+    gives way to the renamed device's own for the same thing."""
     from .normalize import canonical_name
 
     def renamed(text: str) -> str:
@@ -276,14 +315,24 @@ def _declared(doc: dict[str, Any], old: str, new: str) -> dict[str, Any]:
         device, colon, port = text.partition(":")
         return f"{new}:{port}" if colon and canonical_name(device) == old else text
 
+    def thing(text: str) -> str:
+        device, colon, port = text.partition(":")
+        return f"{canonical_name(device)}:{port}" if colon else canonical_name(text)
+
     out = dict(doc)
     for setting, fields in NAMED.items():
-        if setting in doc:
-            out[setting] = [{**e, **{f: renamed(e[f]) for f in fields if f in e}}
-                            for e in doc[setting]]
-    if "aliases" in out:        # the new name said to be the old one says nothing now
-        out["aliases"] = [e for e in out["aliases"] if canonical_name(e["name"]) != new
-                          or e["device"] != new]
+        if setting not in doc:
+            continue
+        entries = [({**e, **{f: renamed(e[f]) for f in fields if f in e}}, e) for e in doc[setting]]
+        # a port has one cable, and it can be either end
+        keys = fields if setting == "cables" else (ONE_FOR[setting],) if setting in ONE_FOR else ()
+        own: dict[str, int] = {}        # the device's entry for each thing: its last one
+        for n, (e, was) in enumerate(entries):
+            own |= {thing(e[k]): n for k in keys if k in e and e[k] != was[k]}
+        out[setting] = [e for n, (e, _) in enumerate(entries)
+                        if all(own.get(thing(e[k]), n) == n for k in keys if k in e)]
+    if "aliases" in out:        # one for the new name says nothing now, or names another device
+        out["aliases"] = [e for e in out["aliases"] if canonical_name(e["name"]) != new]
     return out
 
 
@@ -308,8 +357,9 @@ def _move_state(conn: sqlite3.Connection, old: str, new: str, address: str,
     except ValueError:
         listed = None
     if row is not None and isinstance(listed, list):
+        moved = {"hostname": new} | {k: row[k] for k in ("overwrite_ip",) if k in row}
         conn.execute("UPDATE raw_payloads SET payload = ? WHERE rowid = ?", (json.dumps(own_names(
-            [{**d, "hostname": new} if isinstance(d, dict)
+            [{**d, **moved} if isinstance(d, dict)
              and d.get("device_id") == row.get("device_id") else d for d in listed],
             {new: (old,)})), stored[0]))
     conn.execute("DELETE FROM app_state WHERE key = ?", (RENAME_KEY,))
