@@ -1050,6 +1050,37 @@ turns its web listener off. **Ops** says so once, and you can delete the entry
 on **Settings**. See [Config history from the engine's
 files](#config-history-from-the-engines-files).
 
+#### Rename a device
+
+To rename a device (#747), such as `sw1` to `sw1.example.net`, select **Edit** on its row
+and change **Name**. The monitoring engine renames the device and keeps its graphs, event
+log, and alert history. patchbay then uses the new name everywhere: on the maps, in cables,
+silences, and expected tunnels, and for its config backup login, which keeps its password.
+If the device reports a system name over SNMP, the maps go on showing it by that one.
+
+- **Config backups** use the new name from the next one on. **Configs** shows the earlier
+  ones, under the old name, as part of the device's history. patchbay doesn't change the
+  engine's repository. The first backup under the new name can show no differences.
+- **If the engine refuses**, nothing changes, and the page says why. If it doesn't answer,
+  the page says so, and the next poll finds out which name the device has and finishes the
+  rename. Until then, you can't change the device.
+- **A new name and another SNMP credential** take two saves. A rename also waits while the
+  engine works on a change of the device's credential, and for up to 30 seconds while
+  patchbay polls.
+- **A name that another device has or had** is refused, in any case and with or without its
+  domain. The device can take back a name that it had itself.
+
+A new device can't take an earlier name of another one, because the two would share one config
+history. To use the name anyway, as for a switch that replaces the renamed one, free it:
+
+1. Run `patchbay settings export FILE`.
+2. In the renamed device's `[[devices]]` entry in that file, set `was = []`.
+3. Run `patchbay settings import FILE`.
+
+The renamed device then no longer shows its config history from before the rename. The
+device that takes the name does. An import of a file whose entry has no `was` keeps the
+earlier names.
+
 ### Devices
 
 With a managed monitoring engine, **Settings** has a **Devices** section, and
@@ -1142,8 +1173,9 @@ then outlives the engine: a new host gets its devices back from a backup.
   file don't ask: your file names each address. A 6to4, Teredo, or NAT64 address
   counts as one, because it can lead to any IPv4 address. `100.64.0.0/10`, which
   carriers and VPNs use inside their own networks, counts as private.
-- **Edit** (#748) on a device's row changes its SNMP credential, its config backup
-  login and model, and its note in one form. patchbay applies only what you changed.
+- **Edit** (#748) on a device's row changes its name, its SNMP credential, its config
+  backup login and model, and its note in one form. patchbay applies only what you
+  changed. For the name, see [Rename a device](#rename-a-device).
   - **Another SNMP credential:** the engine first checks that the device answers with
     it, and only then changes the device, which keeps its graphs, event log, and alert
     history. The two credentials can have different versions. Devices that
@@ -1219,7 +1251,7 @@ passwords, match, and that the device's SNMP access list allows the patchbay
 host. For any other refusal, the page shows the engine's own words.
 
 The scope is add, edit, delete, pause, and credentials. Everything else about a device
-stays in the engine. A device's name and address never change: to change one, delete the
+stays in the engine. A device's address never changes: to change it, delete the
 device and add it again, which deletes its graphs and history. A credential's version, user, level, and protocols
 never change: to change those, add a new credential. One that devices use can't be
 deleted. `patchbay settings import` doesn't change the secret of a credential that
