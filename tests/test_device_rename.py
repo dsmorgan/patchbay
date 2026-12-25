@@ -235,7 +235,9 @@ def test_a_rename_that_cant_be_saved_is_never_an_add(engine, conn, clean_env):
     assert names() == [OLD, "office.lan"]
     # and it doesn't keep Edit, Delete, and Pause from sw1 for good
     clean_env.setattr(device_rename.db, "now", lambda at=db.now() + devices.RETRY_S: at)
-    run_poll(engine)
+    lines = run_poll(engine)
+    assert any("gave up on saving that after an hour, so it still has sw1: office.lan has that name"
+               in ln for ln in lines), lines
     assert device_rename.waits(conn, [OLD, NEW]) is None
 
 
@@ -334,6 +336,44 @@ def test_the_pin_step_leaves_that_override_where_dns_has_another_address(engine,
     row, = pin_ips.plan(list(engine.devices.values()), {"box2": frozenset({"192.0.2.99"})}, None,
                         pins.owned(conn), mode)
     assert not row.write and not row.syncable and row.owner == pins.OPERATOR
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_follow_doesnt_move_a_renamed_device_until_dns_agrees(engine, conn, by_hand):
+    """patchbay owns the pin. `by_hand`: someone renamed it in the engine."""
+    there(engine, OLD)
+    pins.record(conn, 40, OLD, ADDRESS)
+    conn.commit()
+    if by_hand:
+        engine.do(40, NEW)
+    rename(conn)
+
+    def step(address):
+        rows = pin_ips.plan(list(engine.devices.values()), {NEW: frozenset({address})}, None,
+                            pins.owned(conn), "follow")
+        pin_ips.record(conn, rows, [], pins.PINNED_NOW)
+        return rows[0]
+    row = step("192.0.2.99")
+    assert not row.write and row.owner == pins.OPERATOR
+    row = step(ADDRESS)         # DNS has it now: the pin is patchbay's again
+    assert not row.write and row.owner == pins.PATCHBAY
+    assert step("192.0.2.99").write
+
+
+def test_the_stored_list_has_the_override_before_the_next_poll(engine, conn):
+    there(engine, OLD, overwrite_ip=None, ip=ADDRESS)
+    run_poll(engine)
+    assert devices.engine_devices(conn)[OLD]["overwrite_ip"] is None
+    rename(conn)
+    assert devices.engine_devices(conn)[NEW]["overwrite_ip"] == ADDRESS
+
+
+def test_a_lapsed_rename_lease_is_none(conn):
+    owner = db.lease_owner("rename")
+    assert db.claim_poll_lease(conn, owner) == db.LEASE_CLAIMED and db.leased_for(conn, "rename")
+    assert not db.leased_for(conn, "poll")
+    db.claim_poll_lease(conn, owner, ttl=-1)
+    assert not db.leased_for(conn, "rename")
 
 
 def test_a_device_with_an_override_keeps_it(engine, conn):
@@ -621,6 +661,50 @@ def test_a_leftover_entry_for_the_new_name_gives_way(engine, conn, tmp_path, cle
         "cables": [{"from": "sw2:1", "to": "zed:4"}, {"from": "gone:2", "to": "zed:5"}],
         "aliases": [{"name": "serial9", "device": "zed"}]}
     assert store.from_toml(store.to_toml(doc)) == doc
+
+
+@pytest.mark.parametrize("leftover", [False, True])
+def test_the_devices_own_entries_all_stay(engine, conn, tmp_path, clean_env, leftover):
+    """Several for one port, as a breakout cable has, and in several spellings."""
+    there(engine, OLD)
+    run_poll(engine)
+
+    def entries(*names):
+        """Two entries or more for each device or port, by each of `names`."""
+        every = list(enumerate(names))
+        return {
+            "device_roles": [{"device": n, "role": store.DEVICE_ROLES[i]} for i, n in every],
+            "vlan_filters": [{"port": f"{n}:1", "vlans": [i + 1]} for i, n in every],
+            "capacities": [{"port": f"{n}:1", "capacity": f"{i + 1}G"} for i, n in every],
+            "unmanaged_switches": [{"port": f"{n}:2", "name": f"desk{i}{x}"}
+                                   for i, n in every for x in "ab"],
+            "internet": [{"provider": f"isp{i}{x}", "port": f"{n}:3"} for i, n in every for x in "ab"],
+            "components": [{"component": n, "part_of": f"rack{i}{x}"} for i, n in every for x in "ab"],
+            "cables": [c for i, n in every for c in (
+                {"from": f"{n}:49", "to": f"srv{i}a:1"}, {"from": f"srv{i}b:1", "to": f"{n}:49"},
+                {"from": f"{n}:49", "to": f"srv{i}c:1"})],
+            "aliases": [{"name": f"serial{i}", "device": n} for i, n in every]}
+    own = entries(OLD, "SW1", "sw1.example.net")
+    old = {k: [e for e in v if "serial" not in str(e)] for k, v in entries("zed").items()}
+    doc = {**stored().doc, **own}
+    if leftover:
+        doc = {**doc, **{k: [*old[k], *own[k]] for k in own}}
+    assert store.from_toml(store.to_toml(doc)) == doc       # the file's own check takes them
+    change(lambda d: doc)
+    rename(conn, new="zed")
+    now = stored().doc
+    resolve = normalize.declared_name_resolver(conn)
+    for setting, fields in device_rename.NAMED.items():
+        assert len(now[setting]) == len(own[setting]), setting
+        for e, was in zip(now[setting], own[setting]):
+            for f in was:
+                if f not in fields or not was[f].lower().startswith("sw1"):
+                    assert e[f] == was[f]
+                    continue
+                device, _, port = e[f].partition(":")
+                assert resolve(device) == "zed" and port == was[f].partition(":")[2]
+    assert store.from_toml(store.to_toml(now)) == now
+    assert _import(tmp_path, now, clean_env) == 0 and stored().doc == now
 
 
 def test_what_patchbay_keeps_by_name_beside_the_settings(engine, conn):
