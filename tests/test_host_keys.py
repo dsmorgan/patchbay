@@ -510,6 +510,26 @@ def test_a_forget_while_one_waits_for_the_engine_is_refused(conn, env, engine, r
     assert req.read_text() == was and json.loads(was)["expect"] == FP_B
 
 
+@pytest.mark.parametrize("how", ["running", "open"])
+def test_no_forget_during_a_rename_of_the_device(conn, env, engine, requests_dir, how):
+    from patchbay import db, device_rename
+
+    _written(conn, env, engine)
+    _recorded(engine)
+    if how == "running":
+        db.claim_poll_lease(conn, db.lease_owner("rename"))
+    else:
+        device_rename.begin(conn, "test", 40, "sw1", "office")
+    with pytest.raises(host_keys.Unavailable, match="being renamed now"):
+        host_keys.forget(conn, load_settings(), "sw1", "test")
+    assert list(requests_dir.iterdir()) == [] and _history(conn) == {}
+    db.release_poll_lease(conn, db.poll_lease_owner(conn) or "")
+    device_rename.drop(conn)
+    host_keys.forget(conn, load_settings(), "sw1", "test")
+    assert host_keys.rename_waits(conn, load_settings(), "sw1", "192.0.2.10")
+    assert host_keys.rename_waits(conn, load_settings(), "sw2", "2001:db8::2") is None
+
+
 def test_the_history_never_commits_a_callers_transaction(conn, env, engine, requests_dir):
     _written(conn, env, engine)
     _recorded(engine)

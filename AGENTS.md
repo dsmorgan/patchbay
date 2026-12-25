@@ -164,7 +164,11 @@ connection could read again. Never delete a `-journal` file.
   transaction. A new table or `app_state` key that is keyed by a device's record name goes in
   `normalize._rename_refs` or `_move_record`; one keyed by its hostname goes in `_move_state`.
   `begin` notes the rename first, and the restore step ends one that stopped halfway, by the
-  engine's device id. The `was` field of a device keeps its earlier names: config history of
+  engine's device id. While it is open, no other device can take its new name
+  (`claimed`, from `settings_store._change`). A setting with one entry for each device or port
+  goes in `ONE_FOR` too. The engine gets the device's address as its IP override before the new
+  name (`devices._hold_address`), because LibreNMS polls a device without one at its hostname.
+  The `was` field of a device keeps its earlier names: config history of
   those is the device's (`config_repo.RepoReader.former`), so no other device may take one.
 - `device_form.py` — what **Add a device**'s form means (#673): `settle` is the one gate
   to the engine, by the table in its docstring. A page that asks a question carries no

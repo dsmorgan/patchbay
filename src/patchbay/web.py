@@ -4685,6 +4685,8 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         at = e.field if isinstance(e, settings_store.BadField) else ""
         return refused(400, f"Nothing was saved. The device's {e}.",
                        at if at in ("name", "address", "snmp") else "")
+    if why := settings_store.engine_name_problem(entry["name"]):
+        return refused(400, f"Nothing was saved. {why}", "name")
     env = environment()
     conn = _conn()
     try:

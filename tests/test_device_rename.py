@@ -2,14 +2,15 @@
 The engine is the recording fake of test_devices, which also renames as
 LibreNMS 26.12 does: it keeps the id, and refuses a name that it has."""
 
+import contextlib
 import json
 from urllib.parse import unquote
 
 import httpx
 import pytest
 
-from patchbay import (cli, config_repo, db, device_rename, devices, expected_tunnels, normalize, poll,
-                      settings_store as store, silences, snmp_rotation)
+from patchbay import (attention, cli, config_repo, db, device_rename, devices, expected_tunnels,
+                      host_keys, normalize, pin_ips, pins, poll, settings_store as store, silences, snmp_rotation)
 from patchbay.collectors.librenms import own_names
 from patchbay.config import environment, load_settings
 from patchbay.vault import Vault
@@ -213,17 +214,192 @@ def test_a_stop_between_the_engine_and_the_save_ends_at_the_next_poll(engine, co
     assert conn.execute("SELECT name FROM positions").fetchall()[0][0] == NEW
 
 
-def test_a_rename_that_cant_be_saved_is_never_an_add(engine, conn):
-    """The engine has the new name, and meanwhile Settings gave it to another
-    device: the poll says so, and doesn't add the old name again."""
+def _open(conn, device_id=40, new=NEW):
+    """A rename that the engine was asked for, past every check."""
+    db.set_state(conn, device_rename.RENAME_KEY, json.dumps(
+        {"id": device_id, "old": OLD, "new": new, "who": "test", "at": db.now()}))
+    conn.commit()
+
+
+def test_a_rename_that_cant_be_saved_is_never_an_add(engine, conn, clean_env):
+    """The engine has the new name, and so has another device on Settings,
+    which nothing there allows (the next test): the poll says so, and doesn't
+    add the old name again."""
     there(engine, OLD)
-    device_rename.begin(conn, "test", 40, OLD, NEW)
-    engine.do(40, NEW)
     there(engine, "office.lan", "192.0.2.20")
+    _open(conn)
+    engine.do(40, NEW)
     lines = run_poll(engine)
     assert any("renamed sw1 to office, and patchbay can't" in ln for ln in lines), lines
     assert engine.posts() == [] and device_rename.pending(conn)
     assert names() == [OLD, "office.lan"]
+    # and it doesn't keep Edit, Delete, and Pause from sw1 for good
+    clean_env.setattr(device_rename.db, "now", lambda at=db.now() + devices.RETRY_S: at)
+    run_poll(engine)
+    assert device_rename.waits(conn, [OLD, NEW]) is None
+
+
+def test_no_device_takes_the_new_name_of_an_open_rename(engine, conn, tmp_path, clean_env, capsys):
+    there(engine, OLD)
+    device_rename.begin(conn, "test", 40, OLD, NEW)
+    before = stored().doc["devices"]
+    for name in ("office.lan", "OFFICE"):
+        with pytest.raises(store.DevicesRefused, match="still finding out"):
+            change(lambda d: {**d, "devices": [*d["devices"], {
+                "name": name, "address": "192.0.2.20", "snmp": "switches"}]})
+    doc = {k: v for k, v in stored().doc.items() if k == "snmp_credentials"}
+    assert _import(tmp_path, {**doc, "devices": [*before, {
+        "name": NEW, "address": "192.0.2.20"}]}, clean_env) != 0
+    assert "still finding out" in capsys.readouterr().err and stored().doc["devices"] == before
+    change(lambda d: {**d, "devices": [*d["devices"], {"name": "sw2", "address": "192.0.2.20"}]})
+    # and one that took it since the check stops the rename
+    device_rename.drop(conn)
+    with pytest.raises(store.DevicesRefused, match="sw2 has that name already"):
+        device_rename.begin(conn, "test", 40, OLD, "sw2")
+    assert device_rename.pending(conn) is None
+
+
+def test_a_record_that_a_poll_made_under_the_new_name_is_the_devices(engine, conn, signed_in):  # noqa: F811
+    """Its record has no address: no system name, and none in the engine."""
+    there(engine, OLD, overwrite_ip=None)
+    run_poll(engine)
+    _open(conn)
+    engine.do(40, NEW)
+    db.upsert_device(conn, name=NEW, source="librenms")
+    db.upsert_device(conn, name="other", source="vsphere", mgmt_ip="192.0.2.30")
+    conn.commit()
+    assert "another device called office" in device_rename.problem(conn, stored().doc, OLD, NEW)
+    run_poll(engine)
+    assert names() == [NEW] and records(conn) == {NEW, "other"}
+    assert device_rename.pending(conn) is None and engine.posts() == []
+    r = signed_in.post("/settings/devices/polling", data={"name": NEW, "to": "paused"},
+                       headers=SAME)
+    assert r.status_code == 303
+
+
+def test_an_open_rename_ends_by_the_devices_id_and_its_new_name_alone(engine, conn, clean_env):
+    there(engine, OLD)
+    run_poll(engine)
+    # another device has the new name, and this one a third: neither is the rename
+    _open(conn)
+    engine.do(40, "third")
+    engine.devices[NEW] = {**engine.devices["third"], "device_id": 77, "hostname": NEW}
+    run_poll(engine)
+    assert names() == [OLD] and device_rename.pending(conn)
+    clean_env.setattr(device_rename.db, "now", lambda at=db.now() + 600: at)
+    assert any("didn't rename sw1 to office" in ln for ln in devices.settle(
+        conn, environment(), list(engine.devices.values())))
+    assert names() == [OLD] and device_rename.pending(conn) is None
+
+
+# --- where the engine polls it ----------------------------------------------------------
+
+BY_IP = "192.0.2.8"
+
+
+def _held(engine):
+    """The address that each device has as its override, when it is renamed."""
+    seen = []
+    real = engine.do
+    engine.do = lambda i, new: (seen.append(next(
+        d["overwrite_ip"] for d in engine.devices.values() if d["device_id"] == i)), real(i, new))
+    return seen
+
+
+@pytest.mark.parametrize("name,resolved,override", [
+    (BY_IP, BY_IP, None), (BY_IP, None, ""), (OLD, BY_IP, None), (OLD, None, None),
+    (OLD, "0.0.0.0", None)])
+def test_a_device_without_an_override_gets_its_address_before_the_rename(engine, conn, name, resolved,
+                                                                         override):
+    there(engine, name, BY_IP, overwrite_ip=override, ip=resolved)
+    # a pin that patchbay had there once isn't one now, and Don't pin stays
+    pins.record(conn, 40, name, BY_IP)
+    pins.set_dont_pin(conn, 40, name, True)
+    conn.commit()
+    held = _held(engine)
+    rename(conn, name, "box2")
+    assert held == [BY_IP] and names() == ["box2"]
+    assert engine.patches_sent()[0].content == json.dumps(
+        {"field": "overwrite_ip", "data": BY_IP}, separators=(",", ":")).encode()
+    assert devices.engine_devices(conn) is None
+    assert pins.owned(conn) == {40: pins.Owned(None, True)}
+
+
+@pytest.mark.parametrize("mode", ["once", "follow"])
+def test_the_pin_step_leaves_that_override_where_dns_has_another_address(engine, conn, mode):
+    there(engine, BY_IP, BY_IP, overwrite_ip=None)
+    pins.record(conn, 40, BY_IP, BY_IP)
+    conn.commit()
+    rename(conn, BY_IP, "box2")
+    row, = pin_ips.plan(list(engine.devices.values()), {"box2": frozenset({"192.0.2.99"})}, None,
+                        pins.owned(conn), mode)
+    assert not row.write and not row.syncable and row.owner == pins.OPERATOR
+
+
+def test_a_device_with_an_override_keeps_it(engine, conn):
+    """Whoever set it, a rename doesn't change where the engine polls it."""
+    there(engine, OLD, overwrite_ip="192.0.2.77", ip="192.0.2.77")
+    held = _held(engine)
+    rename(conn)
+    assert held == ["192.0.2.77"] and len(engine.patches_sent()) == 1
+
+
+def test_a_device_that_the_engine_polls_elsewhere_isnt_renamed(engine, conn):
+    there(engine, OLD, overwrite_ip=None, ip="192.0.2.77")
+    with pytest.raises(store.DevicesRefused, match="polls sw1 at 192.0.2.77, and Settings has"):
+        rename(conn)
+    assert engine.patches_sent() == [] and names() == [OLD]
+
+
+@pytest.mark.parametrize("how", ["refused", "ignored", "silent"])
+def test_no_rename_without_the_override(engine, conn, clean_env, how):
+    there(engine, OLD, overwrite_ip=None)
+    real = test_devices.Engine.__call__
+
+    def answer(self, request):
+        if request.method == "PATCH":
+            self.seen.append(request)
+            if how == "silent":
+                raise httpx.ReadTimeout("no answer", request=request)
+            return httpx.Response(403 if how == "refused" else 200, json={"status": "ok"})
+        return real(self, request)
+    clean_env.setattr(test_devices.Engine, "__call__", answer)
+    with pytest.raises(devices.EngineError):
+        rename(conn)
+    assert engine.renames() == [] and names() == [OLD] and device_rename.pending(conn) is None
+
+
+def test_only_the_device_at_the_same_address_is_taken_over(engine, conn):
+    there(engine, OLD)
+    engine.do(40, NEW)
+    engine.devices[NEW]["overwrite_ip"] = "192.0.2.99"
+    with pytest.raises(devices.EngineError, match="has another device called office"):
+        rename(conn)
+    assert names() == [OLD] and engine.renames() == []
+
+
+def test_no_rename_while_settings_changes_the_device(engine, conn):
+    there(engine, OLD)
+    devices.mark(conn, OLD)
+    with pytest.raises(store.DevicesRefused, match="Settings is changing sw1 now"):
+        rename(conn)
+    assert engine.renames() == []
+
+
+def test_a_rename_renews_its_lease(engine, conn, clean_env):
+    there(engine, OLD)
+    beating, during = [], []
+
+    @contextlib.contextmanager
+    def beat(path, owner, **kw):
+        beating.append(owner)
+        yield
+        beating.clear()
+    clean_env.setattr(db, "lease_heartbeat", beat)
+    real = engine.do
+    engine.do = lambda *a: (during.extend(beating), real(*a))
+    rename(conn)
+    assert len(during) == 1 and during[0].startswith("rename:")
 
 
 def test_the_next_rename_ends_the_one_before_it(engine, conn):
@@ -332,6 +508,34 @@ def test_a_device_goes_back_to_its_name(engine, conn):
     assert dict(conn.execute("SELECT alias, canonical FROM aliases").fetchall()) == {NEW: OLD}
 
 
+LONG = ".".join(["a" * 60, "b" * 60, "c" * 6])      # 128 characters
+
+
+@pytest.mark.parametrize("name,why", [(LONG + "d", "129 characters"), ("_office", "underscore"),
+                                      ("office._x.lan", "underscore")])
+def test_a_name_that_the_engine_cant_store_never_reaches_it(engine, conn, signed_in, name, why):  # noqa: F811
+    """LibreNMS keeps 128 characters: it gives the graphs a folder with the
+    whole name, and looks for them under the cut one."""
+    there(engine, OLD)
+    seen = len(engine.seen)
+    with pytest.raises(store.DevicesRefused, match=why):
+        rename(conn, new=name)
+    r = signed_in.post("/settings/devices/add", headers=SAME, data={
+        "name": name, "address": "192.0.2.20", "snmp": "switches"})
+    assert r.status_code == 400 and why in r.text
+    # one from an import, which only the poll sends
+    with pytest.raises(devices.EngineError, match=why):
+        devices.add(load_settings(), {"name": name, "address": "192.0.2.20"}, V2C, {})
+    assert len(engine.seen) == seen and names() == [OLD]
+
+
+def test_the_longest_name_that_the_engine_stores(engine, conn):
+    assert len(LONG) == 128
+    there(engine, OLD)
+    rename(conn, new=LONG)
+    assert names() == [LONG]
+
+
 # --- what patchbay stores ----------------------------------------------------------
 
 def test_a_device_with_a_system_name_keeps_its_record(engine, conn):
@@ -385,6 +589,62 @@ def test_everything_stored_by_a_records_name_goes_with_it(engine, conn):
     assert records(conn) == {"zed", "sw2"}
     assert conn.execute("SELECT role FROM devices WHERE name = 'zed'").fetchone()[0] == "router"
     assert conn.execute("SELECT id FROM devices WHERE name = 'zed'").fetchone()[0] == dev
+
+
+def test_a_leftover_entry_for_the_new_name_gives_way(engine, conn, tmp_path, clean_env):
+    """Else it would win, or leave a settings file that can't be imported."""
+    there(engine, OLD)
+    there(engine, "sw2", "192.0.2.20")
+    run_poll(engine)
+    both = (("sw1.example.net", 1), ("zed", 2))
+    change(lambda d: {
+        **d, "device_roles": [{"device": OLD, "role": "router"}, {"device": "ZED", "role": "ap"},
+                              {"device": "gone", "role": "ap"}],
+        "vlan_filters": [{"port": f"{n}:1", "vlans": [v]} for n, v in both],
+        "capacities": [{"port": f"{n}:1", "capacity": f"{v}G"} for n, v in both]
+        + [{"port": "zed:9", "capacity": "5G"}],
+        "unmanaged_switches": [{"port": f"{n}:2", "name": f"desk{v}"} for n, v in both],
+        "internet": [{"provider": f"isp{v}", "port": f"{n}:3"} for n, v in both],
+        "components": [{"component": n, "part_of": f"rack{v}"} for n, v in both],
+        "cables": [{"from": "zed:4", "to": "gone:1"}, {"from": "sw2:1", "to": "sw1:4"},
+                   {"from": "gone:2", "to": "zed:5"}],
+        "aliases": [{"name": "zed", "device": "gone"}, {"name": "serial9", "device": OLD}]})
+    rename(conn, new="zed")
+    doc = stored().doc
+    assert {k: doc[k] for k in device_rename.NAMED} == {
+        "device_roles": [{"device": "zed", "role": "router"}, {"device": "gone", "role": "ap"}],
+        "vlan_filters": [{"port": "zed:1", "vlans": [1]}],
+        "capacities": [{"port": "zed:1", "capacity": "1G"}, {"port": "zed:9", "capacity": "5G"}],
+        "unmanaged_switches": [{"port": "zed:2", "name": "desk1"}],
+        "internet": [{"provider": "isp1", "port": "zed:3"}],
+        "components": [{"component": "zed", "part_of": "rack1"}],
+        "cables": [{"from": "sw2:1", "to": "zed:4"}, {"from": "gone:2", "to": "zed:5"}],
+        "aliases": [{"name": "serial9", "device": "zed"}]}
+    assert store.from_toml(store.to_toml(doc)) == doc
+
+
+def test_what_patchbay_keeps_by_name_beside_the_settings(engine, conn):
+    there(engine, OLD)
+    there(engine, "sw10", "192.0.2.20")
+    run_poll(engine)
+    for key in device_rename.BY_NAME:
+        db.set_state(conn, key, json.dumps({OLD: {"at": 1, "why": "x"}, "sw10": {"at": 2}}))
+    db.set_state(conn, attention.DOWN_BEFORE_ROLE, json.dumps([OLD, "sw10"]))
+    db.record_boot(conn, device=OLD, source="librenms", ref="40", uptime_s=5000)
+    conn.executemany("INSERT INTO positions (name, x, y) VALUES (?, ?, 0)", [
+        ("unmanaged@sw1:1/1/1", 1), ("unmanaged@sw10:1/1/1", 2), ("unmanaged@office:1/1/1", 3)])
+    # another source has a record of it by the new name, at its address
+    db.upsert_device(conn, name=NEW, source="vsphere", mgmt_ip=ADDRESS)
+    conn.commit()
+    rename(conn)
+    for key in device_rename.BY_NAME:
+        assert json.loads(db.get_state(conn, key)) == {NEW: {"at": 1, "why": "x"},
+                                                       "sw10": {"at": 2}}
+    assert json.loads(db.get_state(conn, attention.DOWN_BEFORE_ROLE)) == [NEW, "sw10"]
+    assert [r[0] for r in conn.execute("SELECT device FROM device_boot")] == [NEW]
+    assert dict(conn.execute("SELECT name, x FROM positions").fetchall()) == {
+        "unmanaged@office:1/1/1": 1, "unmanaged@sw10:1/1/1": 2}
+    assert records(conn) == {NEW, "sw10"}
 
 
 def test_a_device_that_told_the_engine_nothing_doesnt_keep_its_old_name(engine, conn):
@@ -469,6 +729,29 @@ def test_the_password_follows_the_device_and_goes_nowhere_else(engine, conn):
     assert "CANARY" not in history
 
 
+# --- the SSH host key ----------------------------------------------------------------
+
+def test_no_rename_while_a_confirmed_key_is_expected(engine, conn, clean_env):
+    """The engine matches the request by name: it would take any key after a
+    rename, and send that device the login (images/config-backup/hostkeys.rb)."""
+    there(engine, OLD)
+    clean_env.setattr(host_keys.config_backup, "engine_managed", lambda settings: True)
+    conn.execute("INSERT INTO host_key_history VALUES (?, ?, 'SHA256:x', 'expected', 1)",
+                 (OLD, ADDRESS))
+    conn.commit()
+    with pytest.raises(store.DevicesRefused, match="SSH host key that you confirmed for sw1"):
+        rename(conn)
+    assert engine.renames() == [] and names() == [OLD]
+    conn.execute("UPDATE host_key_history SET state = 'trusted'")
+    conn.commit()
+    view = host_keys.View((host_keys.Device(OLD, ADDRESS, "forgetting"),))
+    clean_env.setattr(host_keys, "read", lambda *a: view)
+    with pytest.raises(store.DevicesRefused, match="about to forget the SSH host key of sw1"):
+        rename(conn)
+    clean_env.setattr(host_keys, "read", lambda *a: None)
+    rename(conn)
+
+
 # --- config history ----------------------------------------------------------------
 
 def test_the_earlier_names_history_is_the_devices(tmp_path):
@@ -489,6 +772,9 @@ def test_the_earlier_names_history_is_the_devices(tmp_path):
         found = r.versions("office")
         assert [v["oid"] for v in found] == [ids[3], ids[2], ids[0]]
         assert r.current_text("office") == "new\n"
+    # its own name among the earlier ones doesn't list a version twice
+    with config_repo.RepoReader(str(tmp_path), former={"sw1": ("sw1", "office", "office")}) as r:
+        assert [v["oid"] for v in r.versions("sw1")] == [ids[3], ids[2], ids[0]]
     # and back: the newest is sw1's again only after its next backup
     with config_repo.RepoReader(str(tmp_path), former={"sw1": ("office",)}) as r:
         assert [v["oid"] for v in r.versions("sw1")] == [ids[3], ids[2], ids[0]]
@@ -517,6 +803,9 @@ def test_an_import_cant_take_an_earlier_name_until_a_file_frees_it(engine, conn,
     assert stored().doc["devices"] == [device]
     assert _import(tmp_path, {**doc, "devices": [old_file]}, clean_env) == 0
     assert stored().doc["devices"] == [device]                      # it keeps them
+    assert _import(tmp_path, {**doc, "devices": [
+        {**old_file, "was": [NEW, OLD]}]}, clean_env) == 0
+    assert stored().doc["devices"] == [device]                      # its own name isn't one
     assert _import(tmp_path, {**doc, "devices": [{**old_file, "was": []}, new]}, clean_env) == 0
     assert stored().doc["devices"] == [old_file, new]
 

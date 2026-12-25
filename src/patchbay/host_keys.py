@@ -99,7 +99,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import config_backup, config_repo, rotation, settings_store, stack
+from . import config_backup, config_repo, db, rotation, settings_store, stack
 from .timefmt import local_time
 
 STATE_FILE, KNOWN_FILE = "state.json", "known_hosts"     # in hostkeys/
@@ -505,6 +505,8 @@ def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
     request is refused, so that what the operator confirmed is what the
     engine expects. Raises Unavailable, or OSError when the request can't be
     written (nothing is then recorded)."""
+    from . import device_rename     # it imports this module
+
     view = read(settings, configs_dir, conn)
     if view is None:
         raise Unavailable("patchbay doesn't write the config backup engine's config, so the "
@@ -538,6 +540,8 @@ def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
         raise RuntimeError("host_keys.forget needs a connection without an open transaction")
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if db.leased_for(conn, "rename") or device_rename.waits(conn, [name]):
+            raise Unavailable("a device is being renamed now. Try again in a moment.")
         settings_store._record(conn, who, [(settings_store.HOST_KEY, None, (
             f"{name} at {device.address}: forgotten"
             + (f"; the engine records only {fingerprint}" if fingerprint else "")))])
@@ -556,6 +560,26 @@ def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
     except BaseException:
         conn.rollback()
         raise
+
+
+def rename_waits(conn: sqlite3.Connection, settings: Any, name: str, address: str) -> str | None:
+    """Why the device NAME can't get another name now, or None (#747). The
+    engine matches a forget request to its device by name: after a rename it
+    would take any key in place of the one that the operator confirmed, and
+    send that device the login. `forget` refuses while a rename runs."""
+    if not config_backup.engine_managed(settings):
+        return None
+    if conn.execute("SELECT 1 FROM host_key_history WHERE name = ? AND address = ? AND state = ?",
+                    (name, _host(address), EXPECTED)).fetchone():
+        return (f"The config backup engine hasn't recorded the SSH host key that you confirmed for "
+                f"{name} yet, and it would lose track of that key with a new name. Rename the "
+                "device after a poll shows its key as recorded. That needs its config backups "
+                "to be on.")
+    view = read(settings, None, conn)
+    if view and any(d.name == name and d.state == "forgetting" for d in view.devices):
+        return (f"The config backup engine is about to forget the SSH host key of {name}. Rename "
+                "the device after that, in a minute.")
+    return None
 
 
 def rename(conn: sqlite3.Connection, old: str, new: str, address: str) -> None:

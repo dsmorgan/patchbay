@@ -285,7 +285,9 @@ ALLOWED_WRITE_CALLS = Counter({
     # signed-in Polling switch on Settings, and the restore step's pause of a
     # device that it added again (the tests at the end). And its rename of a
     # device, which keeps the device's id, graphs, and event log (#747)
-    ("devices.py", "client.patch"): 2,
+    # Before that, the device's address on Settings as its IP override, for one
+    # that has none, so that the engine doesn't look for it at the new name's
+    ("devices.py", "client.patch"): 3,
     # read a request's own body, which sends nothing: the setup page's upload of
     # a backup (#360), and the bounded read of its code form and of the sign-in
     # and setup forms (#684, #701)
@@ -1009,8 +1011,9 @@ def test_the_device_writes_go_only_to_the_managed_engine():
 
 def test_the_pause_patches_only_the_disable_flag():
     """The PATCH of a device that devices.py sends (#552) sets the engine's own
-    disable flag, by the device's id, with 1 or 0: no other field. The other
-    PATCH is LibreNMS's rename, which has no body (#747). That
+    disable flag, by the device's id, with 1 or 0: no other field. The others
+    are LibreNMS's rename, which has no body, and before it, the device's
+    address on Settings as its IP override (#747). That
     field is LibreNMS's `disabled`, which its device model lets the API set
     (`$fillable` in app/Models/Device.php of the release the engine image
     pins), and which keeps the device and its history."""
@@ -1030,6 +1033,14 @@ def test_the_pause_patches_only_the_disable_flag():
     assert [k.arg for k in rename.keywords] == ["headers"]
     body = next(k.value for k in call.keywords if k.arg == "json")
     assert ast.unparse(body) == "{'field': PAUSE_FIELD, 'data': 1 if paused else 0}"
+    assert devices.ADDRESS_FIELD == "overwrite_ip"
+    hold = _function(tree, "_hold_address")
+    call = next(n for n in ast.walk(hold) if isinstance(n, ast.Call)
+                and ast.unparse(n.func) == "client.patch")
+    assert ast.unparse(call.args[0]) == """f"{base}{API}/{row['device_id']}\""""
+    body = next(k.value for k in call.keywords if k.arg == "json")
+    assert ast.unparse(body) == "{'field': ADDRESS_FIELD, 'data': address}"
+    assert "address = (device['name'], device['address'])" in ast.unparse(hold)
 
 
 # --- the managed config backup engine's repository (#357, ADR-0007) ----------

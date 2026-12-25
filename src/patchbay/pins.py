@@ -107,6 +107,12 @@ def record(conn: sqlite3.Connection, device_id: int, hostname: str, ip: str) -> 
         "pinned_at = excluded.pinned_at", (device_id, hostname, ip, db.now()))
 
 
+def disown(conn: sqlite3.Connection, device_id: int) -> None:
+    """The override that the device gets now isn't a pin to its DNS address:
+    `follow` doesn't move it."""
+    conn.execute("UPDATE librenms_pins SET pinned_ip = NULL WHERE device_id = ?", (device_id,))
+
+
 def set_dont_pin(conn: sqlite3.Connection, device_id: int, hostname: str, on: bool) -> None:
     conn.execute(
         "INSERT INTO librenms_pins (device_id, hostname, dont_pin) VALUES (?, ?, ?) "
