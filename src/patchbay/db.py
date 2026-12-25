@@ -3022,10 +3022,12 @@ def save_tunnels(conn: sqlite3.Connection, *, device: str, source: str,
 def save_subnets(conn: sqlite3.Connection, *, source: str,
                  rows: Iterable[dict] | None) -> int:
     """Replace the networks of `source`. A row has `cidr`, and optionally
-    `description` and `vlan`. A network that two sources know belongs to the
-    one whose kind ranks higher, and the other only fills in what that one
-    leaves out. None keeps the rows, and an empty list removes them. Never
-    commits."""
+    `description` and `vlan`. A network that two sources know belongs to an
+    address manager, as an address does, and then to the one whose kind ranks
+    higher. The other only fills in what that one leaves out. None keeps the
+    rows, and an empty list removes them. Never commits."""
+    from . import source_kinds
+
     _source(source)
     listed = _dicts("rows", rows, ("cidr",), ("description", "vlan"))
     if listed is None:
@@ -3036,10 +3038,17 @@ def save_subnets(conn: sqlite3.Connection, *, source: str,
         for r in listed]
     with _whole(conn):
         kinds, gone = _kinds(conn), _gone_sources(conn, source)
+        there = saved_configured_sources(conn)
+
+        def rank(name: str) -> tuple:
+            """An address manager that someone removed has no say."""
+            says = there is None or name in {source, *there, *_PRESENT.get()}
+            return not (says and kinds.kind(name) == source_kinds.IPAM), kinds.merge_rank(name)
+
         for cidr, fields in found:
             owner = conn.execute("SELECT source FROM subnets WHERE cidr = ?", (cidr,)).fetchone()
             if owner is None or owner[0] in (source, *gone) \
-                    or kinds.merge_rank(source) < kinds.merge_rank(owner[0]):
+                    or rank(source) < rank(owner[0]):
                 upsert_subnet(conn, cidr=cidr, source=source, **fields)
             else:
                 conn.execute("UPDATE subnets SET description = COALESCE(description, ?), "

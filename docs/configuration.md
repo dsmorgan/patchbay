@@ -2126,7 +2126,7 @@ Then, in pfSense:
 |---|---|---|
 | REST API - /api/v2/interfaces GET | Required | Interfaces and VLAN sub-interfaces |
 | REST API - /api/v2/status/interfaces GET | Required | Their status and addresses, and from those the networks on the **Routed** map. **Test connection** reads it too |
-| REST API - /api/v2/status/gateways GET | Required | Gateway health, and how each WireGuard tunnel is |
+| REST API - /api/v2/status/gateways GET | Required | Gateway health, VPN gateways included, and how each WireGuard tunnel is |
 | REST API - /api/v2/services/dhcp_servers GET | Required | DHCP static mappings |
 | REST API - /api/v2/status/dhcp_server/leases GET | Optional | Active DHCP leases → hostname/IP mapping |
 | REST API - /api/v2/diagnostics/arp_table GET | Optional | ARP table → endpoint MAC/IP mapping |
@@ -2158,8 +2158,14 @@ name, because its history, alerts, and settings are kept by name.
 **WireGuard tunnels** come from their gateways in **System > Routing**: pfSense's own status
 of a tunnel says only that its interface is on. If monitoring is off for that gateway, or
 nobody set an address at the far end as its **Monitor IP**, pfSense can't tell whether the
-tunnel is up. With monitoring off, patchbay shows the tunnel as "not monitored", and an
-expected tunnel raises no alert for that.
+tunnel is up. patchbay then shows the tunnel and its gateway as "not monitored", and neither
+raises an alert for that. To have both watched, turn monitoring on, and set the **Monitor IP**
+to an address at the far end. If the gateway then goes down, it raises a gateway alert, and
+a second one if you declared the tunnel as expected.
+
+**OpenVPN:** the REST API leaves out a peer-to-peer server with a shared key, or with a
+tunnel network of /30 or smaller, so patchbay can't show that tunnel. For a firewall that
+is the client of such a server, it can.
 
 pfSense gives patchbay only IPv4 addresses of clients: the REST API has no NDP (IPv6
 neighbor) table. patchbay doesn't read its routes, NAT, or firewall rules.

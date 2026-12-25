@@ -25,7 +25,7 @@ from . import listing, register, type_listing
 NAME = "pfsense"
 
 # Interface name prefixes that indicate VPN tunnels — not physical connections
-# and not useful for topology. Skipped for both interfaces and gateways.
+# and not useful for topology. Their gateways count like any other.
 _TUNNEL_PREFIXES = ("tun", "ovpn", "gif", "gre", "ipsec")
 
 # Interface types reported by pfSense REST API that are VPN/virtual only
@@ -145,16 +145,18 @@ def _device_name(conn: sqlite3.Connection, configured: str, hostname: Any,
     return name
 
 
-def _gateway_status(gw: dict) -> str | None:
+def _gateway_status(gw: dict, own: bool) -> str | None:
     """A gateway's status in patchbay's words. pfrest answers "online", "down",
     "loss", or "unknown", which means no reading yet (an IPv6 gateway that is
     pending, say). A gateway with monitoring disabled is "online" too, but
     without a reading: pfrest answers null for pfSense's empty loss and delay
-    (#243). A monitored one always has both, even if 0."""
+    (#243). A monitored one always has both, even if 0. `own` says that it
+    monitors an address of the firewall itself, as pfSense does for a tunnel
+    without a Monitor IP: that one always answers, so it says nothing."""
     raw = (gw.get("status") or "").lower()
     if raw == "online":
         read = any(gw.get(k) not in (None, "") for k in ("loss", "delay"))
-        return "up" if read else db.GATEWAY_UNMONITORED
+        return "up" if read and not own else db.GATEWAY_UNMONITORED
     if raw == "down" and gw.get("substatus") == "force_down":
         return db.GATEWAY_FORCED_DOWN
     if raw in ("down", "loss"):
@@ -166,14 +168,17 @@ def _openvpn_rows(servers: list[dict], clients: list[dict]) -> list[dict]:
     """The OpenVPN tunnels (pfrest's OpenVPNServerStatus and
     OpenVPNClientStatus). A listed server is enabled, and has no status of its
     own. When its daemon doesn't answer, pfSense lists one connection with the
-    common name [error]."""
+    common name [error]. A server for one site is listed without a connection
+    while that site isn't connected. (pfrest leaves out a site's server with a
+    shared key, or with a tunnel network of /30 or smaller.)"""
     rows = []
     for i, s in enumerate(servers):
         conns = _dicts(s.get("conns"))
         real = [c for c in conns if c.get("common_name") != "[error]"]
         rows.append({
             "name": s.get("name") or f"openvpn {i}", "id": s.get("mgmt") or f"server {i}",
-            "status": "down" if len(real) < len(conns) else "up",
+            "status": ("down" if len(real) < len(conns)
+                       or (s.get("mode") == "p2p_tls" and not conns) else "up"),
             "detail": counted(len(real), "client") if real else None})
     for i, c in enumerate(clients):
         # such as "reconnecting; ping-restart"
@@ -205,41 +210,60 @@ def _ipsec_rows(sas: list[dict]) -> list[dict]:
     return list(out.values())
 
 
-def _default_routes(device: str, default: Any, gateways: list[dict],
-                    uplinks: list[dict], port_of: Callable[[Any], str | None]) -> list[dict]:
-    """The way out, which the maps draw the internet at. pfrest has no routing
-    table, so this is the default gateway that pfSense names, on the interface
-    whose address it is reached from. When it names none (`automatic`), or one
-    that isn't listed (a gateway group), or the request was refused, the only
-    interface with a gateway is the way out, and with several nothing is
-    guessed."""
+_DEFAULTS = (("ipv4", "0.0.0.0/0", "defaultgw4", "gateway"),
+             ("ipv6", "::/0", "defaultgw6", "gatewayv6"))
+
+
+def _default_routes(conn: sqlite3.Connection, device: str, default: Any,
+                    gateways: list[dict] | None, uplinks: list[dict] | None,
+                    port_of: Callable[[dict], str | None]) -> list[dict]:
+    """The way out for each IP version, which the maps draw the internet at.
+    pfrest has no routing table, so this is the default gateway that pfSense
+    names, on the interface it is on. When it names none (`automatic`), or one
+    that isn't listed (a gateway group), the only interface with a gateway is
+    the way out, and with several nothing is guessed. A tunnel is no way out.
+
+    `gateways` and `uplinks` are None when their request was refused, and
+    `default` is then no dict. What was refused counts only if it decides: with
+    one interface to choose, that is the way out, and otherwise the stored
+    route of that IP version stays."""
     out = []
-    for proto, setting, hop in (("ipv4", "defaultgw4", "gateway"),
-                                ("ipv6", "defaultgw6", "gatewayv6")):
+    for proto, dest, setting, hop in _DEFAULTS:
         name = default.get(setting) if isinstance(default, dict) else None
+        known = uplinks is not None and name is not None
+        found = [u for u in uplinks or [] if u[hop]]
         if name == "-":     # "None" in pfSense
-            continue
-        found = [u for u in uplinks if u[hop]]
-        source = next((g["srcip"] for g in gateways
-                       if name and g.get("name") == name and g.get("srcip")), None)
-        if source:
-            found = [u for u in found if u["name"] == port_of(source)]
+            found = []
+        elif name:
+            known = known and gateways is not None
+            if gw := next((g for g in gateways or [] if g.get("name") == name), None):
+                found = [u for u in found if u["name"] == port_of(gw)]
         if len(found) == 1:
             out.append({"device": device, "destination": "default", "proto": proto,
                         "gateway": found[0][hop], "interface": found[0]["name"]})
+        elif not known:
+            out += [{"device": device, "destination": "default", "proto": proto,
+                     "gateway": r[0], "interface": r[1]} for r in conn.execute(
+                         "SELECT gateway, interface FROM routes WHERE source = ? "
+                         "AND destination = ? AND proto = ? LIMIT 1", (NAME, dest, proto))]
     return out
 
 
-def _documented(conn: sqlite3.Connection) -> set[str]:
-    """The networks that another configured source has, such as IPAM. A
-    firewall's network outranks IPAM's (db.save_subnets), so saving one of
-    these would replace the name that someone gave it, and hold on to its old
-    VLAN."""
-    configured = db.saved_configured_sources(conn)
-    return {r[0] for r in conn.execute(
-                "SELECT cidr, source FROM subnets UNION "
-                "SELECT subnet_cidr, source FROM ipam_addresses WHERE subnet_cidr IS NOT NULL")
-            if r[1] != NAME and (configured is None or r[1] in configured)}
+def _next_hops(routes: list[dict], default: Any, gateways: list[dict],
+               port_of: Callable[[dict], str | None]) -> dict[str, str]:
+    """The address of each default gateway, by its name. pfrest gives only the
+    address that a gateway monitors, which can be any host on the internet, and
+    the Routed map finds a route's gateway by its address."""
+    out = {}
+    for r in routes:
+        setting = next(d[2] for d in _DEFAULTS if d[0] == r["proto"])
+        name = default.get(setting) if isinstance(default, dict) else None
+        here = [g for g in gateways if g.get("name") and port_of(g) == r["interface"]
+                and (":" in str(g.get("srcip"))) == (r["proto"] == "ipv6")]
+        here = [g for g in here if g["name"] == name] or here
+        if len(here) == 1 and r["gateway"]:
+            out[here[0]["name"]] = r["gateway"]
+    return out
 
 
 def _save_clients(conn: sqlite3.Connection, statics: list[tuple], leases: list[tuple],
@@ -334,7 +358,7 @@ class PfsenseCollector:
         with limits.poll_client(settings, NAME, timeout=20) as client:
             iface_status_raw = get("api/v2/status/interfaces") or []
             iface_cfg = get("api/v2/interfaces") or []
-            gw_status = get("api/v2/status/gateways") or []
+            gw_status = get("api/v2/status/gateways")
             dhcp_servers = get("api/v2/services/dhcp_servers") or []
             version = get("api/v2/system/version", optional=True)
             hostname = get("api/v2/system/hostname", optional=True)
@@ -348,6 +372,7 @@ class PfsenseCollector:
         # answer that isn't a list must not reach those deletes (#207)
         iface_cfg = listing(iface_cfg, "api/v2/interfaces", notes)
         gw_raw = gw_status   # any shape: the payload diagnoses a change
+        gw_known = isinstance(gw_status, list)
         gw_status = listing(gw_status, "api/v2/status/gateways", notes)
 
         iface_cfg, gw_status = _dicts(iface_cfg), _dicts(gw_status)
@@ -363,6 +388,7 @@ class PfsenseCollector:
                     iface_status[key] = i
         # the firewall's own addresses, and the interface each one is on
         own: dict[str, str] = {}
+        own_ports: set[tuple[str, str]] = set()
         for iface in iface_cfg:
             iface_id = iface.get("if") or iface.get("id")
             live = iface_status.get(iface_id) or iface_status.get(iface.get("id")) or {}
@@ -370,12 +396,27 @@ class PfsenseCollector:
                 for field in ("ipaddr", "ipaddrv6", "linklocal"):
                     if iface_id and _is_ip(row.get(field)):
                         own.setdefault(_bare(row[field]), iface_id)
+                        own_ports.add((_bare(row[field]), iface_id))
 
         def port_of(address: Any) -> str | None:
             """The interface that has this address of the firewall. Several can
             have one link-local address, which then names its own (%igc0)."""
             zone = str(address or "").partition("%")[2]
             return zone if zone in own.values() else own.get(_bare(address))
+
+        def gateway_port(gw: dict) -> str | None:
+            """pfrest names no interface here, but srcip is that one's address."""
+            return gw.get("interface") or gw.get("friendlyiface") or port_of(gw.get("srcip"))
+
+        def is_own(address: Any, gw: dict) -> bool:
+            """Whether this is the firewall's own address. A router next to it
+            can have the link-local address that it has on another interface."""
+            zone, bare = str(address or "").partition("%")[2], _bare(address)
+            if not bare:
+                return False
+            return bare == _bare(gw.get("srcip")) or (
+                (bare, zone) in own_ports if zone else
+                bare in own and not ipaddress.ip_address(bare).is_link_local)
 
         # the write phase: no network I/O from here on
         from ..normalize import host_device_name
@@ -401,11 +442,10 @@ class PfsenseCollector:
             db.save_raw(conn, source=NAME, endpoint="status/interfaces",
                         payload=iface_status_raw)
 
-        # Collect tunnel interface ids so we can skip their gateways too
-        tunnel_iface_ids: set[str] = set()
         vlan_rows: list[tuple] = []
         networks: list[dict] = []
         uplinks: list[dict] = []
+        wg_ports: set[str] = set()
 
         n_ifaces = 0
         for iface in iface_cfg:
@@ -413,7 +453,8 @@ class PfsenseCollector:
             if not iface_id:
                 continue
             if _is_tunnel(iface_id, iface.get("type")):
-                tunnel_iface_ids.add(iface_id)
+                if str(iface.get("type")).lower() == "wireguard":
+                    wg_ports.add(iface_id)
                 continue
             live = iface_status.get(iface_id) or iface_status.get(iface.get("id")) or {}
 
@@ -484,12 +525,11 @@ class PfsenseCollector:
         db.save_port_vlans(conn, source=NAME, rows=vlan_rows if iface_cfg else None)
         # its networks, so that the Routed map has them without IPAM. Only the
         # live status has every address, so without it the last ones stay
-        documented = _documented(conn)
-        db.save_subnets(conn, source=NAME, rows=(
-            [n for n in networks if n["cidr"] not in documented]
-            if iface_cfg and iface_status else None))
-        db.save_routes(conn, source=NAME, rows=_default_routes(
-            dev_name, default_gw, gw_status, uplinks, port_of) or None)
+        db.save_subnets(conn, source=NAME,
+                        rows=networks if iface_cfg and iface_status else None)
+        routes = _default_routes(conn, dev_name, default_gw, gw_status if gw_known else None,
+                                 uplinks if iface_cfg and iface_status else None, gateway_port)
+        db.save_routes(conn, source=NAME, rows=routes)
         db.drop_tunnel_ports(conn, source=NAME, device=dev_name, prefixes=_TUNNEL_PREFIXES)
 
         # Gateway health — fetched first, pruned only on a real listing:
@@ -497,52 +537,40 @@ class PfsenseCollector:
         # gateways table for a full poll cycle.
         if gw_raw:
             db.save_raw(conn, source=NAME, endpoint="status/gateways", payload=gw_raw)
-        # VPN gateways don't belong in the WAN gateway table, but their
-        # monitor status is tunnel health (#42). pfrest's status of a
-        # WireGuard tunnel only says that its interface is on, so the
-        # gateway is the liveness signal; OpenVPN/IPsec have real status endpoints below, so
-        # their gateways are just skipped (no duplicate tunnel rows).
+        # Every gateway counts, a tunnel's too, as on OPNsense. pfrest's
+        # status of a WireGuard tunnel only says that its interface is on, so
+        # that one's gateway is also the tunnel's health (#42). OpenVPN and
+        # IPsec have real status endpoints below.
+        hops = _next_hops(routes, default_gw, gw_status, gateway_port)
         wg_rows: list[dict] = []
         gateways: list[dict] = []
         for gw in gw_status:
             gw_name = gw.get("name")
             if not gw_name:
                 continue
-            # pfrest names no interface here, but srcip is that one's address
-            gw_iface = (gw.get("interface") or gw.get("friendlyiface")
-                        or port_of(gw.get("srcip")) or "")
-            is_vpn_gw = (gw_iface in tunnel_iface_ids or _is_tunnel(gw_iface)
-                         or (gw_name.upper().endswith(("_VPNV4", "_VPNV6", "_VPN", "_GW"))
-                             and any(kw in gw_name.upper()
-                                     for kw in ("VPN", "WG", "TUN", "OVPN"))))
-            if is_vpn_gw:
-                if "WG" in gw_name.upper() or gw_iface.lower().startswith(("wg", "tun_wg")):
-                    # without a far end to monitor, pfSense gives its own address
-                    peer = gw.get("monitorip")
-                    if not _is_ip(peer) or _bare(peer) in {*own, _bare(gw.get("srcip"))}:
-                        peer = None
-                    status = _gateway_status(gw)
-                    wg_rows.append({
-                        "name": gw_name,
-                        "peer": peer,
-                        "interface": gw_iface or None,
-                        "status": "down" if status == db.GATEWAY_FORCED_DOWN else status,
-                        "detail": (f"loss {gw['loss']}"
-                                   if gw.get("loss") not in (None, "", 0, "0.0%", "0%")
-                                   else None),
-                    })
-                continue
-            status = _gateway_status(gw)
-            # pfSense writes "none" when it has no address for an unmonitored
-            # gateway; srcip, the firewall's own, wouldn't be the gateway's
-            address = gw.get("monitorip") or gw.get("srcip")
-            if address == "none":
-                address = None
+            watched = gw.get("monitorip")
+            own_watched = _is_ip(watched) and is_own(watched, gw)
+            # without a far end to monitor, pfSense gives its own address,
+            # and "none" when it has none: neither is the gateway's
+            far = watched if _is_ip(watched) and not own_watched else None
+            status = _gateway_status(gw, own_watched)
+            read = {} if status == db.GATEWAY_UNMONITORED else gw
             gateways.append({
-                "name": gw_name, "address": address, "status": status,
-                "loss": gw.get("loss"),
+                "name": gw_name, "address": hops.get(gw_name) or far, "status": status,
+                "loss": read.get("loss"),
                 # delay is latency; stddev is jitter, only a fallback
-                "delay": gw.get("delay") if gw.get("delay") is not None else gw.get("stddev")})
+                "delay": (read.get("delay") if read.get("delay") is not None
+                          else read.get("stddev"))})
+            port = gateway_port(gw)
+            if (port in wg_ports or port.lower().startswith(("wg", "tun_wg"))) if port else (
+                    "WG" in gw_name.upper()
+                    and gw_name.upper().endswith(("_VPNV4", "_VPNV6", "_VPN", "_GW"))):
+                wg_rows.append({
+                    "name": gw_name, "peer": far, "interface": port,
+                    "status": "down" if status == db.GATEWAY_FORCED_DOWN else status,
+                    "detail": (f"loss {read['loss']}"
+                               if read.get("loss") not in (None, "", 0, "0.0%", "0%")
+                               else None)})
         db.save_gateways(conn, source=NAME, rows=gateways if gw_status else None)
 
         # VPN tunnels (#42): each type's rows land only when its own

@@ -869,7 +869,7 @@ class PfResponse:
 
 class PfClient:
     """Sanitized pfrest v2 shapes: one physical WAN, one VLAN sub-interface,
-    one OpenVPN tunnel (skipped), gateways incl. a VPN one (skipped) and an
+    one OpenVPN tunnel (skipped), gateways incl. a VPN one and an
     'unknown' one (passed through), and a DHCP static map. Class-level so a
     test can shrink the interface list between polls."""
 
@@ -959,7 +959,7 @@ def test_pfsense_poll_maps_the_model(conn, clean_env, monkeypatch):
 
     gws = {r["name"]: r["status"] for r in
            conn.execute("SELECT * FROM gateways WHERE source='pfsense'")}
-    assert gws == {"WAN_DHCP": "up", "WAN6_DHCP6": "unknown"}  # VPN gw skipped
+    assert gws == {"WAN_DHCP": "up", "WAN6_DHCP6": "unknown", "HOME_VPNV4": "not monitored"}
 
     ep = conn.execute("SELECT * FROM endpoints WHERE mac='02:d3:00:00:99:10'").fetchone()
     assert ep["ip"] == "192.0.2.40" and ep["hostname"] == "printer"
@@ -3006,14 +3006,14 @@ def test_pfsense_failed_calls_keep_last_good_rows(conn, clean_env, monkeypatch):
     s = _pf_settings(clean_env)
     PfsenseCollector().collect(s, conn)
     assert conn.execute("SELECT COUNT(*) FROM gateways WHERE source='pfsense'"
-                        ).fetchone()[0] == 2
+                        ).fetchone()[0] == 3
     assert conn.execute("SELECT COUNT(*) FROM port_vlans WHERE device='fw2'"
                         ).fetchone()[0] == 1
     monkeypatch.setattr(PfClient, "fail_gateways", True)
     monkeypatch.setattr(PfClient, "interfaces", [])   # 200 with empty body
     PfsenseCollector().collect(s, conn)
     assert conn.execute("SELECT COUNT(*) FROM gateways WHERE source='pfsense'"
-                        ).fetchone()[0] == 2
+                        ).fetchone()[0] == 3
     assert conn.execute("SELECT COUNT(*) FROM port_vlans WHERE device='fw2'"
                         ).fetchone()[0] == 1
 
@@ -4292,8 +4292,8 @@ class _PfClientVpn(PfClient):
 
 def test_pfsense_vpn_gateways_and_status_become_tunnels(conn, clean_env, monkeypatch):
     """The WireGuard gateway (pfrest's WG status says only that the
-    interface is on) becomes tunnel health instead of being dropped; OpenVPN/IPsec come from their
-    status endpoints; VPN gateways still stay out of the gateways table."""
+    interface is on) is also tunnel health; OpenVPN/IPsec come from their
+    status endpoints. Every VPN gateway is a gateway too."""
     from patchbay.collectors.pfsense import PfsenseCollector
     monkeypatch.setattr(httpx, "Client", _PfClientVpn)
     PfsenseCollector().collect(_pf_settings(clean_env), conn)
@@ -4304,8 +4304,8 @@ def test_pfsense_vpn_gateways_and_status_become_tunnels(conn, clean_env, monkeyp
     assert rows[("openvpn", "site-a")]["detail"] == "2 clients"
     assert rows[("ipsec", "con1")]["status"] == "up"
     gw_names = {r[0] for r in conn.execute("SELECT name FROM gateways")}
-    assert "WG_HOME_VPNV4" not in gw_names and "HOME_VPNV4" not in gw_names
-    assert "WAN_DHCP" in gw_names
+    assert gw_names == {"WAN_DHCP", "WG_HOME_VPNV4", "HOME_VPNV4"}
+    assert ("wireguard", "HOME_VPNV4") not in rows
 
 
 def test_pfsense_absent_vpn_status_endpoints_keep_rows(conn, clean_env, monkeypatch):
@@ -6091,7 +6091,7 @@ def test_pfsense_non_list_answer_keeps_gateways_and_port_vlans(conn, clean_env,
     monkeypatch.setattr(PfClient, "get", get)
     summary = PfsenseCollector().collect(s, conn)
     assert conn.execute("SELECT COUNT(*) FROM gateways WHERE source='pfsense'"
-                        ).fetchone()[0] == 2
+                        ).fetchone()[0] == 3
     assert conn.execute("SELECT COUNT(*) FROM port_vlans WHERE device='fw2'"
                         ).fetchone()[0] == 1
     assert conn.execute("SELECT COUNT(*) FROM tunnels WHERE type='wireguard'"
