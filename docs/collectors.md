@@ -151,7 +151,7 @@ needs an upgrade.
 | 2 | `kind`, `title`, and `contract_version` ([#641](https://github.com/dsmorgan/patchbay/issues/641)), [`db.save_passthroughs`](#pass-throughs) ([#642](https://github.com/dsmorgan/patchbay/issues/642)), and a [helper](#writing-into-the-model) for everything else that a collector stores ([#643](https://github.com/dsmorgan/patchbay/issues/643)) |
 | 3 | `settings_fields`, `settings.values_for`, and `test_connection` ([#644](https://github.com/dsmorgan/patchbay/issues/644)) |
 | 4 | `db.load_state` and `db.save_state`. Requires `settings_fields`, and checks numbers and statuses ([#717](https://github.com/dsmorgan/patchbay/issues/717)) |
-| 5 | [`db.save_links`](#replacing-your-links), and [`db.retire_interfaces`](#replacing-the-ports-that-you-report) without a `prefix` ([#766](https://github.com/dsmorgan/patchbay/issues/766)) |
+| 5 | [`db.save_links`](#replacing-your-links), for the links under your own name, and [`db.retire_interfaces`](#replacing-the-ports-that-you-report) without a `prefix` ([#766](https://github.com/dsmorgan/patchbay/issues/766)) |
 
 A version 4 plugin needs no change. Set `contract_version = 5` if your plugin uses
 something that version 5 adds, so that an older patchbay says that it needs an upgrade.
@@ -232,7 +232,7 @@ These upsert by natural key, so repeated polls converge:
 |---|---|---|
 | `db.upsert_device(conn, name=…, source=…, **fields)` | name | returns device id; `None` fields mean "no opinion" and never overwrite. patchbay sets `last_seen` itself |
 | `db.upsert_interface(conn, device_id=…, name=…, **fields)` | (device, name) | speeds in bps; use `""` (not `None`) to clear a text field. An `up` port's `speed_bps`, if it can be a link's rate (`ports.link_rate`), also sets `last_speed_bps`, which a down port keeps. Pass `last_speed_bps` for a down port only when your source reports the speed it ran at: it fills only a gap, and what patchbay saw wins. Pass `rated_speed_bps` when the port's name states its class (`ports.rated_speed`), `0` to clear it |
-| `db.upsert_link(conn, a_device=…, a_interface=…, b_device=…, b_interface=…, source=…)` | whole row | stored direction-normalized; `"?"` = unknown port. It only adds: a link that you stop writing ages out. To remove it at once, use [`db.save_links`](#replacing-your-links) |
+| `db.upsert_link(conn, a_device=…, a_interface=…, b_device=…, b_interface=…, source=…)` | whole row | stored direction-normalized; `"?"` = unknown port. It only adds: a link that you stop writing ages out. To remove one under your own name at once, use [`db.save_links`](#replacing-your-links) |
 | `db.upsert_endpoint(conn, mac=…, source=…, **fields)` | mac | MAC lowercased; `None` fields never overwrite; a `hostname` you pass replaces a name IPAM lent, and IPAM stops refreshing it |
 | `db.upsert_vm(conn, name=…, source=…, host=…, status=…, **fields)` | name | a VM on `host`; returns `None` when the VM is another source's device; see [VMs](#vms-their-adapters-and-their-vlans) |
 | `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip, hostname), …])` | (mac, ip, kind, source) | one call per listing; `hostname` is optional; see [Address sightings](#address-sightings) |
@@ -322,7 +322,7 @@ so pass the full list on every poll, in one call:
 | `db.save_subnets(conn, source=…, rows=…)` | dict: `cidr`; optional `description`, `vlan` | the networks you know. The source whose [kind](#what-kind-of-source-it-is) ranks higher owns a shared one, and yours then only fills in what it leaves out |
 | `db.save_ipam_addresses(conn, source=…, rows=…)` | dict: `ip`; optional `hostname`, `mac`, `subnet`, `description`, `state` | an address manager's records, which drift compares with the network. `state` is `offline`, `used`, `reserved`, or `dhcp`. An `ipam` source's record of an address wins over any other source's, and is then the whole record: yours fills in nothing. See [DHCP and DNS servers](#dhcp-and-dns-servers) |
 | `db.save_passthroughs(conn, source=…, rows=…)` | `(device, interface, device, interface)` | the two ports of gear that no switch can see; see [Pass-throughs](#pass-throughs) |
-| `db.save_links(conn, source=…, rows=…, lldp=…, unread=…)` | `(device, interface, device, interface)` | your cables; see [Replacing your links](#replacing-your-links) |
+| `db.save_links(conn, source=…, rows=…, unread=…)` | `(device, interface, device, interface)` | the links under your own name; see [Replacing your links](#replacing-your-links) |
 
 These remove what your source no longer lists. `keep` is what it lists now:
 
@@ -343,44 +343,43 @@ for port in ports:
 db.retire_interfaces(conn, source=NAME, device="host1", keep=ports)
 ```
 
+Write the ports first, then call it once for each device, with all of its ports. A
+name in `keep` that isn't a stored port of the device raises `ValueError`.
+
 patchbay stores the list. A port goes, with your links on it, only when all of these
 are true:
 
-- It was in `keep` at your earlier call for this device, and isn't now. So another
-  source's ports stay, and so does a port that you wrote and never listed.
-- No source other than LibreNMS wrote it since that call. If another source has a port
-  of the same name, the port stays while that source reports it.
-- LibreNMS doesn't report it.
+- It was in `keep` at your earlier call for this device, and isn't now. So a port that
+  you wrote and never listed stays, as does a port from before your first call.
+- No source other than LibreNMS wrote it since that call.
+- LibreNMS doesn't report it. If LibreNMS does, the port stays until LibreNMS stops
+  listing it too, and then goes as any port does that LibreNMS drops: after about a
+  day of polls, unless a cable that patchbay watches ends on it.
 
-Call it after you write the ports, once for each device, with all of its ports. A port
-that you write after the call counts as written since, and stays. Ports from before
-your first call stay too.
+patchbay can't tell who else has a port of the same name. A shared port can go if the
+other source wasn't polled since your last call. It comes back at that source's next
+good poll.
 
 #### Replacing your links
 
-`db.save_links` takes every link that you report, as `(device, interface, device,
-interface)`, the two ends in either order, with `"?"` for an unknown port. A link that
-you leave out goes at once, and doesn't wait to age out:
+`db.save_links` takes every link that you report under your own name, as `(device,
+interface, device, interface)`, the two ends in either order, with `"?"` for an unknown
+port. A link that you leave out goes at once, and doesn't wait to age out:
 
 ```python
 db.save_links(conn, source=NAME, rows=[("adapter-a", "eth0", "sw1", "1/0/5")])
 ```
 
-`lldp` says which of your links the call replaces. Call it once for each kind that you
-report, and pass the full list of that kind:
+It replaces every link under your name, also those that you wrote with
+`db.upsert_link`, and no other source's.
 
-| Call | Stored as | What `rows` replaces |
-|---|---|---|
-| without `lldp` | your name | every link under your name, also those that you wrote with `db.upsert_link` |
-| `lldp=True`, for [what a device itself says](#link-source-tiers) | `lldp` | only the links that you listed with `lldp=True` at an earlier call |
-
-Several sources write `lldp` links, so yours never replaces another's. A link that you
-listed and now leave out stays if something wrote it again since your last call: another
-source still reports it, and it ages out if that stops. An `lldp` link that you wrote
-with `db.upsert_link` and never listed ages out too.
+It doesn't take `lldp` links, which [several sources share](#link-source-tiers). Write
+each with `db.upsert_link(…, source="lldp")`. One that you stop writing ages out after
+2 hours, as the built-in collectors' do.
 
 If you ask each device apart, pass `unread`, the devices that didn't answer. A link with
-an end on one of them stays.
+an end on one of them isn't removed by this call. It still ages out after 2 hours if no
+later call lists it, unless a device on it is down.
 
 `None` changes nothing, and `[]` says that you have no links. Call it after
 `db.retire_devices`.
@@ -672,7 +671,7 @@ write by where your source learns of a cable:
 
 | Your source | Write | Tier |
 |---|---|---|
-| asks the device itself for its LLDP or CDP neighbors, whatever your kind | `source="lldp"`, or `db.save_links(…, lldp=True)` | device |
+| asks the device itself for its LLDP or CDP neighbors, whatever your kind | `source="lldp"` | device |
 | is a controller that relays what its devices discovered | `source=<your name>`, kind `controller` | controller |
 | knows its own cables, as a powerline or media-bridge manager does | `source=<your name>`, kind `cable` | cable |
 | passes on a neighbor advertisement that comes and goes, as a hypervisor does for its NICs | `source=<your name>`, kind `hypervisor` | hint |
