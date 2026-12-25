@@ -157,7 +157,7 @@
       <p role="group" aria-labelledby="offer-{{ loop.index }}">{% for k in o.kinds %}<button type="button" class="go" data-do="add" data-kind="{{ k.name }}" aria-label="Add {{ k.title }}">{{ k.title }}</button> {% endfor %}</p></div>
     {% endfor %}</div>
     <noscript><style>.offer button { display: none; }</style><p class="help">Adding a source takes JavaScript.</p></noscript>
-    {% elif sources.kinds %}
+    {% elif sources.kinds and not in_setup %}{# setup has nothing to offer once each type is set up #}
     <button type="button" class="go" data-do="add">Add a source</button>
     {% endif %}
     {# what the editor's Type of source menu lists: every type, set up or not (#750) #}

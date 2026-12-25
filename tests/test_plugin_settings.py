@@ -1148,6 +1148,9 @@ def test_a_plugins_entry_is_readable_once_patchbay_builds_it_in(
     row = re.search(rf'<tr class="row" id="row-{NAME}".*?</tr>', page, re.S)[0]
     assert "tenant: red" in row
     assert "settings not in use patchbay has this source built in now" in words(row)
+    # the type's menu says what to do about it (#750)
+    assert (f'<option value="{NAME}" data-note="This version of patchbay supports one Example IPAM. '
+            'Delete the settings that are saved for it, and then add it.">') in page
     # the plugin's row goes first, and then the built-in source can be added
     assert save(client, address="fw1.example.net", key="k").status_code in (400, 409)
     rid = re.search(r'data-id="([^"]*)"', row)[1]

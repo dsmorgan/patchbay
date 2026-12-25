@@ -672,9 +672,10 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     unlisted = {} if owned or held or blocked or "sources" in doc else {
         SOURCES[n].title: why for n, why in src.from_env(env)[2].items()
         if src.complete(n, vars(settings))}
-    # a managed engine holds its source's place, so the page offers no second one
-    here = {r["name"] for r in rows} | {m.source for m in settings.managed
-                                           if m.state == "polled"}
+    # a managed engine holds its source's place, also while it starts (#755), so the page
+    # offers no second one
+    stacks = run | {m.source for m in settings.managed if m.starting}
+    here = {r["name"] for r in rows} | stacks
     found = found_plugins()
     fresh = attention.source_freshness(conn, settings)
     failed = failed_polls(conn, settings, set(all_collectors()) - set(SOURCES))
@@ -725,7 +726,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         if not k["here"]:
             continue
         name, row = k["name"], by_name.get(k["name"])
-        if name in run:
+        if name in stacks:
             k["note"] = stack_runs(name)
         elif row and row["editable"]:
             k["note"] = one_only(name)

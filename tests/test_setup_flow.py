@@ -966,3 +966,18 @@ def test_a_certificate_refusal_names_the_choices_with_the_ca_file_first():
     said = source_check.explain("opnsense", e, "OPNsense")
     assert said.index("on, with a CA file") < said.index("off: accept any certificate")
     assert "Check the address and the port" in source_check._late()
+
+
+@pytest.mark.parametrize("link,held", [(None, True), ("not JSON", False)])
+def test_a_starting_engine_takes_no_source_of_yours(client, stack, link, held):
+    """#755: one that is still starting is the stack's too. One whose link file
+    can't be read may be one that you are replacing."""
+    (stack.link / managed.MONITOR_FILE).unlink()
+    if link:
+        (stack.link / managed.MONITOR_FILE).write_text(link)
+    page = client.get("/settings/sources").text
+    assert ('<option value="librenms" data-note="The stack already runs LibreNMS, so there is '
+            'nothing to add.">' in page) is held
+    r = client.post("/settings/source", headers=SAME, json={"source": "librenms", "id": None, "inputs": {
+        "address": "https://librenms.example.net", "token": "FAKE-t", "verify": ""}})
+    assert (r.status_code, "The stack already runs LibreNMS" in r.text) == ((400, True) if held else (200, False))
