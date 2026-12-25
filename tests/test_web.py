@@ -4025,7 +4025,7 @@ def test_gateway_status_reads_the_same_on_cloud_and_overview(
     cloud = next(n for n in g["nodes"] if n["name"] == "Fiber")
     assert cloud["status"] == state
     html = client.get("/").text
-    card = _re.search(r'<span class="dot (\w+)" title="[^"]*"></span>WAN_GW</div>', html)
+    card = _re.search(r'<span class="dot (\w+)" title="[^"]*"></span>WAN_GW</span>', html)
     assert card and card.group(1) == state
 
 
@@ -4040,19 +4040,21 @@ def test_overview_says_a_gateway_isnt_monitored(clean_env, tmp_path, client):
     c.commit(); c.close()
     cards = _cards(client.get("/").text)
     assert cards == {
-        "WAN_GW": ("unmonitored", ["192.0.2.254", "not monitored"]),
-        "WAN2_GW": ("down", ["?", "offline"])}
+        "WAN_GW": ("unmonitored", "192.0.2.254 · not monitored", None),
+        "WAN2_GW": ("down", "? · offline", None)}
 
 
 def _cards(html):
-    """The Gateways section: {name: (dot, the lines under the name)}."""
+    """The Gateways section: {name: (dot, the second line, the device)}."""
     out = {}
     for card in html.split('<div class="card gateway">')[1:]:
         card = card.split('<div class="card ')[0].split("<h2")[0]
-        dot, name = _re.search(r'<span class="dot (\w+)" title="[^"]*"></span>([^<]+)</div>',
+        dot, name = _re.search(r'<span class="dot (\w+)" title="[^"]*"></span>([^<]+)</span>',
                                card).groups()
-        out[name] = (dot, [" ".join(_re.sub(r"<[^>]+>", "", m).split()) for m in _re.findall(
-            r'<div class="sub[^"]*"[^>]*>(.*?)</div>', card, _re.S)])
+        on = _re.search(r'<span class="on">on <a href="/device/[^"]+">([^<]+)</a>', card)
+        line = _re.search(r'<div class="sub"[^>]*>(.*?)</div>', card, _re.S).group(1)
+        line = _re.sub(r'<span class="sr">.*?</span>', "", line)
+        out[name] = (dot, " ".join(_re.sub(r"<[^>]+>", "", line).split()), on and on.group(1))
     return out
 
 
@@ -4079,11 +4081,15 @@ def test_the_gateways_section_and_the_rail_count_the_same(clean_env, tmp_path, c
     assert html.index('<h2 id="gateways">Gateways</h2>') < html.index("<h2>Fabric")
     assert 'class="stat" title="WAN' not in html
     cards = _cards(html)
-    assert cards["WAN_GW"] == ("up", ["192.0.2.254", "8.1 ms delay · 0.0 % loss", "on fw1"])
-    assert cards["WAN2_GW"] == ("down", ["198.51.100.254", "offline", "on fw1"])
+    assert cards["WAN_GW"] == ("up", "192.0.2.254 · 8.1 ms · 0.0 % loss", "fw1")
+    assert cards["WAN2_GW"] == ("down", "198.51.100.254 · offline", "fw1")
     assert list(cards) == ["WAN2_GW", "VPN_GW", "WAN_GW"]
-    assert cards["VPN_GW"] == ("unmonitored", ["203.0.113.254", "not monitored", "on fw1"])
-    assert '<a href="/device/fw1">fw1</a></div>' in html
+    assert cards["VPN_GW"] == ("unmonitored", "203.0.113.254 · not monitored", "fw1")
+    assert '<span class="sr"> delay</span>' in html
+    nav = html[html.index('<nav class="rail"'):]
+    at = [nav.index(x) for x in ('href="/#gateways"', 'class="rail-totals" href="/"',
+                                 'class="rail-totals vm"')]
+    assert at == sorted(at)                 # the gateways come first
     for page in (html, client.get("/vlans").text):       # the rail is on every page
         text, markup = _rail(page)["/#gateways"]
         assert text == "3 gateways 1 up 1 down 1 not monitored"
@@ -4099,9 +4105,9 @@ def test_a_gateway_with_bare_numbers_or_another_status(clean_env, tmp_path, clie
               ("B_GW", None, "Packetloss", "12.0 %", "9.0 ms"), ("C_GW", None, "up")).close()
     html = client.get("/").text
     cards = _cards(html)
-    assert cards["A_GW"][1][1] == "12.3 ms delay · 0.0 % loss"
-    assert cards["B_GW"] == ("unknown", ["?", "packetloss · 9.0 ms delay · 12.0 % loss", "on fw1"])
-    assert cards["C_GW"][1][1] == "up"
+    assert cards["A_GW"][1] == "? · 12.3 ms · 0.0 % loss"
+    assert cards["B_GW"] == ("unknown", "? · packetloss · 9.0 ms · 12.0 % loss", "fw1")
+    assert cards["C_GW"][1] == "? · up"
     assert _rail(html)["/#gateways"][0] == "3 gateways 2 up 0 down 1 other"
     assert _worst(html)["/#gateways"] == ("stale", 1)
 
@@ -4180,8 +4186,9 @@ def test_a_lossy_gateway_is_amber_everywhere(clean_env, tmp_path, client):
                      ("C_GW", None, "not monitored"), ("D_GW", None, "Offline"))
     html = client.get("/").text
     assert list(_cards(html)) == ["D_GW", "B_GW", "C_GW", "A_GW"]
-    assert _cards(html)["B_GW"] == (
-        "unknown", ["?", "loss over 5 % · 9 ms delay · 12.0 % loss", "on fw1"])
+    assert _cards(html)["B_GW"] == ("unknown", "? · 9 ms · 12.0 % loss", "fw1")
+    assert ('<span class="reading over" title="loss over the 5 % threshold">12.0 % loss'
+            '<span class="sr">, over the 5 % threshold</span>') in html
     assert _rail(html)["/#gateways"][0] == "4 gateways 1 up 1 down 1 not monitored 1 other"
     items = attention_items(conn, load_settings())[0]
     assert {i["href"] for i in items if i["category"] == "gateway"} == {"/#gateways"}
