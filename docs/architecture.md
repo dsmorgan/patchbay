@@ -92,7 +92,8 @@ The routed view answers "what is on which network" from the same evidence, ranke
 how much each source can actually know:
 
 - **A device's own interfaces** place it: an interface address is a leg on that
-  address's network; a firewall's addresses make it *route* those networks. A guest
+  address's network; a firewall's or router's addresses make it *route* those
+  networks ([which addresses](collectors.md#interface-addresses)). A guest
   VM's NIC seen by ARP with an address, or its port group VLAN, places it too —
   routers only ever from their own interface addresses, so a firewall VM's
   unaddressed vNIC routes nothing.

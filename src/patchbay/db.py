@@ -2146,6 +2146,61 @@ def upsert_device(conn: sqlite3.Connection, *, name: str, source: str, **fields:
 # the collector whose ports upsert_interface tracks apart (#485)
 LIBRENMS = "librenms"
 
+# app_state (#758): the addresses that LibreNMS wrote on ports, as
+# {its device name: {port: {"ip": ..., "ip6": ...}}}. Any other stored address
+# is from a source that reports the device's addresses itself, which wins
+LIBRENMS_ADDRESSES = "librenms_addresses"
+
+
+def librenms_addresses(conn: sqlite3.Connection) -> dict[str, dict]:
+    try:
+        record = json.loads(get_state(conn, LIBRENMS_ADDRESSES) or "{}")
+    except ValueError:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def address_owners(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
+    """Two sets of stored device names (#758): those whose ports hold an
+    address from another source than LibreNMS, and those whose every address
+    LibreNMS wrote."""
+    record = librenms_addresses(conn)
+    wrote: set[tuple[str, str, str, str]] = set()
+    if record:
+        names = _namer(conn)
+        wrote = {(dev, port, column, address)
+                 for name, ports in record.items() for dev in names(name)
+                 for port, columns in ports.items()
+                 for column, address in columns.items()}
+    theirs: set[str] = set()
+    ours: set[str] = set()
+    for r in conn.execute(
+            "SELECT d.name, i.name, i.ip, i.ip6 FROM interfaces i "
+            "JOIN devices d ON d.id = i.device_id "
+            "WHERE i.ip IS NOT NULL OR i.ip6 IS NOT NULL"):
+        for column, address in (("ip", r[2]), ("ip6", r[3])):
+            if address:
+                (ours if (r[0], r[1], column, address) in wrote else theirs).add(r[0])
+    return theirs, ours - theirs
+
+
+def _claim_addresses(conn: sqlite3.Connection, device_id: int, port: str,
+                     columns: Iterable[str]) -> None:
+    """Another source wrote these address columns of a port, so LibreNMS's
+    record of them ends, even when the address is the same (#758)."""
+    record = librenms_addresses(conn)
+    if not record:
+        return
+    row = conn.execute("SELECT name FROM devices WHERE id = ?", (device_id,)).fetchone()
+    names = _namer(conn)
+    changed = False
+    for name, ports in record.items():
+        if port in ports and row is not None and row[0] in names(name):
+            for column in columns:
+                changed |= ports[port].pop(column, None) is not None
+    if changed:
+        set_state(conn, LIBRENMS_ADDRESSES, json.dumps(record))
+
 
 def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
                      source: str | None = None, reports_rates: bool = False,
@@ -2214,6 +2269,8 @@ def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
         f"ON CONFLICT(device_id, name) DO UPDATE SET {updates}",
         vals,
     )
+    if source != LIBRENMS and (claimed := [c for c in ("ip", "ip6") if c in fields]):
+        _claim_addresses(conn, device_id, name, claimed)
 
 
 def upsert_link(conn: sqlite3.Connection, *, a_device: str, a_interface: str,

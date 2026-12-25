@@ -268,7 +268,7 @@ text, and a text with a unit raise `TypeError`.
 | `last_change` | number: epoch seconds. A time that is far out of range, such as one in nanoseconds, raises `ValueError` |
 | `ifindex` | number: SNMP's index of the port |
 | `mac`, `description` | text |
-| `ip`, `ip6` | an address, with or without a prefix |
+| `ip`, `ip6` | an address, with or without a prefix. It wins over the one that LibreNMS lists: see [Interface addresses](#interface-addresses) |
 
 If your source reports current rates, pass `reports_rates=True`. A rate of `None` then
 clears the stored one. Without it, `None` keeps the last rate.
@@ -466,6 +466,33 @@ wired host.
 Someone can [choose a device's role](configuration.md#device-roles), and that wins over
 every source's. Your collector keeps writing the role that it knows: patchbay lays the
 choice over it after each merge.
+
+### Interface addresses
+
+The **Routed** map connects a router or firewall to the networks that it has an
+interface address on. OPNsense and pfSense report their own addresses. For every
+other router, such as VyOS, MikroTik, or EdgeOS, patchbay reads the list that
+LibreNMS keeps, with one request for each poll:
+
+- Only devices with the role `router` or `firewall` get addresses. A switch, access
+  point, or host doesn't, so it isn't drawn as a router, and a container bridge
+  such as `docker0` stays off the map.
+- If another source reports addresses for a device, patchbay stores none from
+  LibreNMS for that device.
+- A port holds one IPv4 and one IPv6 address. Of several, patchbay picks one on a
+  network that it already knows, and the lowest of those. It doesn't draw the
+  other networks of that port.
+- Loopback and link-local addresses, `/32`, and `/128` are left out, and so are
+  ports named like a container or VM bridge (`docker0`, `br-` and 12 hex digits,
+  `podman`, `cni`, `virbr`, `veth`).
+- The addresses don't add networks. A router connects only to networks that
+  patchbay knows from another source, such as IPAM or a firewall.
+- Being on a network doesn't make a router its gateway. On a network that a source's
+  own firewall has an address on, that firewall stays the gateway.
+- LibreNMS reads addresses when it discovers a device, every 6 hours by default, so
+  a change shows up after that.
+- If the request fails, or LibreNMS lists no address at all, the last addresses
+  stay.
 
 ### Port roles
 
