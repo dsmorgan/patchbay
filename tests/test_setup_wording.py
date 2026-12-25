@@ -89,7 +89,7 @@ def test_add_it_again_keeps_the_hostname_or_address_that_you_changed(client, sta
     v3_credential(client, level="noAuthNoPriv")
     says_nothing(monkeypatch, stack)
     r = add(client, back="", **{**DEVICE, "snmp": "core"})
-    r = send_form(client, r.text, "/settings/devices/remove")
+    r = client.post("/settings/devices/remove", headers=SAME, data={"name": DEVICE["name"], "again": "yes"})
     stack.nothing = False
     r = send_form(client, r.text, "/settings/devices/remove")
     kept = forms(r.text, "/settings/devices/credential")[0].fields
@@ -109,7 +109,7 @@ def test_add_it_again_still_asks_before_credentials_go_to_the_internet(client, s
     v3_credential(client, level="noAuthNoPriv")
     says_nothing(monkeypatch, stack)
     r = add(client, back="", **{**DEVICE, "snmp": "core"})
-    r = send_form(client, r.text, "/settings/devices/remove")
+    r = client.post("/settings/devices/remove", headers=SAME, data={"name": DEVICE["name"], "again": "yes"})
     stack.nothing = False
     r = send_form(client, r.text, "/settings/devices/remove")
     r = send_form(client, r.text, "/settings/devices/credential", add_host="8.8.8.8",
@@ -152,7 +152,7 @@ def test_a_refused_credential_beside_add_it_again_keeps_the_pick(client, stack, 
     v3_credential(client, level="noAuthNoPriv")
     says_nothing(monkeypatch, stack)
     r = add(client, back="", **{**DEVICE, "snmp": "core"})
-    r = send_form(client, r.text, "/settings/devices/remove")
+    r = client.post("/settings/devices/remove", headers=SAME, data={"name": DEVICE["name"], "again": "yes"})
     stack.nothing = False
     r = send_form(client, r.text, "/settings/devices/remove")
     kept = forms(r.text, "/settings/devices/credential")[0].fields

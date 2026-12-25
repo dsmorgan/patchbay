@@ -36,7 +36,14 @@ can give it to the device again after you add it.</p>{% endif %}
   {% endfor %}
 </table>
 {% endif %}
-{% if typed and login_for %}
+{% if editing %}
+{% from "_device_edit_form.html" import edit_form with context %}
+<section class="set">
+  <p class="help">What you picked and typed is still here, except passwords.</p>
+  {{ edit_form(editing, logins.by_device.get(editing.name), dv, logins, typed, false, retype) }}
+  <datalist id="oxidized-models-dev">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
+</section>
+{% elif typed and login_for %}
 {% from "_login_pick.html" import login_pick with context %}
 <section class="set">
   <p class="help">What you typed is still here, except passwords.</p>
@@ -68,5 +75,6 @@ can give it to the device again after you add it.</p>{% endif %}
 {% endif %}
 </div>
 {% include "_settings_style.html" %}
+{% if editing %}{% include "_device_edit_script.html" %}{% endif %}
 {% if typed %}{% include "_login_pick_script.html" %}{% endif %}
 {% endblock %}

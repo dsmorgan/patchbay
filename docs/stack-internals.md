@@ -438,7 +438,8 @@ change script gets the bytes that the engine checked, never the path. A link,
 a pipe, or another user's file in its place is removed, and so is a request
 that fails a check, which ends as failed when its nonce can be read. The engine's state files are in the `link` volume
 beside `monitor.json`, with its owner and mode. One file holds a secret:
-`monitor-snmp.json`, the new secret of an SNMP credential, from patchbay's
+`monitor-snmp.json`, the new secret of an SNMP credential, or the secret of the
+credential that a device gets, from patchbay's
 write until the engine has said how the change ended; then the engine removes
 it, and patchbay does too when it records the end. The engine applies an SNMP request only when it is at most 15
 minutes old; an older one, as a copy of an old request would be, ends as
@@ -449,7 +450,7 @@ layout, with the same rules as the link file.
 |---|---|---|
 | `requests/monitor-token.json`, `requests/monitor-db-password.json` | patchbay, on **Ops** | `format` (1), `rotate` (the file's name without `.json`), `nonce` (32 lowercase hex digits, new for each request), `requested` (UTC time) |
 | `requests/monitor-token-ack.json` | patchbay's poller | `format` (1), `token_id` (the token in the link file that a poll used), `acknowledged` (UTC time) |
-| `requests/monitor-snmp.json` | patchbay, on **Settings** | `format` (1), `rotate` (`monitor-snmp`), `nonce`, `requested`, `credential` (the SNMP credential's name), `devices` (the names of the devices that use it), `snmp`: `version` (`v2c` or `v3`), and for v2c `community`; for v3 `user`, `level`, and the `auth_protocol`, `auth_password`, `privacy_protocol`, and `privacy_password` that its level uses |
+| `requests/monitor-snmp.json` | patchbay, on **Settings** | `format` (1), `rotate` (`monitor-snmp`), `nonce`, `requested`, `credential` (the SNMP credential's name), `devices` (the names of the devices that use it), `snmp`: `version` (`v2c` or `v3`), and for v2c `community`; for v3 `user`, `level`, and the `auth_protocol`, `auth_password`, `privacy_protocol`, and `privacy_password` that its level uses. To give one device another credential (#748), `assign` replaces `snmp`, with the same keys, and `devices` has that one device. An engine from before #748 refuses such a request as one it can't read, and changes nothing |
 | `link/monitor-token-state.json`, `link/monitor-db-password-state.json`, `link/monitor-snmp-state.json` | the engine | `format` (1), `rotate`, `nonce` (the request's), `state` (`in-progress`, `waiting`, `done`, or `failed`), `reason` (text, for a failed or waiting one, and for an SNMP change, what it changed; it names devices, never a secret), `at` (UTC time), and for the token, `token_id` (the new token's id) |
 | `link/monitor-db-state.json` | the engine, at a start | `format` (1), `state` (`refused`: the database refuses the password in `engine-secrets`), `at` (UTC time). The next start that signs in removes it |
 

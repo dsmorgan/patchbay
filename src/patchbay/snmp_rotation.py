@@ -3,10 +3,11 @@ another credential for one device (#748).
 
 The monitoring engine's API changes a device's SNMP credential without a check
 that the device answers with it, one device at a time, and removing and adding
-a device deletes its history. So patchbay asks the engine's own script, as for the rotations on **Ops** (#353): a signed-in
-session on **Settings** enters the new secret, and patchbay writes a request
-to the requests volume (rotation.write_snmp) with the credential's name, the
-devices that use it, and the secret. The engine (images/monitor/setup.sh and
+a device deletes its history. So patchbay asks the engine's own script, as
+for the rotations on **Ops** (#353): a signed-in session on **Settings**
+enters the new secret, and patchbay writes a request to the requests volume
+(rotation.write_snmp) with the credential's name, the devices that use it,
+and the secret. The engine (images/monitor/setup.sh and
 rotate-snmp.php) checks each device over SNMP with the new secret, changes it
 for all of them through LibreNMS's own models only when every one answers,
 says how it went in its state file, and removes the request.

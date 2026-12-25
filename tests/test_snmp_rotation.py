@@ -429,7 +429,7 @@ def test_a_credential_whose_change_waits_cant_be_removed(engine, signed_in, answ
     assert r.status_code == 200
     r = signed_in.post("/settings/devices/credential/remove", data={"name": "switches"},
                        headers=SAME)
-    assert r.status_code == 409 and "is changing the secret" in r.text
+    assert r.status_code == 409 and "is still changing the secret" in r.text
 
 
 def test_a_secret_saved_after_the_credential_changed_isnt_saved(engine, signed_in, answers):

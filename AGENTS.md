@@ -151,7 +151,8 @@ connection could read again. Never delete a `-journal` file.
   page and the poll (#682): the one place that maps the engine's errors, by class, never
   by their text. The engine tries a changed line again by itself (`listing` in
   images/config-backup/hostkeys.rb): never from how a run went, or a refused login would loop.
-- `devices.py` — the managed monitoring engine's device list (#354, ADR-0007):
+- `devices.py` — the managed monitoring engine's device list (#354, ADR-0007;
+  **Edit** saves through `/settings/devices/edit` in `web.py`, credential first, #748):
   the add and the removal from **Settings**, which take a signed-in session,
   and the poll's restore step (`poll._restore`), which adds again each device
   that the engine lacks. Only those import it (`tests/test_read_only.py`).
@@ -173,7 +174,9 @@ connection could read again. Never delete a `-journal` file.
   (#415): the request (through `rotation.write_snmp`, the one request file
   with a secret), the wait for the engine's state file, and the save, only
   after the engine says done for the nonce that patchbay waits for
-  (`settings_store.save_rotated_snmp`). The engine's side is
+  (`settings_store.save_rotated_snmp`). Another credential for one device
+  (#748, `ask_device`) takes the same path, one change at a time across both:
+  the request says `assign` in place of `snmp`, which an older engine refuses. The engine's side is
   `images/monitor/setup.sh` (`rotate-snmp`) and `rotate-snmp.php`.
 - `adopt.py` — adoption (#359): the devices that the monitoring engine has
   and patchbay's list doesn't, from the stored LibreNMS list and a fresh read

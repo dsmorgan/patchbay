@@ -1,0 +1,42 @@
+{# A device's Edit form (#748), on Settings > Devices and on the page of a refused save: its SNMP
+   credential, its config backup login and model, and its note. The `was_` inputs say what the form
+   showed, so a save applies only what someone changed. Without a managed monitoring engine, only
+   the login is there, with its own route. d: a row of devices.page. b: its cell of
+   login_view.devices_column, or none. t: what a refused save held. cancel: the row to close.
+   give: the login to start with for a device that has none, from Give it a login. #}
+{% from "_field_error.html" import bad, why as fwhy %}
+{% from "_login_pick.html" import login_pick with context %}
+{% macro edit_form(d, b, dv, logins, t={}, cancel=true, retype=false, give="") %}
+{% set login = b.login if b else "" %}
+{% set model = b.model if b else logins.suggested.get(d.name, "") if logins.suggested else "" %}
+<form method="post" action="/settings/devices/{{ 'edit' if dv.editable else 'login' }}" class="devform edbox" autocomplete="off"{{ " data-checks" if dv.editable }}>
+  <fieldset class="f"><legend>{{ "" if dv.editable else "Config backup for " }}{{ d.name }}</legend>
+  <input type="hidden" name="device" value="{{ d.name }}">
+  {% if dv.editable %}
+  {% if d.snmp %}
+  {% set pick = t.snmp or d.snmp %}
+  <input type="hidden" name="was_snmp" value="{{ d.snmp }}">
+  <div class="ins"><label class="in">SNMP credential <select name="snmp"{{ bad(t, "snmp") }}>
+    {% for c in dv.credentials %}<option value="{{ c.name }}"{{ " selected" if c.name == pick }}{{ " disabled" if c.name not in dv.usable and c.name != d.snmp }}>{{ c.text }}{{ ": no saved secret" if c.name not in dv.usable }}</option>
+    {% endfor %}</select></label></div>{{ fwhy(t, "snmp") }}
+  {% if d.public %}<label class="check"><input type="checkbox" name="confirm_snmp" value="{{ d.address }}"{{ bad(t, "confirm_snmp") }}> Send another SNMP credential to <span class="mono">{{ d.address }}</span>, an address on the internet</label>{{ fwhy(t, "confirm_snmp") }}{% endif %}
+  <p class="hint">If you pick another one, the monitoring engine first checks that the device answers with it, which
+    can take a minute. If it doesn't, nothing in this form is saved. The device keeps its graphs and history.</p>
+  <p class="hint" role="status" data-checking hidden>The monitoring engine is checking {{ d.name }} with the SNMP credential that you picked.</p>
+  {% else %}<p class="hint">Not monitored: it has no SNMP credential.</p>{% endif %}
+  <input type="hidden" name="was_note" value="{{ d.note }}">
+  <input type="hidden" name="was_login" value="{{ login }}">
+  <input type="hidden" name="was_model" value="{{ model }}">
+  {% endif %}
+  {{ login_pick(logins, logins.boxes.get(d.name, {}), t.login if t else login or give, t.model if t else model, "oxidized-models-dev", t, d.name) }}
+  {% if not b and model %}<p class="hint">patchbay filled in the model from the system that the monitoring engine found. Change it if it is wrong.</p>{% endif %}
+  {% if b %}<p class="hint">Taking the login away keeps the device's backup history on Configs.</p>{% endif %}
+  {% if retype %}<p class="hint said no">Enter the password again. patchbay never sends a password back to the page.</p>{% endif %}
+  {% if dv.editable %}
+  <div class="ins"><label class="in">Note <input name="note" value="{{ t.note if t else d.note }}"{{ bad(t, "note") }}></label></div>{{ fwhy(t, "note") }}
+  {% endif %}
+  <p class="foot"><button type="submit" class="go">Save</button>
+    {% if cancel %}<a class="lk" href="{{ settings_url('devices') }}#device-{{ d.name }}" data-cancel="device-{{ d.name }}-edit">Cancel</a>{% endif %}</p>
+  </fieldset>
+</form>
+{% endmacro %}

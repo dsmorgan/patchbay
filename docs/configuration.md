@@ -1109,12 +1109,11 @@ then outlives the engine: a new host gets its devices back from a backup.
   also an error such as the one for an SNMPv3 level that is too low. When a device
   gives no system name, no description, and no type, patchbay keeps it, and says so
   where you added it and on **Settings** under **Devices**, with the likely cause: the
-  level, or what the user or the community may read. A device's credential never
-  changes, so add one with the right level first, and then select **Delete it and add it
-  again**. patchbay asks before it deletes, and then shows the add form with the name and
-  the address filled in, and the credential that it had. You can add another credential
-  there too. The device loses its config backup login, which stays saved: give it to the
-  device again. If you correct the access on the device instead, the message goes
+  level, or what the user or the community may read. If no saved credential has the
+  right level, add one. Then select **Edit** on the device and pick it. In setup, which
+  has no **Edit**, select **Delete it and add it again**: patchbay asks before it
+  deletes, and then shows the add form with the name, the address, and the credential
+  that it had filled in. If you correct the access on the device instead, the message goes
   away after the engine's next discovery, up to about an hour later. A few devices give no more: you can leave those.
 - **Two devices with one system name** (#695): the engine refuses a second device that
   gives the same system name (SNMP `sysName`), as two new switches with their factory
@@ -1140,6 +1139,24 @@ then outlives the engine: a new host gets its devices back from a backup.
   file don't ask: your file names each address. A 6to4, Teredo, or NAT64 address
   counts as one, because it can lead to any IPv4 address. `100.64.0.0/10`, which
   carriers and VPNs use inside their own networks, counts as private.
+- **Edit** (#748) on a device's row changes its SNMP credential, its config backup
+  login and model, and its note in one form. patchbay applies only what you changed.
+  - **Another SNMP credential:** the engine first checks that the device answers with
+    it, and only then changes the device, which keeps its graphs, event log, and alert
+    history. The two credentials can have different versions. Devices that
+    share the old credential keep it.
+  - **If the device doesn't answer,** nothing changes, the login and the note
+    included. The page gives the engine's reason and keeps what you picked. The
+    device must answer also while its polling is paused.
+  - **The check** usually takes a few seconds. If it takes longer than about two minutes,
+    the page says so: patchbay finishes the credential change by itself, and
+    **Settings** shows how it ended. The login and the note aren't
+    saved then, so save them again after that.
+  - **One change runs at a time,** counting **Change secret**. While one runs, you can't
+    delete the credential that the device is getting. If you delete the device, its
+    change is dropped.
+  - **An engine image from an older release** refuses the change, and the page says to
+    update the whole stack.
 - **Deleting** a device asks first, because the engine deletes its graphs, ports,
   event log, and alert history with it. patchbay then deletes it from the engine and
   from its list, with its config backup login and the
@@ -1193,9 +1210,9 @@ SNMP**: check that SNMP is on, that the community, or the user, level, and
 passwords, match, and that the device's SNMP access list allows the patchbay
 host. For any other refusal, the page shows the engine's own words.
 
-The scope is add, delete, pause, and credentials. Everything else about a device
-stays in the engine. A device is never edited: to change its address or its credential,
-delete it and add it again. A credential's version, user, level, and protocols
+The scope is add, edit, delete, pause, and credentials. Everything else about a device
+stays in the engine. A device's name and address never change: to change one, delete the
+device and add it again, which deletes its graphs and history. A credential's version, user, level, and protocols
 never change: to change those, add a new credential. One that devices use can't be
 deleted. `patchbay settings import` doesn't change the secret of a credential that
 devices use: use **Change secret**. Devices that you added in the engine yourself

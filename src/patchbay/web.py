@@ -4307,8 +4307,8 @@ def devices_credential_remove(request: Request, _: None = Depends(_device_editor
             raise settings_store.DevicesRefused(
                 f"Devices use it: {', '.join(users)}. Delete them first.")
         # read again under the write lock: a change asked for since counts
-        if _snmp_busy() == name:
-            raise settings_store.DevicesRefused(SNMP_BUSY.format(name=name))
+        if why := _snmp_waits(name):
+            raise settings_store.DevicesRefused(why)
         return {**doc, "snmp_credentials": [e for e in have if e["name"] != name]}
 
     if why := _device_change(request, edit):
@@ -4332,6 +4332,19 @@ def _snmp_busy() -> str | None:
         raise HTTPException(409, "patchbay can't read its settings. Try again.")
     finally:
         conn.close()
+
+
+def _snmp_waits(name: str) -> str | None:
+    """Why the SNMP credential `name` can't change or go now: the engine is
+    changing its secret, or giving it to a device (#748). None when it can."""
+    conn = _conn()
+    try:
+        p = snmp_rotation.pending(conn)
+    except sqlite3.Error:
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    finally:
+        conn.close()
+    return snmp_rotation.wait_text(p) if p and p["credential"] == name else None
 
 
 def _snmp_page(request: Request, status: int = 200, back: str | None = None, **view) -> Response:
@@ -4456,6 +4469,8 @@ def _unused_secret(request: Request, name: str, given: dict[str, str],
     def edit(doc: dict) -> dict:
         if why := _secret_changed(name, was):
             raise settings_store.DevicesRefused(f"{why} Try again.")
+        if why := _snmp_waits(name):
+            raise settings_store.DevicesRefused(why)
         if not any(e["name"] == name for e in doc.get("snmp_credentials", ())):
             raise settings_store.DevicesRefused("That SNMP credential is gone.")
         if snmp_rotation.users(doc, name):
@@ -4852,8 +4867,8 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
     """Remove a device from the monitoring engine, and then from patchbay's
     list. Without `confirmed`, the answer is the confirmation, which says
     what the engine deletes with it. With `again` (#695), the add form follows,
-    with the device's name and address: a device's SNMP credential never
-    changes, so that is how one with the wrong credential is corrected."""
+    with the device's name and address, which is how setup corrects a wrong
+    credential. On Settings, Edit does (#748)."""
     settings = _device_settings()
     name, again, back = f.get("name", ""), f.get("again") == "yes", _back(f.get("next"))
     conn = _conn()
@@ -4892,6 +4907,13 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
             return _device_page(request, 502, heading="Device not deleted", back=back,
                                 error=f"Nothing was deleted. {e}")
         why = _device_change(request, edit)
+        conn = _conn()
+        try:        # a change of its credential that the engine still checks (#748)
+            snmp_rotation.forget_device(conn, name)
+        except sqlite3.Error:       # it ends as unsaved or failed at a poll
+            logging.getLogger(__name__).warning("devices: a change of %s waits still", name)
+        finally:
+            conn.close()
     if why:
         return _device_page(request, 409, heading="Device deleted from the engine only", back=back,
                             error=f"The monitoring engine deleted {name}, but patchbay couldn't "
@@ -5022,6 +5044,170 @@ def _device_login_change(request: Request, name: str, edit, heading: str,
         return refused(e.status_code, e.detail)
     _write_backup_files()
     return _see(f"{back}?saved=login#logins") if back else _devices_back(name, said)
+
+
+# what Edit (#748) holds beside the login's fields. `was_` is what the form showed
+EDIT_FIELDS = ("snmp", "note", *LOGIN_FIELDS)
+
+
+@app.post("/settings/devices/edit")
+def devices_edit(request: Request, _: None = Depends(_device_editor),
+                 f: dict[str, str] = Depends(_device_form)):
+    """Change a device's SNMP credential, its config backup login and model,
+    and its note, in one form (#748). Only what differs from what the form
+    showed counts, so another tab's change to the rest stays. Everything is
+    checked first. Then the monitoring engine gets the credential, if that
+    changed, through its own script, which checks that the device answers
+    (snmp_rotation.ask_device); this waits for its answer, and saves the rest
+    only after a yes. An answer that comes later is recorded by the poll, and
+    then the page has said that the rest isn't saved."""
+    from . import login_view
+
+    _device_settings()
+    name, env = f.get("device", ""), environment()
+    conn = _conn()
+    try:
+        db.init(conn)
+        stored = settings_store.read(conn)
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    finally:
+        conn.close()
+    doc = stored.doc
+    device = next((d for d in doc.get("devices", ()) if d["name"] == name), None)
+    if device is None:
+        return _device_page(request, 409, heading="Device not saved",
+                            error="Nothing was saved. That device isn't on the list anymore.")
+
+    def changed(*fields: str) -> bool:
+        return any(k in f and f[k] != f.get(f"was_{k}", "") for k in fields)
+
+    snmp, note = f.get("snmp", ""), f.get("note", "")
+    new_snmp = changed("snmp") and snmp != device.get("snmp")
+    new_note = changed("note") and note != device.get("note", "")
+    typed_login = changed("login", "model") and bool(f.get("login") or f.get("was_login")) or any(
+        f.get(k) for k in ("password", "enable", "confirm_public"))
+
+    def refused(status: int, error: str, at: str = "", heading: str = "Device not saved") -> Response:
+        # what nobody changed shows as it is now, not as it was when the form opened
+        shown = _refill(f, EDIT_FIELDS)
+        row = next((d for d in shown.get("dv", {}).get("devices", ()) if d["name"] == name), None)
+        if row is None:
+            return _device_page(request, status, heading=heading, error=error)
+        typed, now = shown["typed"], shown["logins"]["by_device"].get(name) or {}
+        if not changed("snmp"):
+            typed["snmp"] = row.get("snmp", "")
+        if not changed("note"):
+            typed["note"] = row.get("note", "")
+        if not typed_login:
+            typed |= {"login": now.get("login", ""), "model": now.get("model") or typed["model"]}
+        if at:
+            typed |= {"at": at, "why": error}
+        return _device_page(request, status, heading=heading, error=error, editing=row, **shown)
+
+    if new_snmp and "snmp" not in device:
+        return refused(409, "Nothing was saved. The monitoring engine doesn't monitor that device, "
+                            "since it has no SNMP credential.")
+    if new_snmp and name_lookup.public(device["address"]) and (
+            f.get("confirm_snmp") != device["address"]):
+        return refused(409, f"Nothing was saved. {device['address']} is an address on the internet, "
+                            "and the SNMP credential goes to it. If it is your device, select the "
+                            "box, and save again.", "confirm_snmp")
+    if new_note:
+        try:
+            settings_store.check_entry("devices", {**device, "note": note} if note else device)
+        except ValueError as e:
+            return refused(400, f"Nothing was saved. The device's {e}.", "note")
+
+    def with_login(doc: dict, saved) -> tuple[dict, dict]:
+        """`doc` with what the form says of the login. Nothing changes for a
+        login that nobody touched, but one that waits for its password: a save
+        with no other change is the yes that its form asks for."""
+        mine = next((e for e in doc.get("device_logins", ()) if e["device"] == name), {})
+        as_shown = (mine.get("login", ""), mine.get("model", "")) == (
+            f.get("was_login", ""), f.get("was_model", ""))
+        if "login" not in f or not typed_login and (new_snmp or new_note or not mine or not as_shown):
+            return doc, {}
+        return login_view.give(doc, saved, name, f, Vault(env))
+
+    checked = _confirmed_public(with_login, f.get("confirm_public", "").split())
+    try:        # what the save checks again, before the engine is asked
+        new, entered = checked(doc, stored.login_secrets)
+    except settings_view.Refused as e:
+        return refused(409 if e.stale else 400, str(e),
+                       _login_field(e.detail["errors"], name, f))
+    except KeyProblem as e:
+        return refused(409, f"Nothing was saved. patchbay can't read the login's saved password. {e}")
+    new_login = bool(entered) or new.get("device_logins", []) != doc.get("device_logins", [])
+    if not (new_snmp or new_note or new_login):
+        return _devices_back(name, "edit=same")
+
+    if new_snmp:
+        rest = " Your other changes on this form aren't saved." if new_note or new_login else ""
+        conn = _conn()
+        try:
+            nonce = snmp_rotation.ask_device(conn, env, _author(request, load_settings(
+                read_db=False)), name, snmp, f.get("was_snmp", ""))
+            ended = snmp_rotation.wait(conn, nonce)
+        except snmp_rotation.Refused as e:
+            return refused(409, f"Nothing was saved. {e}", "snmp")
+        except rotation.Unavailable:
+            return refused(409, "Nothing was saved. patchbay can't reach the monitoring engine's "
+                                "requests folder, or the engine hasn't written its link file.")
+        except OSError as e:
+            return refused(503, "Nothing was saved. patchbay couldn't write the request: "
+                                f"{e.strerror or type(e).__name__}.")
+        except sqlite3.Error:
+            raise HTTPException(503, db.BUSY_TEXT)
+        finally:
+            conn.close()
+        if ended is None:
+            return refused(202, f"The monitoring engine is still checking {name} with the SNMP "
+                                f"credential {snmp}. If the device answers, patchbay saves the "
+                                "credential at the next poll at the latest, and Settings > Devices "
+                                f"shows how it ended.{rest}" + (" Save them again after that."
+                                                                if rest else ""),
+                           heading="Check under way")
+        if ended["state"] == "failed":
+            return refused(409, f"Nothing was saved. {ended['reason']}", "snmp")
+        if ended["state"] != "done":
+            return refused(409, f"{ended['reason']}{rest}", "snmp",
+                           heading="SNMP credential changed in the engine only")
+
+    if new_note or new_login:
+        def edit(doc: dict, saved) -> tuple[dict, dict]:
+            if not any(d["name"] == name for d in doc.get("devices", ())):
+                raise settings_store.DevicesRefused("That device isn't on the list anymore.")
+            doc, entered = checked(doc, saved)
+            if new_note:
+                doc = {**doc, "devices": [
+                    {k: v for k, v in d.items() if k != "note"} | ({"note": note} if note else {})
+                    if d["name"] == name else d for d in doc["devices"]]}
+            return doc, entered
+
+        why, at, status = None, "", 409
+        try:
+            with _saving_settings() as (conn, env):
+                settings_store.change_devices_logins(
+                    conn, env, _author(request, load_settings(read_db=False)), edit)
+        except settings_store.DevicesRefused as e:
+            why = str(e)
+        except settings_view.Refused as e:
+            why, at = _why_unsaved(str(e)), _login_field(e.detail["errors"], name, f)
+        except HTTPException as e:
+            why, status = _why_unsaved(str(e.detail)), e.status_code
+        except sqlite3.OperationalError as e:
+            if not new_snmp or not _is_busy(e):
+                raise
+            why, status = "patchbay's database was busy. Try again.", 503
+        if why:
+            return refused(status, (
+                f"{name} has the SNMP credential {snmp} now. Your other changes aren't saved. "
+                if new_snmp else "Nothing was saved. ") + why, at,
+                heading="Only the SNMP credential was saved" if new_snmp else "Device not saved")
+        if new_login:
+            _write_backup_files()
+    return _devices_back(name, "edit=saved" + ("&snmp=changed" if new_snmp else ""))
 
 
 @app.post("/settings/devices/backup")

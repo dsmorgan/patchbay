@@ -37,7 +37,9 @@ patchbay writes its own database, key file, backups, and snapshots freely.
   patchbay's to write),
   and it never writes to the engine's git repository, which it only reads.
 - **A request volume:** rotation requests, token acknowledgments, and the
-  change of an SNMP credential's secret for the devices that use it, which
+  change of an SNMP credential's secret for the devices that use it, or of
+  one device's credential
+  ([#748](https://github.com/dsmorgan/patchbay/issues/748)), which
   the engine's script makes through LibreNMS's own models, so no container
   needs the engine's database password.
 - **Setup by the image:** a managed engine's startup script may create its
@@ -75,7 +77,8 @@ becomes the managed engine, and **Ops** says so. Device sections on
   SNMP credential in its database, and the config backup engine reads the
   login from a file that patchbay writes, readable only by the two
   containers that mount that volume. A kept copy of a hand-written config
-  gets the same protection. A new SNMP secret for devices in use passes
+  gets the same protection. A new SNMP secret for devices in use, or the
+  secret of another credential for a device, passes
   through one request file in the request volume (mode 600), which the
   engine removes once it has changed the secret there or refused to
   ([#415](https://github.com/dsmorgan/patchbay/issues/415)); patchbay keeps
