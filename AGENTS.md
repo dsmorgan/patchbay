@@ -374,8 +374,10 @@ connection could read again. Never delete a `-journal` file.
   encrypts it. Nothing shows the plugin's own text without escaping, or its exceptions' at all.
 - **Config backup logins** (#356, ADR-0007): a login's password is in
   `login_secrets`, encrypted for the devices and addresses it was saved for
-  (`settings_store.login_targets`); taking a device away narrows it, and
-  anything new needs the password again. `config_backup.py` is the one module
+  (`settings_store.login_targets`); taking a device away narrows it. A form that gives
+  a login a device, or a new name, encrypts it again without asking (#746, `Typed.gives`
+  and `saved_as`). An import never does, and a device that waits gets it only from its own
+  form (`seen`, the address that the form showed) or with a new password. `config_backup.py` is the one module
   that writes the managed engine's folder (`/run/patchbay/configs`), only
   for a managed, polled engine, and only over files that start with its mark;
   `login_view.py` is the Settings section. A password that newly goes to an internet

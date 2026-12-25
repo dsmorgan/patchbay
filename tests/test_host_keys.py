@@ -1669,25 +1669,20 @@ def test_the_page_refuses_an_enable_password_that_cant_go_anywhere():
         login_view.save(doc, {}, _post(enable_env="PATCHBAY_SECRET"))
 
 
-def test_new_devices_need_the_enable_password_again(conn, env, engine):
+def test_new_devices_and_a_new_name_keep_the_enable_password(conn, env, engine):
     _with_enable(conn, env)
     stored = st.read(conn)
     rid = login_view.login_id(stored.doc, stored.login_secrets, "switches")
-    form = _post(old="switches", rid=rid, device=["sw1", "sw2", "sw3"], **{"model.sw3": "ios"})
-    with pytest.raises(Refused, match="Enable password: enter it again too"):
-        login_view.save(stored.doc, stored.login_secrets, form, st.Vault(env))
-    new, entered = login_view.save(stored.doc, stored.login_secrets,
-                                   {**form, "enable": [ENABLE]}, st.Vault(env))
-    assert isinstance(entered["switches"], st.Typed)
-
-
-def test_a_renamed_login_needs_the_enable_password_again(conn, env, engine):
-    _with_enable(conn, env)
-    stored = st.read(conn)
-    rid = login_view.login_id(stored.doc, stored.login_secrets, "switches")
-    form = _post(old="switches", rid=rid, name="renamed")
-    with pytest.raises(Refused, match="Enable password: enter it again too: a login with a new name"):
-        login_view.save(stored.doc, stored.login_secrets, form, st.Vault(env))
+    form = _post(old="switches", rid=rid, name="renamed", password="", device=["sw1", "sw2", "sw3"],
+                 **{"model.sw3": "ios"})
+    changes = st.change_logins(conn, env, "operator", lambda doc, saved: login_view.save(
+        doc, saved, form, st.Vault(env)))
+    assert [str(c) for c in changes if c.setting == st.LOGIN_SECRET] == [
+        "~ logins: login renamed: password and enable password kept from the login switches",
+        "~ logins: login renamed: password and enable password given to sw3 at 192.0.2.12"]
+    was_for, *secret = st.open_login_all(st.Vault(env), "renamed",
+                                         st.read(conn).login_secrets["renamed"][0])
+    assert [t[0] for t in was_for] == ["sw1", "sw2", "sw3"] and secret == [SECRET, ENABLE]
 
 
 def test_an_enable_password_alone_needs_a_readable_saved_password(conn, env, engine, monkeypatch):

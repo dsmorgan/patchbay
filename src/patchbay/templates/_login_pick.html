@@ -4,8 +4,9 @@
    login that the form first shows, and a refused save shows the form again with the picked one's.
    L: login_view.page. boxes: what to say and ask for each login. picked: a login's name, L.new,
    or "" for none. t: what was typed before a refused save, and `focus`, the field to start in.
-   own: the form's device, when it is on the list. A password that is entered here can go to other
-   devices of the login too, so each one on the internet has its box (login_view.confirm_public). #}
+   own: the form's device, when it is on the list. The form posts the address that it shows for it
+   (`seen`), and the login's password goes to no other one. A password that is entered here goes to
+   the login's other devices too, so each one on the internet has its box (login_view.confirm_public). #}
 {% from "_field_error.html" import bad, why as fwhy %}
 {# how to choose a model, where patchbay suggests none (#699) #}
 {% macro model_hint() %}<p class="hint">The model names the device's software, such as <span class="mono">ios</span> or <span class="mono">procurve</span>. Pick it from the list, or find it in
@@ -15,13 +16,15 @@
 {% macro privileged_note(models) %}{% if "netgear" in models or "tplink" in models %}<p class="hint">With <span class="mono">netgear</span> or <span class="mono">tplink</span>, the login must sign in straight at a prompt that ends in <span class="mono">#</span>. If it doesn't, set an enable password on the switch and on the login. Otherwise the backup can look fine and hold only an error message.</p>{% endif %}{% endmacro %}
 {% macro login_pick(L, boxes, picked, model, list, t={}, own="") %}
 {% set now = boxes.get(picked, {}) %}
-{% set asks = ("name password optional" if picked == L.new else now.asks or "").split(" ") %}
+{% set new = "name password" ~ (" to:" ~ own if own) %}
+{% set asks = (new if picked == L.new else now.asks or "").split(" ") %}
 {% macro box(what) %}data-for="{{ what }}"{% if not (what.split(" ") | select("in", asks) | list) %} hidden{% endif %}{% endmacro %}
 {% macro off(what) %}{% if not (what.split(" ") | select("in", asks) | list) %} disabled{% endif %}{% endmacro %}
+{% if own %}<input type="hidden" name="seen" value="{{ L.devices | selectattr("name", "equalto", own) | map(attribute="address") | first | default("") }}">{% endif %}
 <div class="ins">
   <label class="in">Login <select name="login" data-pick>
     {% for r in L.rows %}<option value="{{ r.name }}" data-says="{{ boxes.get(r.name, {}).says }}" data-asks="{{ boxes.get(r.name, {}).asks }}" data-href="{{ settings_url('logins') }}?edit={{ r.id }}#login-{{ loop.index }}-edit"{{ " selected" if r.name == picked }}>{{ r.name }}</option>
-    {% endfor %}<option value="{{ L.new }}" data-asks="name password optional"{{ " selected" if picked == L.new }}>New login...</option>
+    {% endfor %}<option value="{{ L.new }}" data-asks="{{ new }}"{{ " selected" if picked == L.new }}>New login...</option>
     <option value=""{{ " selected" if not picked }}>none: no config backup</option></select></label>
   <label class="in">Oxidized model <input name="model" list="{{ list }}" spellcheck="false" placeholder="e.g. ios" value="{{ model }}"{{ bad(t, "model") }}></label>
 </div>{{ fwhy(t, "model") }}
@@ -34,12 +37,11 @@
 </div>{{ fwhy(t, "login_name", "login_user") }}
 <div class="ins" {{ box("password") }}>
   <label class="in">Password <input type="password" name="password" autocomplete="new-password" spellcheck="false"{{ off("password") }}{{ " autofocus" if t.focus == "password" }}{{ bad(t, "password") }}></label>
-  <label class="in" {{ box("enable optional") }}><span>Enable password<span {{ box("optional") }}> (optional)</span></span>
-    <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ off("enable optional") }}{{ bad(t, "enable") }}></label>
+  <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ off("password") }}{{ bad(t, "enable") }}></label>
 </div>{{ fwhy(t, "password", "enable") }}
 {% set all = (boxes.values() | map(attribute="asks") | join(" ")).split(" ") %}
 {% for name, address in L.ask_public | dictsort if name == own or "to:" ~ name in all %}
-{% set what = "password" if name == own else "to:" ~ name %}
+{% set what = "to:" ~ name %}
 <label class="check" {{ box(what) }}><input type="checkbox" name="confirm_public" value="{{ address }}"{{ " checked" if address in (t.confirm_public or "").split() }}{{ off(what) }}> Send the password to {{ name }} at <span class="mono">{{ address }}</span>, an address on the internet</label>
 {% endfor %}
 {% endmacro %}

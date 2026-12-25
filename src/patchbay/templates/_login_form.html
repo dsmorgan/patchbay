@@ -28,20 +28,18 @@
   {% elif brief %}
   </div>{{ fwhy(r, "password") }}
   <input type="hidden" name="password_env" value="{{ r.env }}"><input type="hidden" name="enable_env" value="{{ r.enable_env }}">
-  {% if r.saved %}<p class="hint">A saved password is never shown. Leave this empty to keep it. If you
-    rename the login, enter it again.</p>{% endif %}
+  {% if r.saved %}<p class="hint">A saved password is never shown. Leave this empty to keep it.</p>{% endif %}
   <div class="ins">
     <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ bad(r, "enable") }}></label>
   </div>{{ fwhy(r, "enable") }}
   <p class="hint">For devices whose config takes privileged mode: the engine enters it with <span class="mono">enable</span>.
-    {% if r.enable %}A saved one is never shown. Leave this empty to keep it.{% if r.state == "partly" %} If you type a password, enter this too.{% endif %}{% endif %}</p>
+    {% if r.enable %}A saved one is never shown. Leave this empty to keep it.{% endif %}</p>
   {% else %}
     <label class="in"><span>Variable for <span class="mono">patchbay settings import</span> (optional)</span>
       <input name="password_env" spellcheck="false" placeholder="e.g. SWITCH_BACKUP_PASSWORD" value="{{ r.env if r else '' }}"{{ bad(r, "password_env") }}></label>
   </div>{{ fwhy(r, "password", "password_env") }}
   <p class="hint">An import reads the password from this environment variable. The settings file never holds it.</p>
-  {% if r and r.saved %}<p class="hint">A saved password is never shown. Leave this empty to keep it. If you
-    rename the login, enter it again.</p>
+  {% if r and r.saved %}<p class="hint">A saved password is never shown. Leave this empty to keep it.</p>
   <label class="check"><input type="checkbox" name="no_password"> Delete the saved password</label>{% endif %}
   <div class="ins">
     <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ bad(r, "enable") }}></label>
@@ -49,11 +47,11 @@
       <input name="enable_env" spellcheck="false" placeholder="e.g. SWITCH_ENABLE_SECRET" value="{{ r.enable_env if r else '' }}"{{ bad(r, "enable_env") }}></label>
   </div>{{ fwhy(r, "enable", "enable_env") }}
   <p class="hint">For devices whose config takes privileged mode: the engine enters it with <span class="mono">enable</span>.
-    {% if r and r.enable %}A saved one is never shown. Leave this empty to keep it.{% if r.state == "partly" %} If you type a password, enter this too.{% endif %}{% endif %}</p>
+    {% if r and r.enable %}A saved one is never shown. Leave this empty to keep it.{% endif %}</p>
   {% if r and r.enable %}<label class="check"><input type="checkbox" name="no_enable"> Delete the saved enable password</label>{% endif %}
   {% endif %}
   {% if keep %}
-  {% if r.devices %}<p class="hint">A password you enter here goes to: {% for d in r.devices %}{{ d.name }}{% if d.waits %} (waiting for it, at {{ d.waits }}){% endif %}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+  {% if r.devices %}<p class="hint">A password you enter here goes to: {% for d in r.devices %}{{ d.name }}{% if d.waits %} (waiting for it, at {{ d.waits }}){% endif %}{{ ", " if not loop.last }}{% endfor %}.{% if r.enable and r.state == "partly" %} The saved enable password goes with it.{% endif %}</p>{% endif %}
   {% for d in r.devices if L.ask_public.get(d.name) %}
   <label class="check"><input type="checkbox" name="confirm_public" value="{{ L.ask_public[d.name] }}"{{ " checked" if L.ask_public[d.name] in (r.confirmed or []) }}> Send the password to {{ d.name }} at <span class="mono">{{ L.ask_public[d.name] }}</span>, an address on the internet</label>{% endfor %}
   <p class="hint">Pick which devices use this login on <a href="{{ settings_url('devices') }}">Devices</a>.</p>

@@ -4527,20 +4527,10 @@ def _device_busy(name: str):
                 "devices: couldn't record that Settings changed %s", name)
 
 
-def _log_mismatch(request: Request, e: Exception, login: str, device: str) -> None:
-    """Record a refused guess at a login's saved password (#637): never the value."""
-    from . import login_view
-
-    if isinstance(e, login_view.Mismatch):
-        logging.getLogger(__name__).warning(
-            "login %r: a password entered for device %r by %r isn't the saved one: refused",
-            login, device, _author(request, load_settings(read_db=False)))
-
-
 def _refill(f: dict[str, str], fields: tuple[str, ...], **view) -> dict:
     """What a device's form needs to show again, with what was typed. Only
     `fields` go back to the browser: never a password. `retype` says that one
-    was there."""
+    was there, and that the form still asks for it."""
     from . import login_view
 
     try:
@@ -4558,8 +4548,10 @@ def _refill(f: dict[str, str], fields: tuple[str, ...], **view) -> dict:
     except Exception as e:  # the message alone, with the way back
         logging.getLogger(__name__).warning("device form not refilled: %s", type(e).__name__)
         return {}
+    known = any(r["name"] == f.get("login") and r["state"] in ("saved", "partly")
+                for r in logins["rows"])
     return {"typed": {k: f.get(k, "") for k in fields}, "dv": dv, "logins": logins,
-            "retype": bool(f.get("password") or f.get("enable")), **view}
+            "retype": bool(f.get("password") or f.get("enable")) and not known, **view}
 
 
 # a device's config backup login, on both of its forms: never a password
@@ -4645,9 +4637,8 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
     override and a saved SNMP credential, and then to patchbay's list. The
     page shows what the engine found, or its error. Nothing is saved unless
     the engine took it. With a config backup login (#552), the login, its
-    model, and the login's password are saved in the same change: they are
-    checked before the engine is asked, and a device new to a login takes
-    its password again (ADR-0007)."""
+    model, and a new login's password are saved in the same change: they are
+    checked before the engine is asked."""
     from . import login_view
 
     settings = _device_settings()
@@ -4746,7 +4737,6 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         except login_view.Internet as e:
             ask.append(e.why)
         except settings_view.Refused as e:
-            _log_mismatch(request, e, login, entry["name"])
             why = f"Its config backup login: {_why_unsaved(str(e))}"
             at = _login_field(e.detail["errors"], entry["name"], f)
         except KeyProblem as e:
@@ -4812,7 +4802,6 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
                     why = str(e)
                 except (settings_view.Refused, HTTPException) as e:
                     # the login changed since the check: the device goes on the list alone
-                    _log_mismatch(request, e, login, entry["name"])
                     unsaved = (e.fact if isinstance(e, login_view.Internet) else str(
                         e.detail if isinstance(e, HTTPException) else e))
                     unsaved = _why_unsaved(unsaved)
@@ -5025,7 +5014,6 @@ def _device_login_change(request: Request, name: str, edit, heading: str,
                 conn, env, _author(request, load_settings(read_db=False)), _confirmed_public(
                     edit, (typed or {}).get("confirm_public", "").split()))
     except settings_view.Refused as e:
-        _log_mismatch(request, e, (typed or {}).get("login", ""), name)
         return refused(409 if e.stale else 400, str(e), not e.stale, e.detail["errors"])
     except HTTPException as e:
         if e.status_code == 503 or not isinstance(e.detail, str):
@@ -5054,8 +5042,8 @@ def devices_backup(request: Request, form: dict = Depends(_login_editor)):
 @app.post("/settings/devices/login")
 def devices_login(request: Request, form: dict = Depends(_login_editor)):
     """Give a device a config backup login and its model, or a new login
-    (#637), or take its login away (#552). A device new to a login takes the
-    login's password again (ADR-0007)."""
+    (#637), or take its login away (#552). A device new to a login gets the
+    login's saved password (#746)."""
     from . import login_view
 
     f = _device_fields(form)

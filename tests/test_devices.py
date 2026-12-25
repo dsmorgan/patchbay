@@ -838,10 +838,6 @@ def test_a_device_is_added_with_its_login_in_one_change(engine, signed_in, caplo
     _a_login(signed_in)
     data = {**DEVICE, "login": "backup", "model": "ios"}
     r = signed_in.post("/settings/devices/add", data=data, headers=SAME)
-    assert r.status_code == 409 and "enter it again" in r.text
-    assert engine.seen == [] and "devices" not in stored().doc
-    r = signed_in.post("/settings/devices/add", data={**data, "password": LOGIN_PW},
-                       headers=SAME)
     assert r.status_code == 200 and "signs in to it with the login backup next" in r.text
     doc = stored()
     assert doc.doc["devices"] == [DEVICE]
@@ -853,6 +849,8 @@ def test_a_device_is_added_with_its_login_in_one_change(engine, signed_in, caplo
     with db.connect(load_settings().db_path) as c:
         lines = [h for h in store.history(c, 10) if h["who"] == "operator"]
     assert any("sw1.example.net uses login backup" in (h["new"] or "") for h in lines)
+    assert any(h["new"] == f"login backup: password given to {DEVICE['name']} at {DEVICE['address']}"
+               for h in lines)
     for text in (r.text, everything_written(), caplog.text,
                  signed_in.get("/settings/devices").text):
         assert_no_secret(text)
@@ -861,22 +859,25 @@ def test_a_device_is_added_with_its_login_in_one_change(engine, signed_in, caplo
 
 def test_the_add_form_asks_only_for_what_the_picked_login_needs(engine, signed_in):
     form_credential(signed_in, V2C)
-    _a_login(signed_in)
+    with db.connect(load_settings().db_path) as c:
+        store.change_logins(c, environment(), "test", lambda doc, saved: (
+            {**doc, "logins": [{"name": "empty", "user": "reader"}]}, {}))
     form = signed_in.get("/settings/devices").text.split('id="add-device"')[1].split("</form>")[0]
     # no login is picked at first, so no box is there to post
     assert form.count("disabled></label>") == 4
-    assert 'data-asks="password"' in form
-    # refused without the password, and the box is there now, without a script too
+    data = {**DEVICE, "login": "empty", "model": "not a model", "password": "typedCANARY"}
+    r = signed_in.post("/settings/devices/add", headers=SAME, data=data)
+    assert r.status_code == 409 and engine.seen == [] and "typedCANARY" not in r.text
+    assert "empty has no saved password. Enter one" in r.text
+    assert re.search(r'name="password"[^>]*spellcheck="false"></label>', r.text)
+    # the login got a password after the page opened: the form asks for none
+    _a_login(signed_in)
     r = signed_in.post("/settings/devices/add", headers=SAME,
-                       data={**DEVICE, "login": "backup", "model": "ios"})
-    assert r.status_code == 409 and engine.seen == []
-    assert re.search(r'name="password"[^>]*aria-invalid="true" aria-describedby="field-why" autofocus></label>', r.text)
-    assert "backup is new to this device. Enter its password." in r.text
-    # another password than the saved one is refused before the engine is asked
-    r = signed_in.post("/settings/devices/add", headers=SAME, data={
-        **DEVICE, "login": "backup", "model": "ios", "password": "wr0ngCANARY"})
-    assert r.status_code == 409 and "isn&#39;t the one saved for backup" in r.text
-    assert engine.seen == [] and "wr0ngCANARY" not in r.text and LOGIN_PW not in r.text
+                       data={**data, "login": "backup", "model": "ios"})
+    assert r.status_code == 409 and "backup has a saved password now" in r.text
+    assert "patchbay uses the saved password of backup. There is nothing to enter." in r.text
+    assert "config backup password again" not in r.text
+    assert engine.seen == [] and "typedCANARY" not in r.text and LOGIN_PW not in r.text
 
 
 def test_a_device_is_added_with_a_new_login_in_one_change(engine, signed_in, caplog):
@@ -940,7 +941,7 @@ def test_a_busy_database_after_the_engine_took_the_device_says_so(engine, signed
         raise sqlite3.OperationalError("database is locked")
     clean_env.setattr(store, "change_devices_logins", busy)
     r = signed_in.post("/settings/devices/add", data={**DEVICE, "login": "backup",
-                                                      "model": "ios", "password": LOGIN_PW},
+                                                      "model": "ios"},
                        headers=SAME)
     assert r.status_code == 409 and DEVICE["name"] in engine.devices
     page = " ".join(r.text.split())

@@ -133,7 +133,7 @@ here, and everything on these screens is on Settings too.</p>
   {% call box("⚠ Saved, but patchbay doesn't write the config backup engine's files", "loginsengine") %}<p>{{ E.why | code }}</p>{% endcall %}
   {% elif not refused %}<p role="status" class="said answer" id="login-said">Saved.{% if not good %} The config backup engine tries the login within a minute or so, or later while other devices wait: it tries one at a time.{% endif %}{% if older %} Until then, this step shows the last try.{% endif %}</p>{% endif %}{% endif %}
   {% if logins.rows %}
-  <p class="help">Login{{ "s" if logins.rows | length > 1 }}: {% for r in logins.rows %}{{ r.name }} ({{ r.devices | map(attribute="name") | join(", ") or "no devices" }}{% if r.state != "saved" %}; <span style="color: var(--warn)">{{ {"none": "no saved password", "unreadable": "its password can't be read"}.get(r.state, "its password isn't saved for every device") }}</span>{% endif %}){{ ", " if not loop.last }}{% endfor %}.</p>
+  <p class="help">Login{{ "s" if logins.rows | length > 1 }}: {% for r in logins.rows %}{{ r.name }} ({{ r.devices | map(attribute="name") | join(", ") or "no devices" }}{% if r.state != "saved" %}; <span style="color: var(--warn)">{{ {"none": "no saved password", "unreadable": "its password can't be read"}.get(r.state, "a device waits for its password") }}</span>{% endif %}){{ ", " if not loop.last }}{% endfor %}.</p>
   {% endif %}
   {% if logins.rows %}<div id="backup-state" role="status"{% if trying %} data-trying{% endif %}>{% include "_backup_states.html" %}</div>{% endif %}
   {% if not logins.editable %}

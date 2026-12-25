@@ -81,10 +81,18 @@ becomes the managed engine, and **Ops** says so. Device sections on
   ([#415](https://github.com/dsmorgan/patchbay/issues/415)); patchbay keeps
   it sealed in its database until the engine says done. Anyone who can read the engine's volumes or the data directory and key file can
   read the credentials.
-- **A saved credential goes only where it was saved for.** Changing a
-  device's address or a login's target means entering the credential again.
-  Device writes need sign-in, and `PATCHBAY_OPEN_SOURCE_EDITING` doesn't
-  open them. Changing a credential never silently deletes engine history.
+- **A saved login password goes only where someone signed in sends it.** Device
+  writes need sign-in, and `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open them.
+  An import of a settings file never sends a saved login password to another
+  device or address, because the file can come from elsewhere: the device waits
+  until its own form is saved. A login that newly goes to an internet address
+  takes a yes for that address. Changing a credential never silently deletes
+  engine history.
+  *Amended 2026-12-24 ([#746](https://github.com/dsmorgan/patchbay/issues/746)):*
+  until then, giving a login another device or a new name also meant entering
+  its password again. That stopped only someone who was already signed in, and
+  it made shared logins pointless. Now patchbay opens the saved password and
+  encrypts it again for the devices that the login has.
 - **Adoption only reads** from an external engine. The credential becomes a
   setting, and the original stays untouched.
 - **They appear nowhere else:** not in a log, a page, an export, a snapshot,
