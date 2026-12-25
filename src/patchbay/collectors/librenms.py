@@ -18,6 +18,7 @@ import httpx
 
 from ..attention import DOWN_BEFORE_ROLE
 from ..config import Settings
+from ..device_rename import own_names
 from .. import db, limits, passed_on, source_kinds
 from ..ports import link_rate, rated_speed
 from ..sources import SOURCES
@@ -791,7 +792,7 @@ class LibreNmsCollector:
         discards = fetched["discards"]
         n_devices = n_ports = n_links = 0
         # the write phase: no network I/O from here on
-        devices = fetched["devices"]
+        devices = own_names(fetched["devices"], settings.former_names)
         db.save_raw(conn, source=NAME, endpoint="devices", payload=devices)
         id_to_name: dict[int, str] = {}
         port_map: dict[int, tuple[str, str]] = {}  # port_id -> (device, ifName)

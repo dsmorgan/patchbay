@@ -137,6 +137,8 @@ class Settings:
     # Site-provided identity aliases, e.g. a chassis serial no source maps:
     # PATCHBAY_ALIASES="ABC123456=core1,oldname=newname"
     aliases: dict[str, str]
+    # each renamed device's earlier names, by its name now (#747)
+    former_names: dict[str, tuple[str, ...]] = field(default_factory=dict, kw_only=True)
     # Declared unmanaged switches (ports the operator knows feed one), shown
     # even when too few MACs are live to infer them:
     # PATCHBAY_UNMANAGED="core1:1/0/12,edge1:ethernet1/1/5"
@@ -406,6 +408,7 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
         e["provider"] for e in landed or rows["internet"][:1])) or ["internet"]
     return dict(
         aliases={e["name"]: e["device"] for e in rows["aliases"]},
+        former_names={d["name"]: tuple(d["was"]) for d in doc.get("devices", ()) if d.get("was")},
         unmanaged=[(e.get("name"), *port(e["port"])) for e in rows["unmanaged_switches"]],
         # the far side may be just a name: a host whose own port is
         # unknowable or uninteresting

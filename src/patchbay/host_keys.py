@@ -556,3 +556,15 @@ def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
     except BaseException:
         conn.rollback()
         raise
+
+
+def rename(conn: sqlite3.Connection, old: str, new: str, address: str) -> None:
+    """Move what patchbay saw of a device's keys to its new name (#747), so a
+    warning about an unexpected key doesn't go away with a rename. What the new
+    name had at that address, from an earlier rename, gives way. Never commits."""
+    address = _host(address)
+    if conn.execute("SELECT 1 FROM host_key_history WHERE name = ? AND address = ?",
+                    (old, address)).fetchone():
+        conn.execute("DELETE FROM host_key_history WHERE name = ? AND address = ?", (new, address))
+        conn.execute("UPDATE host_key_history SET name = ? WHERE name = ? AND address = ?",
+                     (new, old, address))

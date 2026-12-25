@@ -71,7 +71,7 @@ variables, once, at the first start: `PATCHBAY_LINKS`, `PATCHBAY_ALIASES`,
 |---|---|---|---|
 | Data sources | `[[sources]]` | `source`, `address`, `app_id` (phpIPAM only), optional `site` (UniFi only), optional `verify_certificate` (`true`, `false`, or the path of a CA file) | See [Data sources](#data-sources) |
 | Data sources, for a plugin | `[[plugins]]` | `source`, optional `verify_certificate` (as above), and the tables `[plugins.settings]` and `[plugins.secret_env]` | See [Plugins in the settings file](#plugins-in-the-settings-file) |
-| Devices | `[[devices]]` | `name`, `address` (an IP address), `snmp` (an SNMP credential's name), optional `polling = "paused"` | See [Devices](#devices) |
+| Devices | `[[devices]]` | `name`, `address` (an IP address), `snmp` (an SNMP credential's name), optional `polling = "paused"` and `was` (the earlier names of a renamed device) | See [Devices](#devices) |
 | SNMP credentials | `[[snmp_credentials]]` | `name`, `version` (`"v2c"` or `"v3"`), and for v3 `user`, `level`, `auth_protocol`, `privacy_protocol`; optional `community_env`, `auth_password_env`, `privacy_password_env` | See [Devices](#devices) |
 | Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) and `enable_env` (the variable an import reads the enable password from, under the same rule) | See [Config backup logins](#config-backup-logins) |
 | The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`), optional `paused = true` | See [Config backup logins](#config-backup-logins) |

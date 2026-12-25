@@ -27,6 +27,7 @@ Like `attention.py`, this imports no web framework: the poller calls it.
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 import sqlite3
 import time
@@ -256,3 +257,47 @@ def page_context(conn: sqlite3.Connection, *, now: float | None = None,
     rows.sort(key=lambda s: not s["live"])     # stable: newest first within each
     return {"silences": rows, "silence_kinds": KINDS, "durations": DURATIONS,
             "default_hours": DEFAULT_HOURS}
+
+
+def renamed_key(key: str, old: str, new: str) -> str:
+    """An alert's key after the device `old` became `new` (#747). A key names
+    a device after the alert's kind, and a cable's key both of its ends."""
+    head = "port:canary" if key.startswith("port:canary:") else key.partition(":")[0]
+    rest = key[len(head) + 1:]
+    if head in ("link", "link-down"):
+        parts = rest.split(":")
+        if len(parts) == 4:         # sorted, as known_cables.ends_of has them
+            ends = sorted((new if d == old else d, i) for d, i in (parts[:2], parts[2:]))
+            return ":".join((head, *(p for end in ends for p in end)))
+    elif head in ("device", "tunnel", "config", "port:canary") \
+            and (rest == old or rest.startswith(f"{old}:")):
+        return f"{head}:{new}{rest[len(old):]}"
+    return key
+
+
+def rename(conn: sqlite3.Connection, old: str, new: str) -> None:
+    """Move the silences and the open alerts of the device `old` to its new
+    name (#747), so a silenced alert stays quiet, and an open one neither
+    clears nor starts again."""
+    for r in conn.execute("SELECT id, kind, scope FROM alert_silences").fetchall():
+        kind, scope = r["kind"], r["scope"]
+        if kind == "device" and scope == old:
+            scope = new
+        elif kind == "port" and scope.startswith(f"{old}:"):
+            scope = new + scope[len(old):]
+        elif kind == "key":
+            scope = renamed_key(scope, old, new)
+        if scope != r["scope"]:
+            conn.execute("UPDATE alert_silences SET scope = ? WHERE id = ?", (scope, r["id"]))
+    for r in conn.execute("SELECT id, key, about FROM alerts WHERE state != 'cleared'").fetchall():
+        try:
+            about = json.loads(r["about"] or "null")
+        except ValueError:
+            about = None
+        if isinstance(about, dict):
+            about["devices"] = sorted({new if d == old else d for d in about.get("devices") or ()})
+            about["ports"] = [[new if d == old else d, i] for d, i in about.get("ports") or ()]
+        # the text and the link are the next poll's to write
+        conn.execute("UPDATE OR IGNORE alerts SET key = ?, about = ? WHERE id = ?",
+                     (renamed_key(r["key"], old, new),
+                      json.dumps(about) if isinstance(about, dict) else r["about"], r["id"]))

@@ -1138,6 +1138,9 @@ ALLOWED = {
     "device_view.py:BACKED_UP_SOURCES": _BACKUP,
     "device_view.py:config_backups": _BACKUP,
     "device_view.py:port_vlan_views": _BACKUP,
+    "device_rename.py:_move_state": _PAYLOAD,
+    "device_rename.py:_records": _ENGINE,       # whether the engine alone names the record
+    "device_rename.py:split": _ENGINE,
     "devices.py:engine_devices": _PAYLOAD,
     "devices.py:just_added": _PAYLOAD,
     "devices.py:page": _PAYLOAD,

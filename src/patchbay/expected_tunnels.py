@@ -11,9 +11,9 @@ A declaration names its device the way every stored row does, by
 "fw1.example.net" both declare a tunnel on "fw1" (#110). A name that is
 an alias when the tunnel is declared is stored as the device it names.
 Later renames and aliases are not followed: re-declare the tunnel after a
-device is renamed. The one exception is a name patchbay itself retires
-(#98: a firewall once named after its address's first octet), which
-rename() carries over.
+device is renamed. The exceptions, which rename() carries over, are a rename
+on Settings (#747) and a name patchbay itself retires (#98: a firewall once
+named after its address's first octet).
 """
 
 from __future__ import annotations

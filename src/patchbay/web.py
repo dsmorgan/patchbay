@@ -4525,6 +4525,8 @@ def _device_busy(name: str):
     def mark(done: bool) -> None:
         conn = _conn()
         try:
+            if not done and (why := managed_devices.device_rename.waits(conn, [name])):
+                raise HTTPException(409, why)
             managed_devices.mark(conn, name, done, did.get("found"))
         finally:
             conn.close()
@@ -4700,12 +4702,12 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
     why, at = ("That SNMP credential is gone." if credential is None else
                SNMP_BUSY.format(name=busy) if busy == entry["snmp"] else None), ""
     if why is None:
-        why = (next((p.partition(": ")[2].capitalize() + "." for p in settings_store.device_problems(
-                   {**doc, "devices": [*others, entry]})), None)
+        why = (settings_store.first_problem({**doc, "devices": [*others, entry]})
                or next((f"There is a device called {entry['name']} already."
                         for d in others if d["name"] == entry["name"]), None))
         at = "" if why is None else (
-            "name" if any(d["name"].lower() == entry["name"].lower() for d in others) else
+            "name" if any(entry["name"].lower() in (n.lower() for n in (d["name"], *d.get("was", ())))
+                          for d in others) else
             "address" if any(d["address"] == entry["address"] for d in others) else "")
     # a new secret for the credential, from the boxes that a refused add shows (#683)
     fresh = {p: f.get(k, "") for p, k in NEW_SECRET.items()
@@ -5047,23 +5049,26 @@ def _device_login_change(request: Request, name: str, edit, heading: str,
 
 
 # what Edit (#748) holds beside the login's fields. `was_` is what the form showed
-EDIT_FIELDS = ("snmp", "note", *LOGIN_FIELDS)
+EDIT_FIELDS = ("name", "snmp", "note", *LOGIN_FIELDS)
 
 
 @app.post("/settings/devices/edit")
 def devices_edit(request: Request, _: None = Depends(_device_editor),
                  f: dict[str, str] = Depends(_device_form)):
-    """Change a device's SNMP credential, its config backup login and model,
-    and its note, in one form (#748). Only what differs from what the form
+    """Change a device's name (#747), SNMP credential, config backup login and
+    model, and note, in one form (#748). Only what differs from what the form
     showed counts, so another tab's change to the rest stays. Everything is
     checked first. Then the monitoring engine gets the credential, if that
     changed, through its own script, which checks that the device answers
     (snmp_rotation.ask_device); this waits for its answer, and saves the rest
     only after a yes. An answer that comes later is recorded by the poll, and
-    then the page has said that the rest isn't saved."""
+    then the page has said that the rest isn't saved. A new name goes the same
+    way: the engine and the list get it first, and the rest is saved for the
+    new name. A name and a credential take two saves, because the engine finds
+    the device by its name while it checks the credential."""
     from . import login_view
 
-    _device_settings()
+    settings = _device_settings()
     name, env = f.get("device", ""), environment()
     conn = _conn()
     try:
@@ -5076,14 +5081,17 @@ def devices_edit(request: Request, _: None = Depends(_device_editor),
     doc = stored.doc
     device = next((d for d in doc.get("devices", ()) if d["name"] == name), None)
     if device is None:
-        return _device_page(request, 409, heading="Device not saved",
-                            error="Nothing was saved. That device isn't on the list anymore.")
+        now = next((d["name"] for d in doc.get("devices", ()) if name in d.get("was", ())), None)
+        return _device_page(request, 409, heading="Device not saved", error=(
+            f"Nothing was saved. {name} is called {now} now. Open Edit on {now} again." if now else
+            "Nothing was saved. That device isn't on the list anymore."))
 
     def changed(*fields: str) -> bool:
         return any(k in f and f[k] != f.get(f"was_{k}", "") for k in fields)
 
     snmp, note = f.get("snmp", ""), f.get("note", "")
     new_snmp = changed("snmp") and snmp != device.get("snmp")
+    new_name, renamed = f.get("name", "").strip() if changed("name") else name, False
     new_note = changed("note") and note != device.get("note", "")
     typed_login = changed("login", "model") and bool(f.get("login") or f.get("was_login")) or any(
         f.get(k) for k in ("password", "enable", "confirm_public"))
@@ -5095,6 +5103,8 @@ def devices_edit(request: Request, _: None = Depends(_device_editor),
         if row is None:
             return _device_page(request, status, heading=heading, error=error)
         typed, now = shown["typed"], shown["logins"]["by_device"].get(name) or {}
+        if renamed or not changed("name"):
+            typed["name"] = name
         if not changed("snmp"):
             typed["snmp"] = row.get("snmp", "")
         if not changed("note"):
@@ -5117,6 +5127,15 @@ def devices_edit(request: Request, _: None = Depends(_device_editor),
         return refused(409, f"Nothing was saved. {device['address']} is an address on the internet, "
                             "and the SNMP credential goes to it. If it is your device, select the "
                             "box, and save again.", "confirm_snmp")
+    if new_name != name:
+        try:
+            new_name = settings_store.check_entry("devices", {**device, "name": new_name})["name"]
+        except ValueError as e:
+            return refused(400, f"Nothing was saved. The device's {e}.", "name")
+    if new_name != name and new_snmp:
+        return refused(409, "Nothing was saved. Change the name and the SNMP credential in two "
+                            "saves, one after the other: the monitoring engine finds the device by "
+                            "its name while it checks the credential.", "name")
     if new_note:
         try:
             settings_store.check_entry("devices", {**device, "note": note} if note else device)
@@ -5143,9 +5162,28 @@ def devices_edit(request: Request, _: None = Depends(_device_editor),
     except KeyProblem as e:
         return refused(409, f"Nothing was saved. patchbay can't read the login's saved password. {e}")
     new_login = bool(entered) or new.get("device_logins", []) != doc.get("device_logins", [])
-    if not (new_snmp or new_note or new_login):
+    if not (new_name != name or new_snmp or new_note or new_login):
         return _devices_back(name, "edit=same")
 
+    if new_name != name:
+        conn = _conn()
+        try:
+            managed_devices.rename(conn, settings, env, _author(request, load_settings(
+                read_db=False)), name, new_name)
+        except settings_store.DevicesRefused as e:
+            return refused(409, f"Nothing was saved. {e}", "name")
+        except managed_devices.RenameOpen as e:
+            return refused(502, str(e) + (" Your other changes on this form aren't saved. Save them "
+                                          "again after that." if new_note or new_login else ""),
+                           heading="Rename under way")
+        except managed_devices.EngineError as e:
+            return refused(502, f"Nothing was saved. {e}", "name")
+        except sqlite3.Error:
+            raise HTTPException(503, db.BUSY_TEXT)
+        finally:
+            conn.close()
+        name, renamed = new_name, True      # for the rest, too
+        _write_backup_files()
     if new_snmp:
         rest = " Your other changes on this form aren't saved." if new_note or new_login else ""
         conn = _conn()
@@ -5201,17 +5239,20 @@ def devices_edit(request: Request, _: None = Depends(_device_editor),
         except HTTPException as e:
             why, status = _why_unsaved(str(e.detail)), e.status_code
         except sqlite3.OperationalError as e:
-            if not new_snmp or not _is_busy(e):
+            if not (new_snmp or renamed) or not _is_busy(e):
                 raise
             why, status = "patchbay's database was busy. Try again.", 503
         if why:
             return refused(status, (
                 f"{name} has the SNMP credential {snmp} now. Your other changes aren't saved. "
-                if new_snmp else "Nothing was saved. ") + why, at,
-                heading="Only the SNMP credential was saved" if new_snmp else "Device not saved")
+                if new_snmp else f"The device is called {name} now. Your other changes aren't saved. "
+                if renamed else "Nothing was saved. ") + why, at,
+                heading="Only the SNMP credential was saved" if new_snmp else
+                "Only the name was saved" if renamed else "Device not saved")
         if new_login:
             _write_backup_files()
-    return _devices_back(name, "edit=saved" + ("&snmp=changed" if new_snmp else ""))
+    return _devices_back(name, "edit=saved" + ("&snmp=changed" if new_snmp else "")
+                         + ("&renamed=yes" if renamed else ""))
 
 
 @app.post("/settings/devices/backup")

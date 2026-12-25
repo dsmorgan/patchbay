@@ -283,8 +283,9 @@ ALLOWED_WRITE_CALLS = Counter({
     # the engine's own disable flag of a device, which pauses its polling
     # and keeps the device and its history (#552): the one field, from the
     # signed-in Polling switch on Settings, and the restore step's pause of a
-    # device that it added again (the tests at the end)
-    ("devices.py", "client.patch"): 1,
+    # device that it added again (the tests at the end). And its rename of a
+    # device, which keeps the device's id, graphs, and event log (#747)
+    ("devices.py", "client.patch"): 2,
     # read a request's own body, which sends nothing: the setup page's upload of
     # a backup (#360), and the bounded read of its code form and of the sign-in
     # and setup forms (#684, #701)
@@ -978,6 +979,7 @@ def test_the_device_writes_go_only_to_the_managed_engine():
     doesn't run, and the routes check the same before they read the list."""
     from patchbay import devices
     trees = dict(_sources())
+    assert "_base(settings)" in ast.unparse(_function(trees["devices.py"], "rename"))
     for name in ("add", "remove", "set_polling"):
         assert "base = _base(settings)" in ast.unparse(_function(trees["devices.py"], name))
     for route in ("devices_add", "devices_remove", "devices_polling", "devices_credential_add",
@@ -1001,11 +1003,14 @@ def test_the_device_writes_go_only_to_the_managed_engine():
         devices.remove(Unmanaged(), "sw1")
     with pytest.raises(devices.Unavailable):
         devices.set_polling(Unmanaged(), "sw1", True)
+    with pytest.raises(devices.Unavailable):
+        devices.rename(None, Unmanaged(), {}, "test", "sw1", "sw2")
 
 
 def test_the_pause_patches_only_the_disable_flag():
-    """The one PATCH that devices.py sends (#552) sets the engine's own
-    disable flag, by the device's id, with 1 or 0: no other field. That
+    """The PATCH of a device that devices.py sends (#552) sets the engine's own
+    disable flag, by the device's id, with 1 or 0: no other field. The other
+    PATCH is LibreNMS's rename, which has no body (#747). That
     field is LibreNMS's `disabled`, which its device model lets the API set
     (`$fillable` in app/Models/Device.php of the release the engine image
     pins), and which keeps the device and its history."""
@@ -1013,9 +1018,16 @@ def test_the_pause_patches_only_the_disable_flag():
 
     assert devices.PAUSE_FIELD == "disabled"
     tree = ast.parse((SRC / "devices.py").read_text(encoding="utf-8"))
-    call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call)
+    call = next(n for n in ast.walk(_function(tree, "set_polling")) if isinstance(n, ast.Call)
                 and ast.unparse(n.func) == "client.patch")
     assert ast.unparse(call.args[0]) == "f'{base}{API}/{found}'"
+    rename = next(n for n in ast.walk(_function(tree, "_rename_there")) if isinstance(n, ast.Call)
+                  and ast.unparse(n.func) == "client.patch")
+    url = rename.args[0]
+    assert isinstance(url, ast.JoinedStr) and [
+        ast.unparse(v.value) if isinstance(v, ast.FormattedValue) else v.value
+        for v in url.values] == ["base", "API", "/", "found", "/rename/", "quote(new, safe='')"]
+    assert [k.arg for k in rename.keywords] == ["headers"]
     body = next(k.value for k in call.keywords if k.arg == "json")
     assert ast.unparse(body) == "{'field': PAUSE_FIELD, 'data': 1 if paused else 0}"
 
@@ -1111,8 +1123,10 @@ def test_the_host_key_reader_writes_nothing_in_the_engines_folder():
 # the functions that write them, and who calls each one. The poll records
 # them; only the signed-in forget route marks them forgotten or expected. A
 # page that only reads never writes them.
-HOST_KEY_HISTORY_WRITERS = {("host_keys.py", "record"), ("host_keys.py", "forget")}
+HOST_KEY_HISTORY_WRITERS = {("host_keys.py", "record"), ("host_keys.py", "forget"),
+                            ("host_keys.py", "rename")}     # a renamed device's (#747)
 HOST_KEY_HISTORY_CALLERS = {"host_keys.record": {("poll.py", "_config_backup")},
+                            "host_keys.rename": {("device_rename.py", "_move_state")},
                             "host_keys.forget": FORGET_ROUTES}
 
 
