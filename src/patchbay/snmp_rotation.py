@@ -251,6 +251,7 @@ def ask_device(conn: sqlite3.Connection, env: Mapping[str, str], who: str, devic
         # `assign`, not `snmp`: an older engine finds no `snmp`, and refuses it
         request = {"format": 1, "rotate": rotation.SNMP, "nonce": nonce,
                    "requested": rotation._now(), "credential": name, "devices": [device],
+                   "address": address,
                    "assign": _request_snmp(entry, secret or {})}
         conn.commit()
     except BaseException:

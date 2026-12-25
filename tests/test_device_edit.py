@@ -100,7 +100,8 @@ def test_all_of_it_in_one_save(client, answers, engine, caplog):
     assert r.status_code == 303, r.text
     [(doc, mode)] = answers.seen
     assert mode == 0o600 and set(doc) == {"format", "rotate", "nonce", "requested", "credential",
-                                          "devices", "assign"}
+                                          "devices", "address", "assign"}
+    assert doc["address"] == DEVICE["address"]
     assert (doc["credential"], doc["devices"]) == ("core", [NAME])
     assert doc["assign"] == {"version": "v3", "user": "monitor", "level": "authPriv",
                              "auth_protocol": "SHA", "auth_password": AUTH_PW,

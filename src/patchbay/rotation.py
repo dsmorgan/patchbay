@@ -40,7 +40,8 @@ In the requests volume, written whole and renamed, mode 600:
   that holds a secret: the engine reads it, says how the change ended in its
   state file, and removes it; patchbay removes it too when it records the end.
   With `"assign": {...}` in place of `"snmp"` (#748), in the same form, the one
-  device in `devices` gets that credential in place of its own. An engine from
+  device in `devices` gets that credential in place of its own, only if the
+  engine polls it at `address`, the one that the form showed. An engine from
   before it ends such a request as failed, because it has no `snmp`.
 
 In the link volume, written by the engine:

@@ -249,6 +249,7 @@ def assign(e, to=V3, device="sw1.example.net", **extra):
     f = ask(e, devices=(device,), **extra)
     doc = json.loads(f.read_text())
     doc["assign"] = to
+    doc["address"] = "192.0.2.10"
     del doc["snmp"]
     f.write_text(json.dumps(doc))
     return f
@@ -292,9 +293,39 @@ def test_a_stop_after_a_device_changed_ends_as_done(engine):
     assert state(engine)["state"] == "done" and not req.exists()
 
 
+def test_a_request_for_one_device_names_its_address(engine):
+    """Without it, the engine would send the credential wherever it polls the device."""
+    f = assign(engine)
+    doc = json.loads(f.read_text())
+    del doc["address"]
+    f.write_text(json.dumps(doc))
+    rc, _ = engine.run("rotate-snmp")
+    assert rc == 0 and php_calls(engine) == [] and state(engine)["state"] == "failed"
+
+
+@pytest.mark.parametrize("address", ["192.0.2.10", "2001:db8::1"])
+def test_the_address_reaches_the_change_script(engine, address):
+    f = assign(engine)
+    f.write_text(json.dumps({**json.loads(f.read_text()), "address": address}))
+    engine.edit(snmp_devices={"sw1.example.net": {"secret": OLD, "answers": [V3], "address": address}})
+    engine.run("rotate-snmp")
+    assert state(engine)["state"] == "done" and secrets_of(engine)["sw1.example.net"] == V3
+
+
+def test_a_device_that_the_engine_polls_elsewhere_keeps_its_credential(engine):
+    engine.edit(snmp_devices={"sw1.example.net": {"secret": OLD, "answers": [OLD, V3],
+                                                  "address": "192.0.2.99"}})
+    f = assign(engine)
+    engine.run("rotate-snmp")
+    assert state(engine)["state"] == "failed" and "another address" in state(engine)["reason"]
+    assert secrets_of(engine)["sw1.example.net"] == OLD and not f.exists()
+
+
 @pytest.mark.parametrize("bad", [
     {"snmp": OLD}, {"devices": ["sw1.example.net", "sw2.example.net"]}, {"devices": 1},
-    {"assign": None}, {"assign": {**V3, "auth_password": "short"}}])
+    {"assign": None}, {"assign": {**V3, "auth_password": "short"}},
+    {"address": None}, {"address": 3221225994}, {"address": ""}, {"address": "sw1.example.net"},
+    {"address": "192.0.2.10; x"}, {"address": "2001:DB8:0::1"}, {"address": "fe80::1%eth0"}])
 def test_a_wrong_request_for_one_device_never_runs(engine, bad):
     f = assign(engine)
     f.write_text(json.dumps({**json.loads(f.read_text()), **bad}))
