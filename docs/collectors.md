@@ -1100,7 +1100,7 @@ In-tree collectors live in `src/patchbay/collectors/` and self-register with
 ## Testing
 
 Capture a **sanitized** API payload (fake hostnames, RFC 5737/3849 addresses,
-scrubbed serials — never real site data; see the repo rule in README) as a
+scrubbed serials — never real site data; see the ground rules in CONTRIBUTING.md) as a
 JSON fixture, then drive `collect()` against an in-memory SQLite DB with the
 HTTP layer stubbed. Assert on the resulting model rows, not on internals.
 `tests/` has one of these per built-in collector to copy from.

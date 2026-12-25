@@ -30,8 +30,8 @@ docker compose up -d
 docker compose logs patchbay
 ```
 
-You need Docker Engine 24.0 and Docker Compose 2.20.1, or later. The first
-start downloads about 530 MB of images, which take up to about 2.7 GB of disk.
+You need Docker Engine 24.0 and Docker Compose 2.20.1, or later. The images run
+on amd64 and arm64. The first start downloads about 530 MB of images, which take up to about 2.7 GB of disk.
 Have ready a switch with read-only SNMP and LLDP on, or a local **View Only**
 account on your UniFi controller.
 
@@ -50,12 +50,13 @@ Each link goes to the steps.
 | Use a LibreNMS and Oxidized that you already run | [Set up with your own engines](docs/deployment.md#set-up-with-your-own-engines) |
 | Back up and restore (the database and its key file) | [Back up and restore](docs/deployment.md#back-up-and-restore) |
 | Upgrade | [Upgrade](docs/deployment.md#upgrade) |
+| Stop or remove it | [Tearing down](docs/deployment.md#tearing-down) |
 | Add a source, such as a firewall or hypervisor | [Data sources](docs/configuration.md#data-sources) |
 | Add devices | [Devices](docs/configuration.md#devices) |
 | Add cables and other facts that nothing can discover | [Operator declarations](docs/configuration.md#operator-declarations) |
 | Get alerts | [Notifications](docs/deployment.md#notifications) |
-| Use HTTPS or a reverse proxy | [Deployment guide](docs/deployment.md) |
-| Reset a forgotten password | [Set the first password](docs/deployment.md#set-the-first-password) |
+| Use HTTPS or a reverse proxy | [Use HTTPS or a reverse proxy](docs/deployment.md#use-https-or-a-reverse-proxy) |
+| Reset a forgotten password | [Reset a lost password](docs/deployment.md#reset-a-lost-password) |
 | Connect an AI assistant over MCP | [MCP endpoint](docs/configuration.md#mcp-endpoint) |
 | Install a plugin | [Install a plugin](docs/deployment.md#install-a-plugin) |
 | Write a plugin | [Starter plugin](examples/starter-plugin/) and [Writing a collector](docs/collectors.md) |
@@ -100,8 +101,9 @@ correlates them. [The architecture](docs/architecture.md) describes how.
 
 Any switch, router, firewall, or access point that LibreNMS monitors shows on
 the Overview and the maps, and raises an alert when it goes down, whatever its
-make: Cisco, HP ProCurve, Aruba, Juniper, MikroTik, UniFi, and the rest. The
-table lists what the reference deployment runs, and has been tested on:
+make: Cisco, HP ProCurve, Aruba, Juniper, MikroTik, UniFi, and the rest.
+If LibreNMS doesn't recognize one, [choose its role](docs/configuration.md#device-roles).
+The table lists what the reference deployment runs, and has been tested on:
 
 | Component | Live data via | Config backup |
 |---|---|---|
@@ -115,7 +117,10 @@ table lists what the reference deployment runs, and has been tested on:
 
 Two things need more than LibreNMS. Per-port VLANs come from the config
 backups, which patchbay reads for the two switch families above. A firewall's
-routes, gateways, and tunnels come from its own API.
+gateways, tunnels, and routes come from its own API. pfSense isn't in the
+table, because the reference deployment doesn't run it: patchbay doesn't read
+its routes, or [its OpenVPN and IPsec tunnels
+yet](https://github.com/dsmorgan/patchbay/issues/226).
 
 ## What it never does
 
@@ -124,11 +129,13 @@ that write. Give it and the engines read-only accounts on your devices. It
 writes in these places only:
 
 - Its own database, key file, backups, and snapshots, and the alerts it sends.
-- The LibreNMS and Oxidized that the stack file runs for it, where it adds and
-  removes devices and sets their credentials.
-- A LibreNMS that you run yourself, in two ways: a rediscovery request, and
-  [pinning devices to their DNS addresses](docs/deployment.md#keep-monitoring-through-a-dns-outage),
-  so that monitoring survives a DNS outage. You can turn pinning off.
+- The LibreNMS and Oxidized that the stack file runs for it, where it manages
+  the devices, their credentials, and their settings.
+- A LibreNMS that you run yourself, in two ways: a rediscovery that you request
+  on **Ops**, and an IP override that
+  [pins each device to its DNS address](docs/deployment.md#keep-monitoring-through-a-dns-outage),
+  so that monitoring survives a DNS outage. Pinning is on by default. To turn it
+  off, set it to `off` on **Settings**, or give patchbay a read-only token.
 
 [ADR-0007](docs/adr/0007-managed-engines.md) sets these limits.
 

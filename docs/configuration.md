@@ -2081,9 +2081,9 @@ VLANs of both. The other settings need the device's own name, and the page says 
 when an entry uses another one.
 
 patchbay checks your entries against the network on every poll. A port carries
-one cable, so patchbay never draws both. When a current report shows that a port
-leads somewhere other than your cable says, the report wins, and **Settings**
-tells you that the entry is stale. An old report that patchbay keeps only
+one cable, so when a current report shows that a port leads somewhere other than
+your cable says, patchbay draws only the reported one, and **Settings** tells
+you that the entry is stale. An old report that patchbay keeps only
 because the host is powered off gives way to your entry instead.
 
 One kind of port no protocol can describe: a mirror (SPAN) destination gets
