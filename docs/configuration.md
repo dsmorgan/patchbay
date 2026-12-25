@@ -1050,37 +1050,6 @@ turns its web listener off. **Ops** says so once, and you can delete the entry
 on **Settings**. See [Config history from the engine's
 files](#config-history-from-the-engines-files).
 
-#### Rename a device
-
-To rename a device (#747), such as `sw1` to `sw1.example.net`, select **Edit** on its row
-and change **Name**. The monitoring engine renames the device and keeps its graphs, event
-log, and alert history. patchbay then uses the new name everywhere: on the maps, in cables,
-silences, and expected tunnels, and for its config backup login, which keeps its password.
-If the device reports a system name over SNMP, the maps go on showing it by that one.
-
-- **Config backups** use the new name from the next one on. **Configs** shows the earlier
-  ones, under the old name, as part of the device's history. patchbay doesn't change the
-  engine's repository. The first backup under the new name can show no differences.
-- **If the engine refuses**, nothing changes, and the page says why. If it doesn't answer,
-  the page says so, and the next poll finds out which name the device has and finishes the
-  rename. Until then, you can't change the device.
-- **A new name and another SNMP credential** take two saves. A rename also waits while the
-  engine works on a change of the device's credential, and for up to 30 seconds while
-  patchbay polls.
-- **A name that another device has or had** is refused, in any case and with or without its
-  domain. The device can take back a name that it had itself.
-
-A new device can't take an earlier name of another one, because the two would share one config
-history. To use the name anyway, as for a switch that replaces the renamed one, free it:
-
-1. Run `patchbay settings export FILE`.
-2. In the renamed device's `[[devices]]` entry in that file, set `was = []`.
-3. Run `patchbay settings import FILE`.
-
-The renamed device then no longer shows its config history from before the rename. The
-device that takes the name does. An import of a file whose entry has no `was` keeps the
-earlier names.
-
 ### Devices
 
 With a managed monitoring engine, **Settings** has a **Devices** section, and
@@ -1352,6 +1321,37 @@ use makes the import refuse the whole file.
 The import reads each secret from the variable that `community_env`,
 `auth_password_env`, or `privacy_password_env` names. The name must end in
 `_PASSWORD`, `_SECRET`, or `_COMMUNITY`, and can't be one of patchbay's own variables.
+
+#### Rename a device
+
+To rename a device (#747), such as `sw1` to `sw1.example.net`, select **Edit** on its row
+and change **Name**. The monitoring engine renames the device and keeps its graphs, event
+log, and alert history. patchbay then uses the new name everywhere: on the maps, in cables,
+silences, and expected tunnels, and for its config backup login, which keeps its password.
+If the device reports a system name over SNMP, the maps go on showing it by that one.
+
+- **Config backups** use the new name from the next one on. **Configs** shows the earlier
+  ones, under the old name, as part of the device's history. patchbay doesn't change the
+  engine's repository. The first backup under the new name can show no differences.
+- **If the engine refuses**, nothing changes, and the page says why. If it doesn't answer,
+  the page says so, and the next poll finds out which name the device has and finishes the
+  rename. Until then, you can't change the device.
+- **A new name and another SNMP credential** take two saves. A rename also waits while the
+  engine works on a change of the device's credential, and for up to 30 seconds while
+  patchbay polls.
+- **A name that another device has or had** is refused, in any case and with or without its
+  domain. The device can take back a name that it had itself.
+
+A new device can't take an earlier name of another one, because the two would share one config
+history. To use the name anyway, as for a switch that replaces the renamed one, free it:
+
+1. Run `patchbay settings export FILE`.
+2. In the renamed device's `[[devices]]` entry in that file, set `was = []`.
+3. Run `patchbay settings import FILE`.
+
+The renamed device then no longer shows its config history from before the rename. The
+device that takes the name does. An import of a file whose entry has no `was` keeps the
+earlier names.
 
 ### Device roles
 
