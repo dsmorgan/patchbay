@@ -19,18 +19,20 @@ name: Stack test
 #   - a pull request or push to main that changes an engine image (so
 #     Dependabot's engine updates run it), the stack file or its template, the
 #     patchbay image, or this job (the path list is in `changes`). A release
-#     commit changes the version in src, so a release pull request runs it too.
-#   - a release tag, on the tag's commit.
+#     commit changes the version in src, so a release pull request runs it too,
+#     and so does the push of that commit to main.
 #   - every Monday, which catches a break that no change here caused. MariaDB,
 #     Redis, and each engine's base are pinned by digest; the Python and uv
 #     tags in Dockerfile aren't, so they can move, as the runner can.
 #   - a manual run: `gh workflow run stack-test.yml --ref <branch>`.
+#
+# A release tag doesn't run it (#740): the tag names a commit that the push to
+# main already tested. AGENTS.md's release steps say how to check that run.
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
-    tags: ["v*"]
   schedule:
     - cron: "17 5 * * 1"
   workflow_dispatch:
@@ -60,15 +62,14 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
-          REF: ${{ github.ref }}
         run: |
-          # Tags, the weekly run, and manual runs always run the stack.
+          # The weekly run and manual runs always run the stack.
           # A pull request or a push to main runs it only when a path that
           # the stack depends on changed.
           range=""
           if [ "$EVENT" = pull_request ]; then
             range="$BASE HEAD"
-          elif [ "$EVENT" = push ] && [ "${REF#refs/tags/}" = "$REF" ]; then
+          elif [ "$EVENT" = push ]; then
             range="$BEFORE HEAD"
           fi
           if [ -z "$range" ]; then
