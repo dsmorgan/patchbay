@@ -20,7 +20,7 @@ the schema also changes too often for going back to be worth its cost.
 ### Before 1.0: forward only
 
 - **You can upgrade from any earlier release**, and you can skip releases.
-  (From 0.90.0: from 0.49.0 or later. See the amendment of 2026-12-23.)
+  (From 0.51.0: from 0.49.0 or later. See the amendment of 2026-12-23.)
 - **A later release fixes a problem.** patchbay doesn't support running an
   older release on a database that a newer one has opened, even if it
   happens to work. Changes don't need code, tests, or docs for it.
@@ -255,7 +255,7 @@ LibreNMS data to a new volume.
 
 ## Amendment (2026-12-23): upgrades start from 0.49.0, issue #441
 
-From 0.90.0, patchbay upgrades only a database that 0.49.0 or later has run on
+From 0.51.0, patchbay upgrades only a database that 0.49.0 or later has run on
 (`release.FLOOR`). It refuses an older one before it changes anything, and says
 to run 0.49.x first and let it poll once.
 

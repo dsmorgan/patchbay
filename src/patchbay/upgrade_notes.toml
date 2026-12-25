@@ -226,3 +226,28 @@ expire, and alerts for its devices can open. Install each plugin's new version r
 upgrade patchbay, and not before, because it doesn't load on 0.50.0. If the plugin read its \
 settings from the env file, set it up on Settings, under Data sources (#717)."""
 applies = "has_plugins"
+
+[[note]]
+id = "podman-units-0-51"
+release = "0.51.0"
+kind = "outside"
+title = "Using the Podman units? Install this release's bundle"
+body = """If you run patchbay with the Podman units, install this release's unit bundle, as \
+under Upgrade in the Podman guide, also if you changed only Image=. Ops doesn't say that your \
+units are old, because the stack file's revision didn't change. The new units create a missing \
+network at start and report the monitoring engine's health. If you keep full copies of units, \
+update those too. With Docker, there is nothing to do (#668, #515)."""
+
+[[note]]
+id = "roles-from-librenms-types"
+release = "0.51.0"
+kind = "confirm"
+title = "More devices can show on the maps and raise alerts"
+body = """Switches, routers, firewalls, and access points that LibreNMS monitors, and that \
+patchbay left out before, now show on the maps and can raise alerts. Look at Overview. If \
+patchbay shows a device as the wrong thing, choose its role on the device's page or on \
+Settings, under Devices. If it isn't network gear, such as a server that shows as a switch, \
+change its type in LibreNMS. If you set up OPNsense or pfSense by its address and LibreNMS knows \
+it by another name, add the short LibreNMS name as another name for that address, under Same \
+device, different name on Settings, under Cables and names, to keep the cables that LibreNMS \
+reports for it (#681, #697)."""
