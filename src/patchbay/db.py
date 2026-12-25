@@ -3611,7 +3611,8 @@ _RAW_SECRET_KEY = re.compile(
     r"pass|secret|token|community|credential|private|psk|(?:^|[-_])key(?:$|[-_])|"
     r"x_.*key|authalgo|cryptoalgo|"
     r"(?-i:[a-z0-9]Key(?![a-z]))|"      # camelCase: apiKey, securityKeyId
-    r"(?:api|auth|access|shared|security|encryption|wep|wpa|ssh|host)key", re.I)
+    r"(?:api|auth|access|shared|security|encryption|wep|wpa|ssh|host)key|"
+    r"pwd|openvpn_configuration|configuration_file$", re.I)     # a VPN client's whole config
 
 
 def _scrub_payload(obj: Any) -> Any:

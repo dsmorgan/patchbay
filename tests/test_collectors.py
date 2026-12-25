@@ -4125,9 +4125,11 @@ def test_oxidized_without_a_vlan_to_report_prunes_none(conn, clean_env, monkeypa
 @pytest.mark.parametrize("name, stripped", [
     ("apiKey", True), ("securityKey", True), ("wpaKey", True), ("securityKeyId", True),
     ("apikey", True), ("authkey", True), ("inform_authkey", True), ("APIKEY", True),
+    ("radiusPwd", True), ("wireguard_client_configuration_file", True),
+    ("openvpn_configuration", True), ("wireguard_client_configuration_filename", False),
     ("keyboard", False), ("monkey", False), ("smartKeyboard", False), ("keepalive", False),
 ])
-def test_scrub_payload_strips_key_names_written_as_one_word(name, stripped):
+def test_scrub_payload_strips_credential_names_in_other_forms(name, stripped):
     from patchbay.db import _scrub_payload
     assert _scrub_payload({"site": [{name: "value"}]}) == {
         "site": [{name: "<stripped>" if stripped else "value"}]}
