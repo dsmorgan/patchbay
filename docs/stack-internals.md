@@ -77,16 +77,25 @@ is killed, the next start of a service removes the staging file. The command cle
 backup says about the engines, such as why the monitoring engine refused a device, so
 **Settings** shows those devices as not checked until the next poll.
 
-**Sign-in state** is the stored password, the setup mode and its code, and the stored MCP
-token. The command says which it kept:
+**Sign-in state** is the stored password, the setup mode and its code, what ended earlier
+sign-ins (**Sign out everywhere**, or a shorter lifetime), and the stored MCP token. The
+command says which password and token it kept:
 
 - By default, it keeps the live database's, so a restore never brings back a password that you
-  changed or a token that you revoked.
-- If there is no live database, the backup's stays.
+  changed, a sign-in that you ended, or a token that you revoked.
+- If there is no live database, the backup's stays. If the backup has no password, the stack
+  starts in setup mode, as a new install does.
 - If the live database has no password and isn't in setup mode, the backup's password and setup
   state stay, but not its MCP token.
 - If the live database can't be read, the command changes nothing, and asks for
-  `--with-backup-signin`, which takes all of it from the backup.
+  `--with-backup-signin`.
+
+`--with-backup-signin` takes all of it from the backup. If the backup has no password, only the
+MCP token is the backup's, and the rest depends on the live database:
+
+- If it has a password or is in setup mode, that stays.
+- If it has neither, sign-in stays as it was, or is in setup mode if the backup is.
+- If it can't be read, patchbay starts in setup mode, unless the env file sets `PATCHBAY_AUTH`.
 
 The env file still wins over both.
 
