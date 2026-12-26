@@ -151,7 +151,7 @@ In Uptime Kuma, add an **HTTP(s)** monitor for
 `http://<patchbay host>:8113/healthz`, with a heartbeat interval of 60 seconds.
 With HTTPS or a reverse proxy, use the address that your browser uses, followed by
 `/healthz`.
-If you restrict [allowed hosts](https.md), the monitor's address must be on the
+If you restrict [allowed hosts](https.md#limit-the-names-that-patchbay-answers-to), the monitor's address must be on the
 list. An install with no data source never polls, so it reports `stale`.
 
 `/healthz` says that polling works, not that your sources answer. The

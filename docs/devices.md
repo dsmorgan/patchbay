@@ -86,7 +86,8 @@ or note. The device keeps its graphs and history.
   it doesn't, nothing in the form is saved. The device must answer also while it's paused.
 - **A new name** applies in patchbay and the monitoring engine. Your cables, alert silences,
   and config backup login follow it. If the device reports a system name over SNMP, the maps
-  go on showing that one. Change the name and the SNMP credential in two separate saves.
+  go on showing that one. Change the name and the SNMP credential in two separate saves. If you restore a backup from
+  before the new name, change the name again.
 - **The address can't change.** To move a device to another address, delete it and add it
   again, which deletes its graphs and history.
 
@@ -147,8 +148,9 @@ tab: switch, router, firewall, access point, or hypervisor.
 ## If the engine doesn't have a device
 
 patchbay adds missing devices to the engine again at each poll, for example after you
-restore a backup on a new host. If the engine refuses one, its row says why. patchbay tries
-again after an hour, or at once when you poll from **Ops**.
+restore a backup on a new host. If the engine refuses one, its row says why. The poller tries
+again after an hour. To try at once, poll from **Ops** (all sources or LibreNMS), or run
+`patchbay poll`.
 
 If the engine has devices that aren't on patchbay's list, the page offers to
-[adopt them](own-engines.md).
+[adopt them](own-engines.md#move-to-the-engines-in-the-stack).

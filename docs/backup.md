@@ -180,7 +180,7 @@ doesn't connect to those, and keeps the data that it has. Everything else works.
   another install, or from before the key file was replaced.
 - **If the key file is gone for good,** enter each credential again on **Settings**, and each webhook URL
   on **Alerts**. patchbay makes a new key file when you save the first one. If it
-  refuses, see [If the key file is lost](settings-file.md). Then [copy the new key file](#copy-the-key-file) off the host.
+  refuses, see [If the key file is lost](settings-file.md#if-the-key-file-is-lost). Then [copy the new key file](#copy-the-key-file) off the host.
 
   If the file is there but damaged, rename it first, because patchbay never replaces a key file:
 

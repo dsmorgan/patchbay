@@ -59,7 +59,7 @@ network. Notes survive an import and an export, but comments in the file don't.
 
 1. Put the file at `settings.toml` beside the database, which is `/data/settings.toml` in
    the container. To use another path, set `PATCHBAY_SETTINGS_FILE` in
-   [patchbay's env file](stack.md), and run `docker compose restart patchbay poller`. Step 1
+   [patchbay's env file](stack.md#edit-patchbays-env-file), and run `docker compose restart patchbay poller`. Step 1
    of [Import from the command line](#import-from-the-command-line) has the command to put
    the file there.
 1. Open the **File** tab. It shows how the file differs from the settings in use.
@@ -102,7 +102,7 @@ changes nothing until you import it.
    ```
 
 If you expected changes and it says `the settings already match the file`, patchbay read
-another file than the one you edited.
+another file than the one you edited. To import a file at another path, add the path to the command.
 
 If the file has a mistake, the command imports nothing and exits with an error, so you can
 run it at the end of a deploy script.
@@ -112,7 +112,7 @@ it removes leaves patchbay's list, but stays in the engine.
 
 ## Import credentials
 
-The command reads credentials from its environment or [patchbay's env file](stack.md). If a
+The command reads credentials from its environment or [patchbay's env file](stack.md#edit-patchbays-env-file). If a
 variable isn't set, the saved credential stays.
 
 - **Data sources** use fixed names, such as `LIBRENMS_TOKEN`: see
@@ -160,6 +160,8 @@ When a credential isn't imported:
 
 - **The address or certificate check of a source changes:** set its credential's variables
   too, or the command imports nothing. The same goes for any setting of a plugin.
+- **The address variable of a source, such as `LIBRENMS_URL`, names another server than the
+  file:** the command doesn't use the credential. Remove the variable or correct it.
 - **A login goes to a new device or address:** the device waits for the password until you
   set the variable, or save the device's form on **Settings**. If the login has an enable
   password, set its variable too, or the import deletes the saved one.
@@ -173,7 +175,7 @@ Old source lines in the env file count too, even if you saved a newer credential
 
 ### If the key file is lost
 
-First see [Back up and restore](backup.md). If the key file is gone for good and patchbay
+First see [Back up and restore](backup.md#if-the-key-file-is-missing-or-wrong). If the key file is gone for good and patchbay
 refuses to save a credential without it, make a new one:
 
 ```sh
@@ -225,15 +227,15 @@ wrong.
 | `[[device_roles]]` | `device`, `role` (`"switch"`, `"router"`, `"firewall"`, `"ap"`, or `"hypervisor"`) | [Devices](devices.md) |
 | `[[logins]]` | `name`, `user`, optional `password_env` and `enable_env` | [Config backup](config-backup.md) |
 | `[[device_logins]]` | `device`, `login`, `model`, optional `paused = true` | [Config backup](config-backup.md) |
-| `[[cables]]` | `from`, `to` | [Cables](declarations.md) |
-| `[[aliases]]` | `name`, `device` | [Other names](declarations.md) |
-| `[[unmanaged_switches]]` | `port`, optional `name` | [Unmanaged switches](declarations.md) |
-| `[[components]]` | `component`, `part_of` | [Management controllers](declarations.md) |
-| `[[internet]]` | `provider`, optional `port` | [Internet connections](declarations.md) |
-| `[[capacities]]` | `port`, `capacity`, such as `"3G"` or `"500M"` | [Slower lines](declarations.md) |
-| `[[vlan_filters]]` | `port`, `vlans`, such as `[1, 24, "30-39"]` | [Trunks](declarations.md) |
-| `[[patch_panels]]` | `name`, `size` (0 for automatic), `pattern` (a regular expression) | [Patch panels](declarations.md) |
-| `[[routed_order]]` | `network` | [Order on Routed](declarations.md) |
+| `[[cables]]` | `from`, `to` | [Cables](declarations.md#add-a-cable) |
+| `[[aliases]]` | `name`, `device` | [Other names](declarations.md#give-a-device-another-name) |
+| `[[unmanaged_switches]]` | `port`, optional `name` | [Unmanaged switches](declarations.md#add-an-unmanaged-switch) |
+| `[[components]]` | `component`, `part_of` | [Management controllers](declarations.md#tie-a-management-controller-to-its-server) |
+| `[[internet]]` | `provider`, optional `port` | [Internet connections](declarations.md#add-your-internet-connections) |
+| `[[capacities]]` | `port`, `capacity`, such as `"3G"` or `"500M"` | [Slower lines](declarations.md#set-the-real-speed-of-a-line) |
+| `[[vlan_filters]]` | `port`, `vlans`, such as `[1, 24, "30-39"]` | [Trunks](declarations.md#limit-the-vlans-of-a-trunk) |
+| `[[patch_panels]]` | `name`, `size` (0 for automatic), `pattern` (a regular expression) | [Patch panels](declarations.md#set-up-patch-panels) |
+| `[[routed_order]]` | `network` | [Order on Routed](declarations.md#order-the-routed-map) |
 
 `source` is `"librenms"`, `"oxidized"`, `"phpipam"`, `"unifi"`, `"opnsense"`, `"pfsense"`, or
 `"vsphere"`. `verify_certificate` is `true`, `false`, or the path of a CA file in quotes.
