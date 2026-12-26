@@ -31,8 +31,9 @@ runs only some of it, such as your access points.
 1. **Your first switch.**
 
    1. Add the SNMP credential.
-   1. Add the switch by its name or address. The monitoring engine checks it over SNMP
-      before patchbay saves it.
+   1. Add the switch by its name or address. patchbay looks it up first. If the form
+      says that nothing is added yet, check it, and select **Add this device** again. The
+      monitoring engine checks the switch over SNMP before patchbay saves it.
    1. If you want config backups, add the login, and check the model that patchbay suggests.
       patchbay trusts the first SSH host key that it sees from a device, so do this from a
       network that you trust. See [Config backup](config-backup.md).
@@ -89,8 +90,8 @@ The last screen, **Platforms, key file, and backups**, has three parts:
    password manager, for example. It decrypts the credentials that patchbay saves, and no
    backup holds it. See [Copy the key file](backup.md#copy-the-key-file).
 
-1. **A backup.** Select **Back up now**, and then **Download a backup**. Keep the file apart
-   from the key file.
+1. **A backup.** Select **Back up now**, and then **Download a backup**. On the page that opens, select
+   **Download**, and go back in your browser. Keep the file apart from the key file.
 
 Confirm that you saved the key file, and select **Finish setup**.
 

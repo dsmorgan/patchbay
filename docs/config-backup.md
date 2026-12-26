@@ -130,6 +130,9 @@ After you correct a login, a model, or an address, the engine tries that device 
 itself, usually within a few minutes. It retries a refused login only once an hour, so that
 a switch is less likely to lock the account.
 
+If you fixed the problem outside patchbay, such as a cable or a firewall rule, the next try can take an
+hour. To try every device now, run `docker compose restart config-backup`.
+
 Old SSH algorithms, such as `diffie-hellman-group1-sha1`, work without any setting.
 
 ## Pause backups

@@ -17,7 +17,7 @@ See [Install a plugin](plugins.md#install-it).
 
 ## Write Oxidized's files by hand
 
-See [Write Oxidized's files](own-engines.md#write-oxidizeds-files).
+See [Write Oxidized's files](own-engines.md#write-oxidizeds-files) and [Use your files in the stack's Oxidized](own-engines.md#use-your-files-in-the-stacks-oxidized).
 
 ## Keep monitoring through a DNS outage
 

@@ -23,6 +23,8 @@ keeps every volume, and `docker compose down -v` deletes them all.
 
 ## Copy a file out
 
+This copies the env file, if you made one:
+
 ```sh
 docker compose cp patchbay:/data/.env ./patchbay.env
 ```
@@ -101,6 +103,8 @@ To put it back, for example on a new host, with Docker Compose:
    docker compose cp configs-backup/repo config-backup:/home/oxidized/.config/oxidized/
    docker compose start config-backup
    ```
+
+1. If the log says that patchbay can't read the config history, run `docker compose restart config-backup`.
 
 The copy replaces the history, and doesn't merge with it. Versions from after the copy are only in
 `repo-before`, which patchbay doesn't show. patchbay can read the copy once at least one device has
