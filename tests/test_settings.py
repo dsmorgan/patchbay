@@ -6,6 +6,7 @@ tests."""
 import io
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -163,6 +164,25 @@ def test_the_documented_file_reads_and_every_setting_is_documented():
     assert doc["patch_panels"] == [{"name": "Basement", "size": 12, "pattern": r"\[(\d+)\]"}]
     for var, name in store.VARS.items():
         assert f"`{var}`" in text and (f"`[[{name}]]`" in text or f"`{name}`" in text), var
+
+
+def test_the_settings_file_page_reads_and_has_every_setting():
+    text = (ROOT / "docs/settings-file.md").read_text(encoding="utf-8")
+    for example in text.split("```toml\n")[1:]:
+        assert store.from_toml(example.split("```")[0])
+    for name in store.SETTINGS:
+        assert f"| `[[{name}]]` |" in text or f"| `{name}` |" in text, name
+
+
+def test_the_environment_page_has_every_variable():
+    text = (ROOT / "docs/environment.md").read_text(encoding="utf-8")
+    code = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "src/patchbay").rglob("*.py"))
+    read = {*store.VARS, *sources.VARS, sources.OVERRIDE,
+            *re.findall(r"""["'](PATCHBAY_[A-Z_]+)["']""", code)}
+    # patchbay's own flags, a removed one, and those of the .env beside the stack file
+    read -= {"PATCHBAY_SETUP", "PATCHBAY_SIGNIN_UNREADABLE", "PATCHBAY_EXPECT"}
+    assert "PATCHBAY_OIDC_SCOPES" in read
+    assert not {var for var in read if f"`{var}`" not in text}
 
 
 @pytest.mark.parametrize("text, says", [
