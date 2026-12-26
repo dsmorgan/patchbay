@@ -300,16 +300,16 @@ def test_omada_topology_clients_are_authoritative_and_wired_switch_not_placed(
 
 def test_omada_site_topology_materializes_stp_bridge_and_links(
         conn, clean_env, monkeypatch):
-    bridge = "30bce4e0acec4f8786c21079e2a5d289"
+    bridge = "00112233445566778899aabbccddeeff"
     monkeypatch.setattr(_FakeClient, "site_topology", {
         "topologyNodes": [
             {"type": "other", "name": bridge, "mac": bridge},
             {"type": "ap", "name": "ap-office", "mac": "02-00-00-00-00-01"},
-            {"type": "other", "name": "OPNsense", "mac": "1C-86-0B-2C-D5-B4"},
+            {"type": "other", "name": "fw1", "mac": "02-00-00-00-00-99"},
         ],
         "topologyEdges": [
             {"upLinkMac": bridge, "downLinkMac": "02-00-00-00-00-01"},
-            {"upLinkMac": "02-00-00-00-00-01", "downLinkMac": "1C-86-0B-2C-D5-B4"},
+            {"upLinkMac": "02-00-00-00-00-01", "downLinkMac": "02-00-00-00-00-99"},
         ],
     })
     _collect(conn, clean_env, monkeypatch)
@@ -322,9 +322,9 @@ def test_omada_site_topology_materializes_stp_bridge_and_links(
     links = {(r["a_device"], r["a_interface"], r["b_device"], r["b_interface"],
               r["source"]) for r in conn.execute("SELECT * FROM links")}
     assert (bridge, "?", "ap-office", "eth0.1", "omada") in links
-    assert not any("1c:86:0b:2c:d5:b4" in str(link).lower() for link in links)
+    assert not any("02:00:00:00:00:99" in str(link).lower() for link in links)
     assert conn.execute(
-        "SELECT COUNT(*) FROM devices WHERE lower(name) LIKE '1c%'").fetchone()[0] == 0
+        "SELECT COUNT(*) FROM devices WHERE lower(name) LIKE '02%'").fetchone()[0] == 0
 
 
 def test_omada_config_revisions_redact_and_are_stable(conn, clean_env, monkeypatch):
