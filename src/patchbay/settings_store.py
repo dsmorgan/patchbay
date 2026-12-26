@@ -2397,17 +2397,26 @@ def _typed(value: "str | Typed") -> Typed:
     return value if isinstance(value, Typed) else Typed(password=value)
 
 
+def _enable_stays(t: Typed, enable: str | None) -> bool:
+    """Whether a new password comes from an import that says nothing about
+    the login's saved enable password. That one then stays, and goes to no
+    other device (ADR-0007), so neither does the password: the two are
+    sealed for the same devices."""
+    return (t.saved_as is None and t.password is not None and t.enable is None
+            and not t.drop_enable and enable is not None)
+
+
 def login_goes(entered: "str | Typed | None", targets: list[list[str]],
-               was_for: list[list[str]] | None) -> list[list[str]]:
+               was_for: list[list[str]] | None, enable: str | None = None) -> list[list[str]]:
     """The devices, of a login's `targets`, that its password goes to once
     `entered` is saved: apply_logins encrypts it for these, and Settings asks
     about the ones on the internet first (login_view.confirm_public, #673).
     `was_for` is what the saved password went to, or None without one that
-    patchbay can read."""
+    patchbay can read, and `enable` the saved enable password."""
     if entered is None:
         return []
     t = _typed(entered)
-    if t.password is not None:
+    if t.password is not None and not _enable_stays(t, enable):
         return targets
     return [x for x in targets if x in (was_for or ()) or x[0] in t.gives]
 
@@ -2469,10 +2478,10 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
     stays as it is. Never writes a password anywhere else.
 
     A login's enable password (#426) is sealed with its password, for the
-    same devices. An import that enters the password for more devices than the
-    saved enable password was for removes the enable password, which then
-    goes nowhere: a file never sends a saved one further (ADR-0007). On a
-    form, it goes with the password.
+    same devices. An import never sends a saved one further (ADR-0007). So
+    when one enters only the password of a login that has both, a device that
+    the saved ones weren't for waits for them (`_enable_stays`). On a form,
+    the enable password goes with the password.
 
     `renamed`: a device's old and new name (#747). A password that was sealed
     for it at its address is sealed for it there under the new name, and one
@@ -2502,13 +2511,10 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
             if t.password is None and old_password is None:
                 continue        # an enable password alone goes nowhere
             password = check_login_part(t.password) if t.password is not None else old_password
-            going = login_goes(t, targets, was_for)
+            going = login_goes(t, targets, was_for, old_enable)
             enable = (check_login_part(t.enable) if t.enable is not None
                       else None if t.drop_enable else old_enable)
             lines = typed_lines(name, Typed(t.password, t.enable))
-            if (t.saved_as is None and t.enable is None and enable is not None
-                    and not all(x in was_for for x in going)):
-                enable = None
             if old_enable is not None and enable is None:
                 lines.append(_secret_line(name, "deleted", ENABLE))
             if t.password is None:      # where the saved one goes on to
@@ -2583,7 +2589,9 @@ def new_login_secrets(vault: Vault, saved: Mapping[str, tuple[str, str]],
     """The ones in `found` that would change something, for the command line:
     an import that a job repeats changes nothing the second time. An enable
     password without a password, for a login whose saved password is missing
-    or can't be read, is left out, with a line in `notes`."""
+    or can't be read, is left out, with a line in `notes`. So is a line for
+    the devices that a password doesn't go to, because the login's enable
+    password stays as it is (`_enable_stays`)."""
     out = dict(found)
     for name in found:
         if name not in saved:
@@ -2596,10 +2604,18 @@ def new_login_secrets(vault: Vault, saved: Mapping[str, tuple[str, str]],
                 if notes is not None:
                     notes.append(_enable_alone(name, "patchbay can't read its saved password"))
             continue
-        t = _typed(found[name])
+        t, targets = _typed(found[name]), login_targets(new, name)
+        goes = targets
+        if _enable_stays(t, enable):
+            goes = login_goes(t, targets, was_for, enable)
+            if notes is not None and (wait := [f"{n} at {a}" for n, a in targets
+                                               if [n, a] not in goes]):
+                notes.append(
+                    f"login {name}: its password isn't given to {', '.join(wait)}, because the "
+                    "login also has an enable password. Set its enable_env too, or save the "
+                    "device's form on Settings.")
         if ((t.password is None or t.password == password)
-                and (t.enable is None or t.enable == enable)
-                and was_for == login_targets(new, name)):
+                and (t.enable is None or t.enable == enable) and was_for == goes):
             del out[name]
     left = drop_enable_alone(out, saved)
     if notes is not None:
