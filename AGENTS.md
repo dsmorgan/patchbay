@@ -4,8 +4,7 @@ Working notes for AI-assisted development, in the cross-tool `AGENTS.md`
 convention. Read `docs/architecture.md` (spec + roadmap) and
 `docs/pluggability.md` (component model) first. The rest of `docs/`:
 `collectors.md` (the collector contract), `configuration.md` (every
-variable), `deployment.md` (compose stack, upgrades, backups), `stack-internals.md` (what the stack does inside), `podman.md` (the Podman units),
-`plan/install-lifecycle.md` (the install and lifecycle plan, #311), and `adr/`
+variable), `deployment.md` (compose stack, upgrades, backups), `stack-internals.md` (what the stack does inside), `podman.md` (the Podman units), and `adr/`
 (decisions: 0001 page shell, 0002 routed view, 0003 alerting, 0004 MCP,
 0005 settings, 0006 upgrades, 0007 managed engines).
 
