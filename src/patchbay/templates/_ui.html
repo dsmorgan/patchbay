@@ -54,11 +54,14 @@ elif b %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q a
 {% set label = more | length ~ ' more address' ~ ('es' if more | length != 1 else '') %}
 <div class="addrs"><button type="button" class="addrs-n" aria-expanded="false"
   aria-label="+{{ more | length }}, {{ label }}">+{{ more | length }}</button><div
-  class="addrs-pop" popover="manual" role="dialog" aria-label="Every address"><table>
+  class="addrs-pop" popover="manual" role="dialog" aria-label="Every address">
+  {% for label, items in addrs | groupby('scope_label') %}
+  <details open><summary>{{ label }} ({{ items | length }})</summary><table>
   <tr><th>Family</th><th>Address</th><th>Source</th><th>NIC</th><th>Seen</th></tr>
-  {% for a in addrs %}<tr{% if a.shown %} class="addrs-shown"{% endif %}><td>{{ a.family }}</td><td class="mono">{{ a.ip }}</td><td>{{ a.sources | join(', ') or '-' }}</td><td>{{ a.nic or '-' }}</td><td>{% if a.last_seen %}{{ a.last_seen | ago }} ago{% else %}-{% endif %}</td></tr>
-  {% endfor %}</table>
-  <p class="addrs-note">Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed.</p></div></div>
+  {% for a in items %}<tr{% if a.shown %} class="addrs-shown"{% endif %}><td>{{ a.family }}</td><td class="mono">{{ a.ip }}</td><td>{{ a.sources | join(', ') or '-' }}</td><td>{{ a.nic or '-' }}</td><td>{% if a.last_seen %}{{ a.last_seen | ago }} ago{% else %}-{% endif %}</td></tr>
+  {% endfor %}</table></details>
+  {% endfor %}
+  <p class="addrs-note">Loopback, unspecified, and multicast addresses aren't listed.</p></div></div>
 {%- endif %}
 {%- endmacro %}
 {% macro guest_cells(v, addrs=none) -%}

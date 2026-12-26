@@ -266,6 +266,33 @@ def test_one_value_settings_save_and_go_back_to_the_default(path, client):
     assert load_settings().librenms_pin_ips == "once"       # the default (#309)
 
 
+def test_address_scope_settings_default_filter_and_reset(path, client):
+    from patchbay import db as pdb
+    put(path, {})
+    assert load_settings().address_scopes == pdb.ADDRESS_SCOPE_IDS
+    assert load_settings().address_drift_scopes == pdb.DEFAULT_DRIFT_SCOPES
+    page = client.get("/settings/addresses").text
+    for _, label in pdb.ADDRESS_SCOPES:
+        assert label in page
+        assert "checked" in page
+    chosen = {f"value.{s}": ("on" if s == "ipv6-global" else "")
+              for s in pdb.ADDRESS_SCOPE_IDS}
+    r = client.post("/settings/value", json={
+        "setting": "address_scopes", "id": view.value_id("address_scopes", stored(path).doc),
+        "inputs": chosen})
+    assert r.status_code == 200, r.text
+    assert stored(path).doc["address_scopes"] == ["ipv6-global"]
+    assert load_settings().address_scopes == ("ipv6-global",)
+    all_on = {f"value.{s}": "on" for s in pdb.ADDRESS_SCOPE_IDS}
+    assert client.post("/settings/value", json={
+        "setting": "address_scopes", "id": view.value_id("address_scopes", stored(path).doc),
+        "inputs": all_on}).status_code == 200
+    assert "address_scopes" not in stored(path).doc
+    assert load_settings().address_scopes == pdb.ADDRESS_SCOPE_IDS
+    with pytest.raises(ValueError):
+        store.SETTINGS["address_scopes"].check(["not-a-scope"])
+
+
 def test_the_pin_mode_is_a_choice_of_three(path, client):
     """#309: once by default, picked from a list; anything else is refused."""
     page = client.get("/settings/polling").text

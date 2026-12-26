@@ -150,6 +150,12 @@ SECTIONS: tuple[Section, ...] = (
         ("patch_panels",), tables=("patch_panels",),
         short="Panels"),
     Section(
+        "addresses", "Behavior", "Address lists",
+        "Which address scopes the pages, search, snapshots, and MCP show, and which drift "
+        "judges.",
+        ("addresses",), groups=("addresses",),
+        short="Addresses"),
+    Section(
         "polling", "Behavior", "Polling and updates",
         "How often patchbay polls, what it asks LibreNMS for, and whether it checks for new "
         "releases.",
@@ -499,6 +505,17 @@ def _interval(seconds: Any) -> str:
     return f"{n} seconds"
 
 
+def _addresses(v: Mapping[str, Any]) -> dict[str, Any]:
+    shown = _value(v, "address_scopes")
+    judged = _value(v, "address_drift_scopes")
+    if not shown or not judged:
+        return _state("")
+    n_shown = sum(1 for text in shown["inputs"].values() if text)
+    n_judged = sum(1 for text in judged["inputs"].values() if text)
+    total = len(shown["inputs"])
+    return _state(f"{n_shown} of {total} scopes shown, {n_judged} judged")
+
+
 def _polling(v: Mapping[str, Any]) -> dict[str, Any]:
     poll = _value(v, "poll_interval")
     every = (poll["inputs"][""] or poll["single"].default) if poll else ""
@@ -539,4 +556,5 @@ def _file(v: Mapping[str, Any]) -> dict[str, Any]:
 
 _STATES = {"sources": _sources, "devices": _devices, "snmp": _snmp, "logins": _logins,
            "cables": _cables, "internet": _internet, "vlans": _vlans, "panels": _panels,
-           "polling": _polling, "backups": _backups, "access": _access, "file": _file}
+           "addresses": _addresses, "polling": _polling, "backups": _backups,
+           "access": _access, "file": _file}

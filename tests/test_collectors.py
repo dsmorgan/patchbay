@@ -4937,7 +4937,7 @@ def _assert_dnsmasq_leases(conn):
     v6_lease = {(r["mac"], r["ip"]) for r in conn.execute(
         "SELECT mac, ip FROM nic_addresses WHERE how = 'lease'")}
     assert ("02:00:00:00:10:01", "2001:db8::101") in v6_lease
-    assert ("02:00:00:00:10:01", "fe80::101") not in v6_lease
+    assert ("02:00:00:00:10:01", "fe80::101") in v6_lease
     assert ("02:00:00:00:10:01", "192.0.2.101") not in v6_lease
 
 
@@ -5069,11 +5069,11 @@ def test_opnsense_unanswered_dnsmasq_keeps_ipv6_leases_of_a_mac_isc_lists(
     monkeypatch.setattr(_OnsClientIscListsDnsmasqMac, "rows", _dnsmasq_fixture()["rows"])
     monkeypatch.setattr(httpx, "Client", _OnsClientIscListsDnsmasqMac)
     OpnsenseCollector().collect(_ons_settings(clean_env), conn)
-    assert _lease_addresses(conn) == {"2001:db8::101"}
+    assert _lease_addresses(conn) == {"2001:db8::101", "fe80::101"}
 
     monkeypatch.setattr(_OnsClientIscListsDnsmasqMac, "status", status)
     OpnsenseCollector().collect(_ons_settings(clean_env), conn)
-    assert _lease_addresses(conn) == {"2001:db8::101"}
+    assert _lease_addresses(conn) == {"2001:db8::101", "fe80::101"}
 
 
 def test_opnsense_expired_ipv6_lease_is_retired_when_dnsmasq_answers(
@@ -6868,8 +6868,8 @@ def _guest_nic(mac, key, ips=(), cfg=()):
 
 def test_vsphere_records_every_guest_address_on_each_nic(conn, clean_env, monkeypatch):
     """#579: each VM NIC's guest addresses, IPv4 and IPv6, with the adapter's
-    label; link-local and invalid ones are left out, and the VM's management
-    address stays the guest's primary one."""
+    label; link-local stays with its scope and invalid ones are left out, and
+    the VM's management address stays the guest's primary one."""
     from patchbay.collectors.vsphere import VsphereCollector
     hyp = _vs_host("hyp1", portgroups=[("PG13", 13)])
     card = _VEthCard("02:00:00:00:0f:21", "PG13")
@@ -6882,11 +6882,12 @@ def test_vsphere_records_every_guest_address_on_each_nic(conn, clean_env, monkey
                         ("192.0.2.21", "preferred")])])
     _vs_stub(monkeypatch, [hyp], [vm])
     summary = VsphereCollector().collect(_vs_settings(clean_env), conn)
-    assert "3 guest addresses" in summary
+    assert "4 guest addresses" in summary
     assert _addrs(conn) == [
         ("02:00:00:00:0f:21", "192.0.2.21", "guest", "vsphere", "Network adapter 1"),
         ("02:00:00:00:0f:21", "192.0.2.22", "guest", "vsphere", "Network adapter 1"),
-        ("02:00:00:00:0f:21", "2001:db8::21", "guest", "vsphere", "Network adapter 1")]
+        ("02:00:00:00:0f:21", "2001:db8::21", "guest", "vsphere", "Network adapter 1"),
+        ("02:00:00:00:0f:21", "fe80::21", "guest", "vsphere", "Network adapter 1")]
     assert conn.execute("SELECT mgmt_ip FROM devices WHERE name = 'vm1'"
                         ).fetchone()[0] == "192.0.2.21"
     # the next poll's guest reports one address on the NIC: the rest go
@@ -6927,7 +6928,8 @@ def test_unifi_records_a_clients_ipv6_addresses(conn, clean_env, monkeypatch):
     UnifiCollector().collect(_unifi_settings(clean_env), conn)
     assert _addrs(conn) == [
         ("02:00:00:00:04:02", "2001:db8::52", "client", "unifi", None),
-        ("02:00:00:00:04:02", "2001:db8::5200", "client", "unifi", None)]
+        ("02:00:00:00:04:02", "2001:db8::5200", "client", "unifi", None),
+        ("02:00:00:00:04:02", "fe80::52", "client", "unifi", None)]
     assert conn.execute("SELECT ip FROM endpoints WHERE mac = '02:00:00:00:04:02'"
                         ).fetchone()[0] == "192.0.2.52"
     # an empty list is the controller's answer: the client has none now
@@ -7000,6 +7002,7 @@ def test_opnsense_ndp_rows_become_listed_addresses_only(conn, clean_env, monkeyp
     summary = OpnsenseCollector().collect(_ons_settings(clean_env), conn)
     assert "403" not in summary
     assert _addrs(conn) == [("02:00:00:00:0a:01", "2001:db8::61", "ndp", "opnsense", None),
+                            ("02:00:00:00:0a:01", "fe80::61", "ndp", "opnsense", None),
                             ("02:00:00:00:0a:02", "2001:db8::62", "ndp", "opnsense", None)]
     assert conn.execute("SELECT COUNT(*) FROM endpoints").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM address_sightings").fetchone()[0] == 0

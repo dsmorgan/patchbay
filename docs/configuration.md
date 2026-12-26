@@ -91,6 +91,8 @@ variables, once, at the first start: `PATCHBAY_LINKS`, `PATCHBAY_ALIASES`,
 | Check for new releases | `update_check` | `true` (the default) or `false` | See [Update check](#update-check) |
 | Query ISC DHCPv4 leases | `opnsense_isc_leases` | `true` (the default) or `false` | See [OPNsense API user privileges](#opnsense-api-user-privileges) |
 | Query Dnsmasq leases | `opnsense_dnsmasq_leases` | `true` (the default) or `false` | See [OPNsense API user privileges](#opnsense-api-user-privileges) |
+| Show address scopes | `address_scopes` | a list of scope names (default: all) | See [Address scopes](#address-scopes) |
+| Judge these address scopes in drift | `address_drift_scopes` | a list of scope names (default: all except link-local) | See [Address scopes](#address-scopes) |
 | Back up the database every day | `backup_schedule` | `true` (the default) or `false` | See [Scheduled backups](#scheduled-backups) |
 | Daily backup at | `backup_at` | `"03:00"` (the default) | |
 | Scheduled backups to keep | `backup_keep` | a whole number, 7 by default; 0 keeps all | |
@@ -2026,6 +2028,34 @@ off only until you fix that, and prefer either of the real fixes: install a cert
 a CA you trust, or use the VMCA root certificate (`https://<vcenter>/certs/download.zip`) as
 the CA file. With the check off, anything on the path can impersonate the server and receive
 the credential.
+
+### Address scopes
+
+Every address in the address lists has a scope. The scopes follow the RFCs and the
+IANA special-purpose registries:
+
+| Scope id | Shown as | Range and reference |
+|---|---|---|
+| `ipv4-private` | IPv4 private | RFC 1918: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 ([RFC 1918](https://www.rfc-editor.org/rfc/rfc1918)) |
+| `ipv4-link-local` | IPv4 link-local | 169.254.0.0/16 ([RFC 3927](https://www.rfc-editor.org/rfc/rfc3927)) |
+| `ipv4-public` | IPv4 public | other listed IPv4 unicast; special-purpose ranges per the [IANA IPv4 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml) |
+| `ipv6-link-local` | IPv6 link-local | fe80::/10 ([RFC 4291 §2.5.6](https://www.rfc-editor.org/rfc/rfc4291)) |
+| `ipv6-ula` | IPv6 unique local | fc00::/7 ([RFC 4193](https://www.rfc-editor.org/rfc/rfc4193)) |
+| `ipv6-global` | IPv6 global | other listed IPv6 unicast; special-purpose ranges per the [IANA IPv6 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml) |
+
+Loopback, unspecified, and multicast addresses are not listed. Link-local addresses
+are listed with their scope but are left out of drift by default.
+
+Two global settings choose the filters for every source and surface:
+
+- **Show address scopes** (`address_scopes`): which scopes appear on device, client,
+  and guest pages, search, snapshots, and MCP. All six are on by default.
+- **Judge these address scopes in drift** (`address_drift_scopes`): which scopes
+  count in drift and address holders. The two link-local scopes are off by default.
+
+Both are lists of scope ids in `settings.toml`, and checkbox lists under
+**Settings > Addresses**. The address popover groups addresses by scope and shows
+a count for each group; the show filter applies before counting.
 
 ### OPNsense API user privileges
 

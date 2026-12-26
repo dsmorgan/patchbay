@@ -1215,7 +1215,7 @@ def _pills(body: str) -> list[str]:
 
 
 def _popup(body: str) -> str:
-    return body.split('class="addrs-pop"', 1)[1].split("</table>", 1)[0]
+    return body.split('class="addrs-pop"', 1)[1].split('<p class="addrs-note"', 1)[0]
 
 
 def test_clients_list_every_address_behind_a_pill(clean_env, tmp_path, client):
@@ -1232,11 +1232,13 @@ def test_clients_list_every_address_behind_a_pill(clean_env, tmp_path, client):
     rows = _re.findall(r"<tr[^>]*><td>(IPv[46])</td><td class=\"mono\">([^<]+)</td>"
                        r"<td>([^<]+)</td><td>([^<]+)</td><td>([^<]+)</td></tr>",
                        _popup(body))
+    popup = _popup(body)
     assert [r[:4] for r in rows] == [("IPv4", "192.0.2.50", "unifi", "-"),
                                      ("IPv6", "2001:db8::50", "opnsense ndp, unifi client", "-")]
+    assert "IPv4 public (1)" in popup and "IPv6 global (1)" in popup
     # each address says how old it is
     assert all(r[4].endswith(" ago") for r in rows), rows
-    assert "Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed." in body
+    assert "Loopback, unspecified, and multicast addresses aren't listed." in body
     # the script and its styles come with every page, once
     assert body.count('class="addrs-pop"') == 1 and body.count(".addrs-pop {") == 1
     # the AP's own page lists its clients the same way

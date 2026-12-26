@@ -227,6 +227,18 @@ def _flag(v: Any) -> bool:
     return v
 
 
+def _scope_list(v: Any) -> list[str]:
+    if (not isinstance(v, list) or any(
+            not isinstance(s, str) or s not in db.ADDRESS_SCOPE_IDS for s in v)):
+        raise ValueError("must be a list of address scopes ("
+                         + ", ".join(db.ADDRESS_SCOPE_IDS) + ")")
+    return list(dict.fromkeys(v))
+
+
+def _show_scopes(v: Any) -> str:
+    return ", ".join(db.ADDRESS_SCOPE_LABELS.get(s, str(s)) for s in v) or "none"
+
+
 # --- devices and their SNMP credentials (#354, ADR-0007) --------------------------
 
 # the roles that can be chosen for a device (#697): each is on the map and in
@@ -642,6 +654,10 @@ SETTINGS: dict[str, Value | Rows] = {
     # OPNsense DHCPv4 lease backends (#609); both on unless turned off
     "opnsense_isc_leases": Value("", _flag, show=lambda v: "on" if v else "off"),
     "opnsense_dnsmasq_leases": Value("", _flag, show=lambda v: "on" if v else "off"),
+    # which address scopes the pages show and which drift judges; absent is
+    # the default (all shown; link-local not judged)
+    "address_scopes": Value("", _scope_list, show=_show_scopes),
+    "address_drift_scopes": Value("", _scope_list, show=_show_scopes),
     # scheduled backups (#341): a daily time, and how many to keep
     # deliver snapshot copies to the stack file's /share (#342)
     "snapshot_share": Value("", _flag, show=lambda v: "on" if v else "off"),

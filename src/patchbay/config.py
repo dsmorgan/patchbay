@@ -300,6 +300,10 @@ class Settings:
     # default, so both endpoints are called until one is turned off.
     opnsense_isc_leases: bool = True
     opnsense_dnsmasq_leases: bool = True
+    # Which address scopes the address lists show and which drift judges.
+    # Absent from the doc is the default: all shown; link-local not judged.
+    address_scopes: tuple[str, ...] = db.ADDRESS_SCOPE_IDS
+    address_drift_scopes: tuple[str, ...] = db.DEFAULT_DRIFT_SCOPES
     # Scheduled backups (#341): on unless turned off, at "HH:MM" local time
     # (None = 03:00), keeping this many (0 = all; None = the stored value
     # couldn't be read, so prune nothing).
@@ -439,6 +443,8 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
         librenms_discards=doc.get("librenms_discards", False),
         opnsense_isc_leases=doc.get("opnsense_isc_leases", True),
         opnsense_dnsmasq_leases=doc.get("opnsense_dnsmasq_leases", True),
+        address_scopes=tuple(doc.get("address_scopes", db.ADDRESS_SCOPE_IDS)),
+        address_drift_scopes=tuple(doc.get("address_drift_scopes", db.DEFAULT_DRIFT_SCOPES)),
         librenms_pin_ips=doc.get("librenms_pin_ips", "once"),
         update_check=doc.get("update_check", True),
         backup_schedule=doc.get("backup_schedule", True),

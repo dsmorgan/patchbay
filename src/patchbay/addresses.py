@@ -3,14 +3,17 @@
 A row on /clients or /guests shows one address: the endpoint's, or the
 VM's management address. The sources report more: a VM's guest tools list
 each address of each NIC, a wireless controller a client's IPv6 addresses,
-and the firewall its ARP and NDP tables and DHCP leases. This module puts
+the firewall its ARP and NDP tables and DHCP leases. This module puts
 them together by MAC, from `nic_addresses` (the addresses that only the
 lists use), `address_sightings` (the ones drift judges, #198), and the
 endpoint rows, so each address says which sources report it.
 
 It only reads, and nothing here feeds drift, placement, the maps, or a
-count: those read endpoints and address_sightings as before. Link-local
-addresses are never listed (`db.shown_address`).
+count: those read endpoints and address_sightings as before. The MCP server
+opens the database without migrating it, so a table that an older release
+didn't make reads as empty. Loopback, unspecified, and multicast addresses
+are never listed; link-local addresses are listed with their scope, and a
+caller's `address_scopes` setting chooses which scopes to show.
 """
 
 from __future__ import annotations
@@ -25,6 +28,15 @@ from .normalize import canon_mac
 FAMILY = {4: "IPv4", 6: "IPv6"}
 
 
+def _has(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                        (table,)).fetchone() is not None
+
+
+def _holds(held: dict, mac: str | None, ip: str | None) -> bool:
+    return held.get(db.shown_address(ip)) == canon_mac(mac or "")
+
+
 class Book:
     """Every address each source reports, by canonical MAC (`by_mac`), read
     once; `for_mac`, `for_device`, and `listed` shape them for one row.
@@ -34,13 +46,16 @@ class Book:
     Wi-Fi bridge's MAC that ARP shows at every address behind it doesn't
     list them, and a previous holder's lease doesn't put the address under
     two hosts. A `nic_addresses` row is the MAC's own report (its guest
-    tools, the controller's client entry, a neighbor entry), so it is
-    listed as it is. Each address keeps the newest `last_seen` of its
-    sources, so a list says how old each one is."""
+    tools, the controller's client entry, a neighbor entry), so it
+    is listed as it is. Each address keeps the newest `last_seen` of its
+    sources, so a list says how old each one is. With `scopes`, only the
+    addresses whose `db.address_scope` is in it are kept."""
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection,
+                 scopes: Iterable[str] | None = None) -> None:
         from .attention import address_holders
 
+        self.scopes = tuple(scopes) if scopes is not None else db.ADDRESS_SCOPE_IDS
         # canonical MAC -> address -> {"sources": set, "nic", "last_seen"}
         self.by_mac: dict[str, dict[str, dict]] = {}
         for r in conn.execute(
@@ -51,19 +66,16 @@ class Book:
         held = {db.shown_address(ip): canon_mac(h["mac"])
                 for ip, h in address_holders(conn).items()}
 
-        def holds(mac: str | None, ip: str | None) -> bool:
-            return held.get(db.shown_address(ip)) == canon_mac(mac or "")
-
         for r in conn.execute(
                 "SELECT mac, ip, kind, source, last_seen FROM address_sightings"):
-            if holds(r["mac"], r["ip"]):
+            if _holds(held, r["mac"], r["ip"]):
                 self._add(r["mac"], r["ip"], f"{r['source']} {r['kind']}", r["last_seen"])
         # the endpoint row's address, which a source can write without a
         # sighting (IPAM); named by its source alone where that source has
         # no sighting of the address already
         for r in conn.execute(
                 "SELECT mac, ip, source, last_seen FROM endpoints WHERE ip IS NOT NULL"):
-            if not holds(r["mac"], r["ip"]):
+            if not _holds(held, r["mac"], r["ip"]):
                 continue
             ip = db.shown_address(r["ip"])
             have = self.by_mac.get(canon_mac(r["mac"]), {}).get(ip or "", {})
@@ -75,7 +87,8 @@ class Book:
     def _add(self, mac: str | None, ip: str | None, label: str,
              last_seen: float | None, nic: str | None = None) -> None:
         m, a = canon_mac(mac or ""), db.shown_address(ip)
-        if not m or a is None:
+        scope = db.address_scope(ip)
+        if not m or a is None or scope is None or scope not in self.scopes:
             return
         e = self.by_mac.setdefault(m, {}).setdefault(
             a, {"sources": set(), "nic": None, "last_seen": None})
@@ -87,7 +100,8 @@ class Book:
     def for_mac(self, mac: str | None, primary: str | None = None,
                 primary_source: str | None = None) -> list[dict]:
         """The addresses of one MAC, as `listed` gives them."""
-        return listed(self.by_mac.get(canon_mac(mac or ""), {}), primary, primary_source)
+        return listed(self.by_mac.get(canon_mac(mac or ""), {}), primary, primary_source,
+                      self.scopes)
 
     def for_device(self, name: str, primary: str | None = None,
                    primary_source: str | None = None) -> list[dict]:
@@ -109,27 +123,40 @@ class Book:
                 m["nic"] = m["nic"] or e["nic"] or iface
                 m["last_seen"] = max(filter(None, (m["last_seen"], e["last_seen"])),
                                      default=None)
-        return listed(merged, primary, primary_source)
+        return listed(merged, primary, primary_source, self.scopes)
 
 
 def listed(entries: dict[str, dict], primary: str | None = None,
-           primary_source: str | None = None) -> list[dict]:
-    """One row's addresses, IPv4 first, each as {ip, family, sources, nic,
-    last_seen, shown}: `last_seen` is the newest of its sources' (epoch
-    seconds), and `shown` marks the one the row's address column already
-    shows (`primary`), which joins the list with `primary_source` and no
-    time when no source lists it. A row's "+N" counts the ones not shown."""
+           primary_source: str | None = None,
+           scopes: Iterable[str] | None = None) -> list[dict]:
+    """One row's addresses, IPv4 first, each as {ip, family, scope,
+    scope_label, sources, nic, last_seen, shown}: `last_seen` is the newest
+    of its sources' (epoch seconds), and `shown` marks the one the row's
+    address column already shows (`primary`), which joins the list with
+    `primary_source` and no time when no source lists it. A row's "+N"
+    counts the ones not shown. With `scopes`, addresses of other scopes are
+    left out."""
+    allowed = None if scopes is None else set(scopes)
+
+    def keep(ip: str) -> bool:
+        scope = db.address_scope(ip)
+        return scope is not None and (allowed is None or scope in allowed)
+
     rows = {ip: {"sources": set(e["sources"]), "nic": e["nic"],
                  "last_seen": e.get("last_seen")}
-            for ip, e in entries.items()}
+            for ip, e in entries.items() if keep(ip)}
     shown = db.shown_address(primary)
-    if shown is not None and shown not in rows:
+    if shown is not None and keep(shown) and shown not in rows:
         rows[shown] = {"sources": {primary_source} if primary_source else set(),
                        "nic": None, "last_seen": None}
     out = []
     for ip, e in rows.items():
         a = ipaddress.ip_address(ip)
+        scope = db.address_scope(ip)
         out.append({"ip": ip, "family": FAMILY[a.version],
+                    "scope": scope,
+                    "scope_label": (db.ADDRESS_SCOPE_LABELS[scope] if scope
+                                    else ""),
                     "sources": sorted(e["sources"]), "nic": e["nic"],
                     "last_seen": e["last_seen"],
                     "shown": ip == shown, "_key": (a.version, int(a))})
@@ -138,23 +165,25 @@ def listed(entries: dict[str, dict], primary: str | None = None,
 
 
 def for_guests(conn: sqlite3.Connection, guests: Iterable,
-               book: Book | None = None) -> dict[str, list[dict]]:
+               book: Book | None = None,
+               scopes: Iterable[str] | None = None) -> dict[str, list[dict]]:
     """Each guest's addresses by its name, for the guest tables. With no
     guests, reads nothing."""
     guests = list(guests)
     if not guests:
         return {}
-    book = book or Book(conn)
+    book = book or Book(conn, scopes)
     return {g["name"]: book.for_device(g["name"], g["mgmt_ip"], g["source"])
             for g in guests}
 
 
 def for_endpoints(conn: sqlite3.Connection, endpoints: Iterable,
-                  book: Book | None = None) -> dict[str, list[dict]]:
+                  book: Book | None = None,
+                  scopes: Iterable[str] | None = None) -> dict[str, list[dict]]:
     """Each endpoint's addresses by its MAC, as the row stores it. With no
     endpoints, reads nothing."""
     endpoints = list(endpoints)
     if not endpoints:
         return {}
-    book = book or Book(conn)
+    book = book or Book(conn, scopes)
     return {e["mac"]: book.for_mac(e["mac"], e["ip"], e["source"]) for e in endpoints}
