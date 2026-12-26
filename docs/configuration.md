@@ -883,7 +883,7 @@ counts. `config_diff` answers that Oxidized was too slow.
 ### Config history
 
 patchbay stores the config of an OPNsense firewall, and of each device whose config a
-[plugin](collectors.md#config-history) reports. It keeps the newest 50 revisions of
+[plugin](dev/plugin-config-history.md) reports. It keeps the newest 50 revisions of
 each one, and deletes older ones when a poll stores a new revision. To keep another
 number, change **Config versions to keep** on **Settings**; `0` keeps everything.
 
@@ -1399,7 +1399,7 @@ Devices > Device roles**: switch, router, firewall, access point, or hypervisor.
   role. With two, the device is on the map, and alerts, twice. So the second record says
   **same device as** the first, with a link, where another device has **choose**. If you
   chose a role for it in Settings, its entry there has a warning.
-  [Device roles for collectors](collectors.md#device-roles) says what to do instead.
+  [Device roles for collectors](dev/plugin-devices.md#device-roles) says what to do instead.
 
 ### Config backup logins
 

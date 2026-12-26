@@ -801,7 +801,7 @@ def record_rates(conn: sqlite3.Connection, device: str, iface: str, *,
                  in_discards: float | None = None, out_discards: float | None = None,
                  speed_bps: int | None = None, ts: float | None = None) -> bool:
     """Append one rate_history sample for a port: the load view's peak and
-    the port canaries read it (docs/collectors.md). Rates are per second,
+    the port canaries read it (docs/dev/plugin-rates.md). Rates are per second,
     bits for `*_bps`; pass None for a figure the source did not report, and
     for all of them when the port is not live, so a stale reading is never
     written as current. `speed_bps` is the port's physical speed this poll,
@@ -2539,8 +2539,8 @@ def save_addresses(conn: sqlite3.Connection, *, source: str, how: str,
 # The helpers are the contract, and the tables aren't. Each one that replaces
 # rows reads and checks everything it was given before its first write, so a
 # bad row or a generator that fails leaves the stored rows alone. None means
-# "the source didn't answer" and keeps the rows. docs/collectors.md lists what
-# an empty list does in each.
+# "the source didn't answer" and keeps the rows. docs/dev/plugin-replace.md lists
+# what an empty list does in each.
 
 @contextmanager
 def _whole(conn: sqlite3.Connection) -> Iterator[None]:
