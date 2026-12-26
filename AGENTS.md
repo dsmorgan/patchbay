@@ -7,8 +7,8 @@ Working notes for AI-assisted development, in the cross-tool `AGENTS.md` convent
   `docs/dev/plugin-*.md`. `docs/dev/in-tree.md` is for a built-in collector.
 - `docs/dev/`: `database.md`, `engines.md`, and `credentials.md` (what the stack does inside),
   `host-placement.md`, and [releasing.md](docs/dev/releasing.md).
-- `docs/configuration.md` (every variable), `docs/deployment.md` (the stack,
-  upgrades, backups), and `docs/podman.md` (the Podman units).
+- [docs/README.md](docs/README.md), the index of the user pages. `docs/configuration.md` and
+  `docs/deployment.md` only hold the headings that released versions link to: add nothing there.
 - `docs/adr/`, the decisions: 0001 page shell, 0002 routed view, 0003 alerting, 0004 MCP, 0005
   settings, 0006 upgrades, 0007 managed engines, 0008 plugin contract.
 
@@ -60,7 +60,7 @@ names, RFC 5737/3849 addresses, and locally administered MACs (`02:...`), as `de
 - A test that runs for 120 s dumps every thread's stack: read the dump to find a hang. At 240 s
   (`TEST_LIMIT_S`) the run stops, with no junit or coverage file. CI stops the job at 15 minutes.
 - `tests/test_docs_links.py` checks links into the docs. Give a new link from the app to them an entry
-  in its `REQUIRED` list, and never remove one.
+  in its `REQUIRED` list, and never remove one. It also fails when a page passes 1,800 words.
 - Check UI changes with screenshots, not by reading markup:
   `.venv/bin/python scripts/screenshots.py --out artifacts/shots/<change>` photographs the demo's pages
   with this checkout's code in headless Chrome (`--pages`, `--widths`; 600px shows the collapsed rail).
