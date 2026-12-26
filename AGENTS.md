@@ -1,8 +1,7 @@
 # AGENTS.md — patchbay
 
 Working notes for AI-assisted development, in the cross-tool `AGENTS.md`
-convention. Read `docs/architecture.md` (spec + roadmap) and
-`docs/pluggability.md` (component model) first. The rest of `docs/`:
+convention. Read `docs/architecture.md` first. The rest of `docs/`:
 `collectors.md` (the collector contract), `configuration.md` (every
 variable), `deployment.md` (compose stack, upgrades, backups), `dev/` (what the stack does inside: `database.md`, `engines.md`, `credentials.md`), `podman.md` (the Podman units), and `adr/`
 (decisions: 0001 page shell, 0002 routed view, 0003 alerting, 0004 MCP,
@@ -525,7 +524,7 @@ connection could read again. Never delete a `-journal` file.
   server (a guest router draws inside it), every router in a routing tier
   (columns from lane spans, uplink included, default-route holders last, a cloud
   per default route), single-homed hosts as ×N chips, and
-  the host-placement evidence order in docs/architecture.md — observation
+  the host-placement evidence order in docs/dev/host-placement.md — observation
   places, IPAM only names and fills, powered-off VMs and down devices don't
   count. Every placement rule has a scenario test in tests/test_routed.py; add
   one when changing how hosts, addresses, VLANs, or MACs are captured. What
