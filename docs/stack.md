@@ -40,7 +40,7 @@ Create `.env` beside `compose.yaml`, with only the keys that you change. Then ru
 | `PATCHBAY_ENGINES` | `latest` | The engines' release. Set it to the same release as `PATCHBAY_VERSION` |
 | `PATCHBAY_PORT` | `8113` | The host port of the web UI |
 | `PATCHBAY_BIND` | `0.0.0.0` | The host address that the port listens on: `127.0.0.1` behind a reverse proxy on this host, or `::` for IPv6 |
-| `TZ` | `UTC` | The time zone of every container, such as `Europe/Berlin` |
+| `TZ` | `UTC` | The time zone of every container, such as `America/New_York` |
 | `PATCHBAY_DATA` | A volume | A folder on the host for patchbay's data |
 | `PATCHBAY_CONFIGS` | A volume | A folder for the config backup engine's files |
 | `PATCHBAY_SHARE` | A volume | A folder for the snapshot copies that leave the host |
