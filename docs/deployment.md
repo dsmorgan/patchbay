@@ -354,10 +354,13 @@ installs it offline at startup, so most installs need no image of their own.
    previous plugins and installs the wheels again into a folder inside the
    container. To watch that, run `docker compose logs patchbay` and look for
    `patchbay: installing plugins`; it logs each installed version. If a wheel
-   fails, it is skipped and the others still install. If none install,
+   fails, or needs another version of a library than a plugin that is already
+   installed, it is skipped and the others still install. If none install,
    patchbay logs the error and starts without plugins. When the time limit
    passes, the remaining wheels are skipped. Commands run with `docker
-   compose exec` see the installed plugins too.
+   compose exec` see the installed plugins too. If you run the container with a
+   read-only root filesystem, mount a tmpfs at `/tmp` and one at
+   `/var/lib/patchbay`, which the install writes to.
 
 1. Open **Settings > Sources**. The plugin's row says whether it loaded, and if
    not, why. If it says that you haven't set it up, select **Add a source**.
@@ -1767,8 +1770,9 @@ lose what changed since then.
 1. In the `.env` beside `compose.yaml` (create the file if there's none), set
    `PATCHBAY_VERSION` to the earlier release.
    Leave `PATCHBAY_ENGINES` as it is: the engines stay on the newer release. If you
-   added a plugin, choose its version for that release, and run
-   `docker compose build --pull`.
+   added a plugin, choose its version for that release: in the wheel folder,
+   replace its wheel. Only a [plugin image](#build-a-plugin-image-instead) needs
+   a rebuild: `docker compose build --pull`.
 1. Start the earlier release. It refuses the database, and changes nothing:
 
    ```sh

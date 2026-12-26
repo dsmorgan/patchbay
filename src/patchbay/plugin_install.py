@@ -9,13 +9,14 @@ Nothing here runs in an ordinary checkout or for an install without wheels.
 
 The entrypoint deletes the previous plugin folder before starting Python and
 runs this module only when ``/plugins`` is present, so every start installs
-fresh. Each wheel is installed on its own: one bad wheel, or two plugins whose
-libraries conflict, leaves the others working. The image's own packages
-(including patchbay itself) are passed to uv's ``--excludes``, so a plugin may
-depend on them and still stays at the versions the image shipped with. A
-dry-run uv install without the excludes then checks those dependency
-requirements against the image's versions and logs a warning naming the plugin
-and the library when one needs another version.
+fresh. Plugins are added one at a time, each together with those already
+installed: a bad wheel, or a plugin that needs another version of a library
+than an installed plugin does, is skipped and the others keep working. The
+image's own packages (including patchbay itself) are passed to uv's
+``--excludes``, so a plugin may depend on them and still stays at the versions
+the image shipped with. A dry-run uv install without the excludes then checks
+those dependency requirements against the image's versions and logs a warning
+naming the plugin and the library when one needs another version.
 
 Installation is fail-open: an unreadable wheel, a failed dependency, or a time
 limit logs the error and starts patchbay without the plugins that didn't
@@ -83,7 +84,7 @@ def _discover(plugins_dir: Path) -> list[str]:
             continue
         try:
             projects.add(_wheel_project(path))
-        except (OSError, zipfile.BadZipFile, ValueError, KeyError) as error:
+        except Exception as error:  # a damaged file can raise nearly anything, such as zlib.error
             print(f"patchbay: skipping plugin wheel {path}: {error}", file=sys.stderr)
     return sorted(projects)
 
@@ -223,7 +224,9 @@ def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARG
                   file=sys.stderr)
             break
         try:
-            result = run([project], target, plugins_dir, excludes_path, remaining)
+            # naming the installed ones too makes uv refuse a conflicting library
+            # instead of replacing it
+            result = run([*installed, project], target, plugins_dir, excludes_path, remaining)
         except subprocess.TimeoutExpired:
             print(f"patchbay: plugin {project} timed out; skipping it", file=sys.stderr)
             break

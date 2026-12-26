@@ -201,7 +201,46 @@ def test_unreadable_or_invalid_wheels_are_skipped(tmp_path, capsys):
     assert pi.install(plugins, target, excludes, run=_runner(calls),
                       check=_check()) is True
     assert "skipping plugin wheel" in capsys.readouterr().err
-    assert [call[0] for call in calls] == [["helper-lib"], ["patchbay-example"]]
+    assert [call[0] for call in calls] == [["helper-lib"], ["helper-lib", "patchbay-example"]]
+
+
+def test_a_damaged_wheel_skips_only_itself(tmp_path, capsys):
+    plugins, excludes, target = _setup(tmp_path)
+    damaged = _wheel(plugins, "damaged", "1.0")
+    name = "damaged-1.0.dist-info/METADATA"
+    with zipfile.ZipFile(damaged, "w", zipfile.ZIP_DEFLATED) as wheel:
+        wheel.writestr(name, "Name: damaged\n" + "text " * 400)
+    data = bytearray(damaged.read_bytes())
+    start = 30 + len(name)  # the compressed data follows the local file header
+    data[start:start + 12] = b"\xff" * 12
+    damaged.write_bytes(data)
+    calls = []
+    assert pi.install(plugins, target, excludes, run=_runner(calls), check=_check()) is True
+    error = capsys.readouterr().err
+    assert "skipping plugin wheel" in error and damaged.name in error
+    assert [call[0][-1] for call in calls] == ["helper-lib", "patchbay-example"]
+
+
+def test_a_plugin_that_needs_another_library_version_is_skipped(tmp_path, capsys):
+    _need_uv()
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\n", encoding="utf-8")
+    _wheel(plugins, "alpha", "1.0", deps=("shared-lib==1.0",))
+    _wheel(plugins, "beta", "1.0", deps=("shared-lib==2.0",))
+    _wheel(plugins, "gamma", "1.0")
+    _wheel(plugins, "shared-lib", "1.0")
+    _wheel(plugins, "shared-lib", "2.0")
+    target = tmp_path / "state" / "plugins"
+    assert pi.install(plugins, target, excludes) is True
+    assert pi._installed_versions(target) == {
+        "alpha": "1.0", "gamma": "1.0", "shared-lib": "1.0"}
+    assert "VERSION = '1.0'" in (target / "shared_lib" / "__init__.py").read_text()
+    error = capsys.readouterr().err
+    assert "skipping plugin beta" in error
+    assert "shared-lib==2.0" in error  # uv's reason
+    assert "installed beta" not in error
 
 
 def test_a_time_limit_starts_without_plugins(tmp_path, capsys):
@@ -249,57 +288,147 @@ def _fake_python(tmp_path: Path, code: str) -> tuple[Path, Path]:
     return bin_dir, record
 
 
-def _entrypoint_env(tmp_path: Path, code: str = "0", *,
-                    plugins: Path | None = None):
+def _entrypoint(tmp_path: Path, code: str = "0", *, tools: dict[str, str] | None = None,
+                extra_env: dict[str, str] | None = None):
+    """Run a copy of the entrypoint whose two fixed plugin paths are in tmp_path."""
     data = tmp_path / "data"
     data.mkdir(exist_ok=True)
     bin_dir, record = _fake_python(tmp_path, code)
-    plugins = plugins or (tmp_path / "plugins")
-    target = tmp_path / "state" / "plugins"
-    env = {
-        "PATH": f"{bin_dir}:{os.environ['PATH']}",
-        "PATCHBAY_DB": str(data / "patchbay.db"),
-        "PATCHBAY_ENV": str(tmp_path / "absent.env"),
-        "PATCHBAY_PLUGINS_DIR": str(plugins),
-        "PATCHBAY_PLUGINS_TARGET": str(target),
-    }
-    return env, record, plugins, target
+    for name, body in (tools or {}).items():
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    text = (ROOT / "docker-entrypoint.sh").read_text()
+    for line, path in (("plugins_dir=/plugins\n", tmp_path / "plugins"),
+                       ("plugins_target=/var/lib/patchbay/plugins\n", _target(tmp_path))):
+        assert text.count(line) == 1, f"{line!r} isn't a fixed path in the entrypoint"
+        text = text.replace(line, f"{line.split('=')[0]}='{path}'\n")
+    script = tmp_path / "entrypoint.sh"
+    script.write_text(text, encoding="utf-8")
+    result = subprocess.run(
+        ["sh", str(script), "sh", "-c", "echo ran"], capture_output=True, text=True, cwd=ROOT,
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}",
+             "PATCHBAY_DB": str(data / "patchbay.db"),
+             "PATCHBAY_ENV": str(tmp_path / "absent.env"), **(extra_env or {})})
+    return result, record
+
+
+def _target(tmp_path: Path) -> Path:
+    return tmp_path / "state" / "plugins"
+
+
+def _old_plugins(tmp_path: Path) -> Path:
+    target = _target(tmp_path)
+    target.mkdir(parents=True)
+    (target / "old.py").write_text("old", encoding="utf-8")
+    return target
+
+
+def _ran(result) -> None:
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ran"
 
 
 def test_entrypoint_installs_plugins_fresh_and_still_runs_the_command(tmp_path):
-    env, record, plugins, target = _entrypoint_env(tmp_path)
-    plugins.mkdir()
-    target.mkdir(parents=True)
-    (target / "old.py").write_text("old", encoding="utf-8")
-    result = subprocess.run(
-        ["sh", str(ROOT / "docker-entrypoint.sh"), "sh", "-c", "echo ran"],
-        capture_output=True, text=True, env=env, cwd=ROOT)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "ran"
+    (tmp_path / "plugins").mkdir()
+    target = _old_plugins(tmp_path)
+    result, record = _entrypoint(tmp_path)
+    _ran(result)
     assert record.read_text().splitlines() == [
         "-m", "patchbay.plugin_install",
-        "--plugins-dir", str(plugins), "--target", str(target)]
+        "--plugins-dir", str(tmp_path / "plugins"), "--target", str(target)]
     assert not target.exists()
 
 
 def test_entrypoint_skips_plugins_without_the_folder(tmp_path):
-    env, record, _, target = _entrypoint_env(tmp_path)
-    target.mkdir(parents=True)
-    (target / "old.py").write_text("old", encoding="utf-8")
-    result = subprocess.run(
-        ["sh", str(ROOT / "docker-entrypoint.sh"), "sh", "-c", "echo ran"],
-        capture_output=True, text=True, env=env, cwd=ROOT)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "ran"
+    target = _old_plugins(tmp_path)
+    result, record = _entrypoint(tmp_path)
+    _ran(result)
+    assert result.stderr == ""
     assert not record.exists()
     assert not target.exists()
 
 
 def test_entrypoint_starts_even_when_the_installer_fails(tmp_path):
-    env, _, plugins, _ = _entrypoint_env(tmp_path, "1")
-    plugins.mkdir()
-    result = subprocess.run(
-        ["sh", str(ROOT / "docker-entrypoint.sh"), "sh", "-c", "echo ran"],
-        capture_output=True, text=True, env=env, cwd=ROOT)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "ran"
+    (tmp_path / "plugins").mkdir()
+    result, _ = _entrypoint(tmp_path, "1")
+    _ran(result)
+
+
+def test_entrypoint_deletes_only_its_fixed_plugin_folder(tmp_path):
+    text = (ROOT / "docker-entrypoint.sh").read_text()
+    assert "PATCHBAY_PLUGINS" not in text
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    (kept / "file").write_text("keep", encoding="utf-8")
+    names = ("PATCHBAY_PLUGINS_TARGET", "PATCHBAY_PLUGINS_DIR", "plugins_target", "plugins_dir")
+    result, record = _entrypoint(tmp_path, extra_env=dict.fromkeys(names, str(kept)))
+    _ran(result)
+    assert (kept / "file").is_file()
+    assert not record.exists()
+
+
+def test_entrypoint_deletes_a_folder_without_write_permission(tmp_path):
+    target = _old_plugins(tmp_path)
+    nested = target / "package"
+    nested.mkdir()
+    (nested / "old.py").write_text("old", encoding="utf-8")
+    nested.chmod(0o500)
+    target.chmod(0o500)
+    try:
+        result, _ = _entrypoint(tmp_path)
+        _ran(result)
+        assert result.stderr == ""
+        assert list(target.parent.iterdir()) == []
+    finally:
+        for folder in (target, nested):
+            if folder.exists():
+                folder.chmod(0o700)
+
+
+def test_entrypoint_removes_a_link_and_leaves_its_folder_alone(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file").write_text("keep", encoding="utf-8")
+    outside.chmod(0o500)
+    target = _target(tmp_path)
+    target.parent.mkdir()
+    target.symlink_to(outside)
+    try:
+        result, _ = _entrypoint(tmp_path)
+        _ran(result)
+        assert not target.is_symlink()
+        assert outside.stat().st_mode & 0o777 == 0o500
+        assert (outside / "file").is_file()
+    finally:
+        outside.chmod(0o700)
+
+
+def test_entrypoint_moves_a_folder_it_cannot_delete(tmp_path):
+    (tmp_path / "plugins").mkdir()
+    target = _old_plugins(tmp_path)
+    (target.parent / "plugins.old1").mkdir()
+    result, record = _entrypoint(tmp_path, tools={"rm": "exit 1"})
+    _ran(result)
+    assert not target.exists()
+    assert (target.parent / "plugins.old2" / "old.py").is_file()
+    assert record.exists()
+
+
+def test_entrypoint_never_uses_a_folder_that_stays(tmp_path):
+    (tmp_path / "plugins").mkdir()
+    target = _old_plugins(tmp_path)
+    tools = {"rm": "exit 1", "mv": "exit 1"}
+    result, record = _entrypoint(tmp_path, tools=tools)
+    assert result.returncode == 1
+    assert "ran" not in result.stdout
+    assert f"cannot clear {target}" in result.stderr
+    assert not record.exists()
+
+
+def test_entrypoint_starts_without_plugins_when_an_empty_folder_stays(tmp_path):
+    (tmp_path / "plugins").mkdir()
+    _target(tmp_path).mkdir(parents=True)
+    result, record = _entrypoint(tmp_path, tools={"rm": "exit 1", "mv": "exit 1"})
+    _ran(result)
+    assert "starting without plugins" in result.stderr
+    assert not record.exists()

@@ -213,15 +213,19 @@ If a wheel fails, it is skipped and the others still install. If none install,
 or a file is unreadable, patchbay logs the error and still starts without the
 plugins that didn't install. When the time limit passes, the remaining wheels
 are skipped. A command run directly in the container, such as `podman exec
-patchbay patchbay poll --source starter`, sees the installed plugins too.
+patchbay patchbay poll --source starter`, sees the installed plugins too. A
+[read-only root filesystem](deployment.md#install-a-plugin) needs a tmpfs at
+`/tmp` and one at `/var/lib/patchbay`.
 
 At an [upgrade](#upgrade), no plugin image rebuild is needed: replace the
 units, reload, and restart as usual. After changing the wheels, restart both
 services. To remove a plugin, delete its wheel or empty the folder and restart.
 
 If you prefer an image with the plugin baked in, follow [Build a plugin image
-instead](deployment.md#build-a-plugin-image-instead), and set `Image=` on the
-`patchbay` and `patchbay-poller` units to that image.
+instead](deployment.md#build-a-plugin-image-instead) for the Dockerfile. Build it
+with the `podman build` command under [Upgrade](#upgrade), with `$VERSION` set to
+your release, and set `Image=` on the `patchbay` and `patchbay-poller` units to
+that image.
 
 ### Keep a volume in a host folder
 
@@ -298,10 +302,18 @@ see [Rotate the engine's credentials](stack-internals.md#rotate-the-engines-cred
    tar -tzf patchbay-quadlet.tar.gz > /dev/null
    ```
 
-1. If you built a [plugin image](#install-a-plugin), build it on the new
-   release and set the units to it now, while the stack still runs: repeat the
-   build and the image steps there, in the same shell, which keeps `VERSION`.
-   A wheel folder needs no build step.
+1. If you built a [plugin image](deployment.md#build-a-plugin-image-instead),
+   build it on the new release now, while the stack still runs. Run this in the
+   same shell, which keeps `VERSION`, with `plugins` replaced by the folder that
+   holds your Dockerfile:
+
+   ```sh
+   podman build --pull=always --build-arg PATCHBAY_VERSION=$VERSION \
+     -t localhost/patchbay-plugins:$VERSION plugins
+   ```
+
+   Then set `Image=` to that tag where you set it for the `patchbay` and
+   `patchbay-poller` units. A wheel folder needs no build step.
 
 1. Stop the stack, replace the units, and start it. Stop it before you remove
    the old files: a unit that the new release dropped would otherwise keep
