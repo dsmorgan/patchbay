@@ -1683,7 +1683,7 @@ services. Otherwise, **Settings** lists what to enter again.
 
 If the command refuses a backup from before 0.49.0, see
 [A database from before 0.49.0](#a-database-from-before-0490).
-[What a restore does](stack-internals.md#what-a-restore-does) has the details.
+[What a restore does](dev/database.md#what-a-restore-does) has the details.
 
 ### Restore on a new host from the setup page
 
@@ -1748,7 +1748,7 @@ If patchbay can't write the backup, it doesn't touch the database, and doesn't s
 If the upgrade fails or is cut off, patchbay puts the backup back. In both cases,
 `docker compose logs patchbay poller` says why. The data folder needs a file system that
 supports `flock`, such as a local disk. See
-[How a start migrates the database](stack-internals.md#how-a-start-migrates-the-database).
+[How a start migrates the database](dev/database.md#how-a-start-migrates-the-database).
 
 ### Supported moves
 
@@ -1830,15 +1830,15 @@ file of your own uses `latest`, change it to `1` when 1.0.0 is out.
 
 ### Engine images
 
-What the two engine images add to LibreNMS and Oxidized, and how they start. See [Engine images](stack-internals.md#engine-images).
+What the two engine images add to LibreNMS and Oxidized, and how they start. See [Engine images](dev/engines.md#engine-images).
 
 ### What the engines share with patchbay
 
-The files that patchbay and its engines exchange, and what the setup writes to LibreNMS. See [What the engines share with patchbay](stack-internals.md#what-the-engines-share-with-patchbay).
+The files that patchbay and its engines exchange, and what the setup writes to LibreNMS. See [What the engines share with patchbay](dev/engines.md).
 
 ### Rotate the engine's credentials
 
-**Ops** rotates the monitoring engine's API token and database password. See [Rotate the engine's credentials](stack-internals.md#rotate-the-engines-credentials).
+**Ops** rotates the monitoring engine's API token and database password. See [Rotate the engine's credentials](dev/credentials.md#rotate-the-engines-credentials).
 
 ## Where the state lives
 
