@@ -35,6 +35,7 @@ These add a row or update the one with the same key, so repeated polls converge:
 | `db.save_config(conn, source=…, device=…, document=…, keep=settings.config_keep, secrets=[…])` | adds a revision if the config changed | see [Config history](plugin-config-history.md) |
 | `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | an API answer, for debugging. Kept for an hour, and the newest of each `(source, endpoint)` for up to 7 days |
 | `db.record_rates(conn, device, iface, in_bps=…, …)` | adds one sample | see [Rates and boot times](plugin-rates.md) |
+| `db.record_boot(conn, device, source, uptime_s=…, …)` | (source, `ref`) | see [Report boot times](plugin-rates.md#report-boot-times) |
 
 ### The fields
 
@@ -73,9 +74,10 @@ raise `TypeError`.
 If your source reports current rates, pass `reports_rates=True`. A rate of `None` then clears the
 stored one. Without it, `None` keeps the last rate.
 
-**Never write a stale status, speed, or rate as current.** If your source caches the last reading of
-a device that is off, or of a down port, pass `None` for them. A name, a MAC, and an address are
-still worth writing.
+**Never write a stale status, speed, or rate as current.** If your source knows that a device or a
+port is down, pass `down`: `None` keeps the last status, so nothing would alert. If it only has the
+last reading of a device that is off, pass `None` for its ports' status and speed, and for every
+rate. A name, a MAC, and an address are still worth writing.
 
 `db.upsert_endpoint`:
 

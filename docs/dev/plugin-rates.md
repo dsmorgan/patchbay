@@ -56,7 +56,7 @@ A collector that can read a device's uptime or boot time calls this once per dev
 only for a device that is up:
 
 ```python
-db.record_boot(conn, device, NAME, uptime_s=…)      # or booted_at=…, in epoch seconds
+db.record_boot(conn, device, NAME, uptime_s=…)      # seconds; or booted_at=…, in epoch seconds
 ```
 
 It returns the boot time, or `None`. When the uptime fell, or the boot time moved forward, it
@@ -67,7 +67,7 @@ report. A figure that you don't pass changes nothing.
 | Optional argument | Value |
 |---|---|
 | `ref` | your source's own id for the device. It keeps two devices with one name apart |
-| `as_of` | when your source read the uptime. An uptime that falls to a boot time before the previous report is a dip, and not a restart |
+| `as_of` | when your source read the uptime, in epoch seconds. patchbay uses it only if it's at most 30 minutes old. An uptime that falls to a boot time before the previous report is a dip, and not a restart |
 
 A port's last change is the `last_change` field of `db.upsert_interface`, in epoch seconds, or
 `None` to leave the stored one. If your source gives it as a system uptime, as SNMP's `ifLastChange`
