@@ -69,11 +69,30 @@ umask 077
 # Optional collector plugins: wheels mounted at /plugins are installed
 # offline into /var/lib/patchbay/plugins, which the image's .pth puts after
 # patchbay's own libraries. Install fresh at each start; when there is no
-# /plugins folder, skip all of it. A failure logs and still starts the command.
-plugins_dir=${PATCHBAY_PLUGINS_DIR:-/plugins}
-plugins_target=${PATCHBAY_PLUGINS_TARGET:-/var/lib/patchbay/plugins}
+# /plugins folder, skip all of it. A failed install logs and still starts the command.
+plugins_dir=/plugins
+plugins_target=/var/lib/patchbay/plugins
+present() { [ -e "$1" ] || [ -L "$1" ]; }
+# a folder without write permission can be deleted too; a link is only removed
+if [ -d "$plugins_target" ] && [ ! -L "$plugins_target" ]; then
+    chmod -R u+rwX "$plugins_target" 2>/dev/null || true
+fi
 rm -rf "$plugins_target" || true
-if [ -d "$plugins_dir" ]; then
+# what can't be deleted moves out of Python's path, under a name not in use
+if present "$plugins_target"; then
+    n=1
+    while present "$plugins_target.old$n"; do n=$((n + 1)); done
+    mv "$plugins_target" "$plugins_target.old$n" 2>/dev/null || true
+fi
+if present "$plugins_target"; then
+    # such as a volume mounted right there: if it isn't empty, the previous
+    # plugins would still load
+    if ! left=$(ls -A "$plugins_target" 2>/dev/null) || [ -n "$left" ]; then
+        echo "patchbay: cannot clear $plugins_target, so patchbay doesn't start. Remove any mount there, and recreate the container." >&2
+        exit 1
+    fi
+    echo "patchbay: cannot replace $plugins_target; starting without plugins. Remove any mount there, and recreate the container." >&2
+elif [ -d "$plugins_dir" ]; then
     python -m patchbay.plugin_install --plugins-dir "$plugins_dir" --target "$plugins_target" || true
 fi
 exec "$@"

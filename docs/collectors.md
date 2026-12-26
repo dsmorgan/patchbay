@@ -1159,7 +1159,8 @@ proxmox = "patchbay_proxmox:collector"       # instance or zero-arg factory
 The entry point names an instance, a class, or a function without arguments
 that returns the instance. Install the package next to patchbay, and it is
 discovered at startup: `pip install patchbay-proxmox` in the same Python
-environment, or a small image of your own with the container
+environment, or with the container, a wheel in the folder mounted at
+`/plugins` or a small image of your own
 ([Compose](deployment.md#install-a-plugin),
 [Podman](podman.md#install-a-plugin)). List what your package needs, but don't
 pin a library that patchbay uses to one version, or the two can't be installed
