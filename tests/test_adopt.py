@@ -334,9 +334,9 @@ def test_from_a_librenms_you_run_adoption_only_reads(engine, signed_in, clean_en
     engine.rows = [row("sw1", "192.0.2.10")]
     engine.store()
     page = signed_in.get("/settings/devices").text
-    assert "Your LibreNMS has 1 device" in page and "nothing changes there" in page
+    assert "Your LibreNMS has 1 device" in page and "Adopting them changes nothing in your LibreNMS" in page
     review = review_engine(signed_in, ["sw1"]).text
-    assert "only reads your LibreNMS" in review
+    assert "Adopting them changes nothing in your LibreNMS" in review
     r = post(signed_in, "/settings/devices/adopt/engine", {
         "pick": ["sw1"], "plan": plan_of(review), "confirmed": "yes", "name.0": "s"})
     assert r.status_code == 200 and "only read your LibreNMS" in r.text

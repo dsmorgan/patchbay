@@ -11,7 +11,7 @@
   <p class="help">{{ origin }} has {{ E.candidates | length }} device{{ "" if E.candidates | length == 1 else "s" }}
     that patchbay's list doesn't. Adopt them, and patchbay keeps them on its list, with their SNMP
     credentials{% if E.managed %}, and adds each one again where the engine lacks it, as after a
-    restore{% else %}. patchbay only reads your LibreNMS: nothing changes there, now or later{% endif %}.
+    restore{% else %}. Adopting them changes nothing in your LibreNMS{% endif %}.
     Nothing changes until you confirm on the next page.{% if E.matched %} {{ E.matched }} more
     {{ "is" if E.matched == 1 else "are" }} on patchbay's list already.{% endif %}</p>
   <form method="post" action="/settings/devices/adopt/engine" class="plain" autocomplete="off">
