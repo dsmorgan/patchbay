@@ -8,9 +8,29 @@ put.
 
 ## [Unreleased]
 
+## [0.53.0] — 2026-12-26
+
+### Upgrade notes
+- If patchbay reads OPNsense, it now asks both DHCP servers, ISC and Dnsmasq, for leases at each poll. If **Ops** then names the privilege **Services: Dnsmasq DNS/DHCP: Settings**, grant it, or turn off **Query Dnsmasq leases** on **Settings > Sources** if Dnsmasq doesn't give out addresses. (#609)
+
 ### Added
-- The OPNsense poll reads leases from every enabled lease backend (ISC DHCPv4 and Dnsmasq) and combines the answers, so ISC static mappings no longer hide Dnsmasq leases. Expired Dnsmasq leases are skipped, IPv6 leases are kept in the address lists without overwriting an endpoint's IPv4 address, and its `*` placeholder hostname is treated as no name. Two new settings under **Settings > Data sources**, **Query ISC DHCPv4 leases** and **Query Dnsmasq leases**, choose which backends patchbay asks. Both are on by default, so both lease endpoints are called until you turn one off. For Dnsmasq leases, grant **Services: Dnsmasq DNS/DHCP: Settings**. A firewall with no active ISC leases can get a 403 note on each poll until you grant it or turn **Query Dnsmasq leases** off. A 403 from another lease backend stays out of the poll summary when one supplied active leases, but stays when it supplied only static mappings. (#609)
-- A plugin can be installed without building a container image: mount a read-only folder of wheels at `/plugins`, and patchbay installs them offline at each start with uv (no package index, builds, or `git` in the image), fresh into an empty plugin folder. A plugin can depend on patchbay's own libraries and on `patchbay` itself, which stay at the image's versions; the folder may hold wheels for more than one version or architecture. Plugins are added one at a time, so a failed or damaged wheel, a plugin that needs another version of a library than an installed plugin does, or the time limit skips only what it affects and leaves the others working. The log names each installed version and any ignored source archive. A `.pth` file makes the plugins visible to `docker exec` too. The Docker and Podman guides document building a wheel with patchbay's image, with a derived image kept as an alternative. (#660)
+- The OPNsense poll reads the leases of ISC DHCPv4 and of Dnsmasq, and combines them, so ISC static mappings no longer hide Dnsmasq leases. It skips expired Dnsmasq leases, and lists a host's IPv6 leases beside its IPv4 address. Two new settings under **Settings > Sources**, **Query ISC DHCPv4 leases** and **Query Dnsmasq leases**, choose which ones patchbay asks. Both are on by default. (#609)
+- You can install a plugin without building a container image: put its wheel in a folder, and mount the folder read-only at `/plugins`. patchbay installs the wheels at each start, with no network access. One that fails doesn't stop the others, and the log names each version that it installed. The steps are in [Install a plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/plugins.md). (#660)
+- **Settings > Sources** lists the plugin files in `/plugins` that weren't installed, and why. (#777)
+
+### Changed
+- The documentation is now short pages, one for each topic, with an index in [docs/README.md](https://github.com/dsmorgan/patchbay/blob/main/docs/README.md). The configuration and deployment guides are lists of links to them. (#776)
+- The **+N** list beside an address groups the host's addresses by scope: IPv4 private, shared (`100.64.0.0/10`), or public, and IPv6 unique local or global. The MCP `find` and `device` tools give each address its `scope`. Thanks to Finkregh for the idea and the first version. (#772)
+- The edit form of a device says that the maps go on showing the system name that a device reports. (#777)
+- **Settings > Devices** says when patchbay next tries a device that the monitoring engine refused, and a poll that you start tries it at once. (#777)
+- **Ops** says that a poll has warnings, instead of "some sources failed", when no source failed. (#777)
+- The OPNsense and pfSense source forms link to the privileges and the package that they need, the restore page's hint names **Back up now**, and a poll no longer says "no parseable configs" about devices without VLANs. (#777)
+- The LibreNMS source form asks for an API token of a user who can edit devices, and says that a read-only user's token works with pinning set to **Off**. (#777)
+- **Adopt devices** no longer says that patchbay never writes to your LibreNMS: pinning devices to their addresses does, and is on by default. (#777)
+
+### Fixed
+- The maps show a router or firewall VM that reports another name than its VM has, such as a new VyOS install, on its hypervisor. patchbay matches the two by the MAC addresses of the VM's adapters. **Routed** draws the router once, inside the virtualization box, and **Topology** draws its line to the hypervisor. If the match isn't clear, nothing changes. (#773)
+- A settings file import that adds a device to a config backup login, and sets the login's password without its enable password, no longer deletes the saved enable password. The new device waits for both, and the command says so. (#791)
 
 ## [0.52.0] — 2026-12-25
 
