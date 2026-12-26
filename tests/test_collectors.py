@@ -35,13 +35,10 @@ def test_vendor_default_descr_scrubbed():
 _DOCS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs")
 
 
-def _docs_privilege_rows(name: str = "opnsense.md") -> dict[str, str]:
-    """Privilege → need, from the table in one page of the docs. Both pages
-    have it until configuration.md becomes a list of links (#776)."""
-    heading, end = {"configuration.md": ("### OPNsense API user privileges", "\n### "),
-                    "opnsense.md": ("\n## Privileges", "\n## ")}[name]
-    text = open(os.path.join(_DOCS, name), encoding="utf-8").read()
-    section = text.split(heading, 1)[1].split(end, 1)[0]
+def _docs_privilege_rows() -> dict[str, str]:
+    """Privilege → need, from the table in docs/opnsense.md."""
+    text = open(os.path.join(_DOCS, "opnsense.md"), encoding="utf-8").read()
+    section = text.split("\n## Privileges", 1)[1].split("\n## ", 1)[0]
     rows = re.findall(r"^\| ([^|]+?) \| (Required|Optional|Recommended) \|", section, re.M)
     return dict(rows)
 
@@ -62,15 +59,14 @@ def test_opnsense_403_notes_name_the_privilege():
     assert "matching page privilege" in _forbidden_note("some/new/endpoint")
 
 
-@pytest.mark.parametrize("name", ["configuration.md", "opnsense.md"])
-def test_opnsense_privilege_docs_table_matches_the_hints(name):
+def test_opnsense_privilege_docs_table_matches_the_hints():
     """The docs list exactly the privileges the 403 hints name, with the
     same need, so the two can't drift (#188)."""
     from patchbay.collectors.opnsense import PRIVILEGES, _forbidden_note, privilege_table
 
-    docs = _docs_privilege_rows(name)
+    docs = _docs_privilege_rows()
     assert docs == {p.name: p.need for p in PRIVILEGES}
-    text = open(os.path.join(_DOCS, name), encoding="utf-8").read()
+    text = open(os.path.join(_DOCS, "opnsense.md"), encoding="utf-8").read()
     assert privilege_table() in text, "regenerate the table with privilege_table()"
     for p in PRIVILEGES:
         for path in p.paths:

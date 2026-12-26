@@ -545,8 +545,7 @@ def test_the_maps_draw_an_unmonitored_tunnel_as_neither_up_nor_down(fw):
     assert (tun["status"], tun["peer"]) == (db.GATEWAY_UNMONITORED, None)
 
 
-@pytest.mark.parametrize("name", ["configuration.md", "pfsense.md"])
-def test_the_docs_list_the_privilege_of_each_request(name):
-    docs = (Path(__file__).resolve().parents[1] / "docs" / name).read_text(encoding="utf-8")
+def test_the_docs_list_the_privilege_of_each_request():
+    docs = (Path(__file__).resolve().parents[1] / "docs/pfsense.md").read_text(encoding="utf-8")
     for path in ANSWERS:
         assert f"| REST API - /api/v2/{path} GET |" in docs
