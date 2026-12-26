@@ -179,7 +179,7 @@ def test_the_environment_page_has_every_variable():
     code = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "src/patchbay").rglob("*.py"))
     read = {*store.VARS, *sources.VARS, sources.OVERRIDE,
             *re.findall(r"""["'](PATCHBAY_[A-Z_]+)["']""", code)}
-    # patchbay's own flags, a removed one, and those of the .env beside the stack file
+    # patchbay's own flags, and a removed one
     read -= {"PATCHBAY_SETUP", "PATCHBAY_SIGNIN_UNREADABLE", "PATCHBAY_EXPECT"}
     assert "PATCHBAY_OIDC_SCOPES" in read
     assert not {var for var in read if f"`{var}`" not in text}

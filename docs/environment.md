@@ -28,7 +28,7 @@ warn you.
 | `PATCHBAY_SETTINGS_FILE` | `settings.toml` beside the database | The path of [the settings file](settings-file.md) |
 | `PATCHBAY_SNAPSHOT_DIR` | `snapshots/` beside the database | Where patchbay writes [snapshots](snapshots.md) |
 | `PATCHBAY_SNAPSHOT_DELIVER_DIR` | None | A second folder for a copy of each snapshot. It wins over the share setting on **Settings** |
-| `PATCHBAY_TLS_VERIFY` | `1` | The certificate check when patchbay connects to a source: `1`, `0`, or the path of a CA file. Each source can have its own |
+| `PATCHBAY_TLS_VERIFY` | `1` | The certificate check for sources and the OIDC provider: `1`, `0`, or the path of a CA file. With `0`, something else can pose as either. Each source can have its own |
 | `PATCHBAY_BUILD` | Set by the image | The build shown in the page header |
 | `PATCHBAY_STACK` | Set by the stack file | The stack file's revision. Don't set it yourself |
 | `TZ` | `UTC` in the stack | The [time zone](settings.md#set-the-time-zone). Set it in the `.env` beside the stack file |
@@ -66,7 +66,7 @@ For `PATCHBAY_AUTH=oidc`:
 | `PATCHBAY_OIDC_USERINFO_URL` | None | Where to read who signed in. Without it, patchbay uses the ID token |
 | `PATCHBAY_OIDC_SCOPES` | `openid email profile` | The scopes to ask for |
 | `PATCHBAY_OIDC_IDENTITY_PATH` | `email` | The claim that identifies a person |
-| `PATCHBAY_OIDC_ALLOWED` | Anyone at the provider | Who may sign in, separated by commas |
+| `PATCHBAY_OIDC_ALLOWED` | Anyone at the provider | Who may sign in, separated by commas. Set it: without it, everyone with an account at the provider can sign in |
 | `PATCHBAY_OIDC_REDIRECT_URL` | Taken from the request | The redirect URL that you registered |
 
 ## MCP
