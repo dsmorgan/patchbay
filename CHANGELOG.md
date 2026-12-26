@@ -9,7 +9,7 @@ put.
 ## [Unreleased]
 
 ### Added
-- The OPNsense poll reads leases from every enabled lease backend (ISC DHCPv4 and Dnsmasq) and combines the answers, so ISC static mappings no longer hide Dnsmasq leases. Expired Dnsmasq leases are skipped, IPv6 leases are kept in the address lists without overwriting an endpoint's IPv4 address, and its `*` placeholder hostname is treated as no name. Two new settings under **Settings > Data sources**, **Query ISC DHCPv4 leases** and **Query Dnsmasq leases**, choose which backends patchbay asks; both are on by default, and an unused endpoint is never called. A 403 from another lease backend stays out of the poll summary when one supplied active leases, but stays when it supplied only static mappings. (#609)
+- The OPNsense poll reads leases from every enabled lease backend (ISC DHCPv4 and Dnsmasq) and combines the answers, so ISC static mappings no longer hide Dnsmasq leases. Expired Dnsmasq leases are skipped, IPv6 leases are kept in the address lists without overwriting an endpoint's IPv4 address, and its `*` placeholder hostname is treated as no name. Two new settings under **Settings > Data sources**, **Query ISC DHCPv4 leases** and **Query Dnsmasq leases**, choose which backends patchbay asks. Both are on by default, so both lease endpoints are called until you turn one off. For Dnsmasq leases, grant **Services: Dnsmasq DNS/DHCP: Settings**. A firewall with no active ISC leases can get a 403 note on each poll until you grant it or turn **Query Dnsmasq leases** off. A 403 from another lease backend stays out of the poll summary when one supplied active leases, but stays when it supplied only static mappings. (#609)
 
 ## [0.52.0] — 2026-12-25
 

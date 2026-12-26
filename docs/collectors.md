@@ -840,7 +840,7 @@ The built-in collectors report:
 |---|---|
 | vSphere | each VM NIC's addresses from `guest.net` (the guest tools), IPv4 and IPv6, with the adapter's label |
 | UniFi | a client's `ipv6_addresses`, where the controller reports them; an older controller that leaves the field out changes nothing |
-| OPNsense | the NDP table (`diagnostics/interface/get_ndp`), with the **Diagnostics: NDP Table** privilege, beside **Diagnostics: ARP Table** for the ARP table, and IPv6 leases from ISC DHCPv4 or Dnsmasq under the `lease` kind. Without NDP, the poll notes the 403 and the lists lack those IPv6 neighbor addresses; see [OPNsense API user privileges](configuration.md#opnsense-api-user-privileges) |
+| OPNsense | the NDP table (`diagnostics/interface/get_ndp`), with the **Diagnostics: NDP Table** privilege, beside **Diagnostics: ARP Table** for the ARP table, and IPv6 leases from Dnsmasq under the `lease` kind. Without NDP, the poll notes the 403 and the lists lack those IPv6 neighbor addresses; see [OPNsense API user privileges](configuration.md#opnsense-api-user-privileges) |
 | pfSense | nothing: the pfSense REST API has no NDP table, so pfSense gives only IPv4 addresses, those of its ARP table, active DHCP leases, and static mappings, as sightings |
 
 ## Pass-throughs
