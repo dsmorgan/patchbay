@@ -3918,6 +3918,9 @@ def test_oxidized_says_what_is_true_when_it_read_no_vlans(conn, clean_env, monke
                 ("sw2", "hostname sw2\n", _ox_ok(_OX_D2)))
     assert said.startswith("sw1: ") and "unreadable" not in said
     assert said.endswith("; no VLANs that patchbay reads in: sw2")
+    said = poll(("sw1", _ox_netgear(("1/0/5", 13)), _ox_ok(_OX_D3)),
+                *((f"sw{i}", f"hostname sw{i}\n", _ox_ok(_OX_D3)) for i in range(2, 9)))
+    assert said.endswith("in: sw2, sw3, sw4, sw5, sw6 and 2 more")
 
 
 def _ox_unread(conn):
@@ -7042,7 +7045,11 @@ def test_oxidized_never_says_that_an_untried_node_failed(conn, clean_env, monkey
     poll(("sw1", _ox_netgear(("1/0/5", 13)), _ox_ok(_OX_D1)))
     said = poll(("sw1", None, never))
     assert _ox_unread(conn) == [("sw1", "sw1", "not_run", None)]
-    assert "failed" not in said and "no backup since the engine started" in said
+    assert said == "no backup since the config backup engine started"
+    # beside one that did run, it's named once, and not as unreadable
+    said = poll(("sw1", None, never), ("sw2", "hostname sw2\n", _ox_ok(_OX_D2)))
+    assert said == ("1 config backed up, with no VLANs that patchbay reads; "
+                    "no backup since the engine started: sw1")
     from patchbay import config_view
     assert config_view.unread_note("not_run") == (
         "The config backup engine hasn't run a backup of this device since it started, "
