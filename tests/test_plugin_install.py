@@ -458,7 +458,7 @@ def test_each_skipped_wheel_is_recorded_with_its_reason(tmp_path):
     assert pi.install(plugins, target, excludes) is True
     why = {entry["file"]: entry["why"] for entry in pi.skipped(target)}
     assert sorted(why) == ["bad_plugin-1.0.0-py3-none-any.whl", "broken-1.0-py3-none-any.whl",
-                           "renamed-1.0.0-py3-none-any (1).whl", "source-1.0.tar.gz"]
+                           "renamed-1.0.0-py3-none-any (1).whl"]
     assert "missing-dependency" in why["bad_plugin-1.0.0-py3-none-any.whl"]
     assert "Using CPython" not in why["bad_plugin-1.0.0-py3-none-any.whl"]
     assert why["renamed-1.0.0-py3-none-any (1).whl"] == pi.BAD_NAME
@@ -480,6 +480,7 @@ def test_a_badly_named_copy_beside_a_good_wheel_is_recorded(tmp_path):
     ("a-1.0-py3-none-any(1).whl", False),
     ("a-1.0-py3-none-any copy.whl", False),
     ("a.whl", False),
+    ("a-1.0-py3-none-any.WHL", False),
 ])
 def test_wheel_file_names(name, good):
     assert bool(pi.WHEEL_NAME.fullmatch(name)) is good
@@ -567,3 +568,71 @@ def test_a_long_list_is_cut_and_says_so(tmp_path):
 def test_a_bad_record_reads_as_nothing(tmp_path, text):
     (tmp_path / pi.RECORD).write_text(text, encoding="utf-8")
     assert pi.skipped(tmp_path) == []
+
+
+@pytest.mark.parametrize("wheel, listed", [(True, []), (False, ["dist-1.0.tar.gz", "dist.zip"])])
+def test_source_archives_are_listed_only_without_a_usable_wheel(tmp_path, capsys, wheel, listed):
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\n", encoding="utf-8")
+    for name in ("dist-1.0.tar.gz", "dist.zip"):
+        (plugins / name).write_text("source", encoding="utf-8")
+    if wheel:
+        _wheel(plugins, "dist", "1.0")
+    target = tmp_path / "state" / "plugins"
+    pi.install(plugins, target, excludes, run=_runner([]), check=_check())
+    assert [entry["file"] for entry in pi.skipped(target)] == listed
+    assert capsys.readouterr().err.count("ignoring source archive") == 2
+
+
+@pytest.mark.parametrize("failure", ["timeout", "error"])
+def test_a_library_that_is_installed_already_is_not_listed(tmp_path, failure):
+    plugins, excludes, target = _setup(tmp_path)    # helper-lib sorts before the plugin
+    _wheel(plugins, "zz-late", "1.0")
+    _wheel(plugins, "zz-lib", "1.0")
+
+    def run(projects, target_dir, plugins_dir, excludes_path, timeout):
+        if projects[-1] == "helper-lib":
+            return _result()
+        if projects[-1] == "patchbay-example":     # installs a library that sorts after it
+            for name in ("helper_lib", "zz_lib"):
+                info = target_dir / f"{name}-1.0.dist-info"
+                info.mkdir(parents=True)
+                (info / "METADATA").write_text(f"Name: {name}\nVersion: 1.0\n")
+            return _result()
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(["uv"], timeout)
+        return _result(1, "", "error: no")
+
+    assert pi.install(plugins, target, excludes, run=run, check=_check()) is True
+    assert [entry["file"] for entry in pi.skipped(target)] == ["zz_late-1.0-py3-none-any.whl"]
+
+
+def test_a_wheel_for_another_machine_says_so_in_one_sentence(tmp_path):
+    _need_uv()
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\n", encoding="utf-8")
+
+    def retag(name, tag, **kwargs):
+        wheel = _wheel(plugins, name, "1.0", **kwargs)
+        wheel.rename(plugins / wheel.name.replace("py3-none-any", tag))
+
+    _wheel(plugins, "good-plugin", "1.0")
+    retag("other-arch", "py3-none-win_amd64")
+    retag("other-python", "cp27-cp27m-win32")
+    _wheel(plugins, "needs-it", "1.0", deps=("other-arch",))
+    target = tmp_path / "state" / "plugins"
+    assert pi.install(plugins, target, excludes) is True
+    why = {entry["file"].split("-")[0]: entry["why"] for entry in pi.skipped(target)}
+    assert why["other_arch"] == why["other_python"] == pi.OTHER_MACHINE
+    # the plugin that needs it keeps uv's reason
+    assert "other-arch" in why["needs_it"] and why["needs_it"] != pi.OTHER_MACHINE
+
+
+def test_uvs_progress_lines_are_not_part_of_the_reason():
+    full = ("Using CPython 3.13 interpreter at: /x\nResolved 1 package in 3ms\n"
+            "Prepared 1 package in 9ms\nerror: Failed to install\n  cause: No space left")
+    assert pi._uv_reason(_result(2, "", full)) == "Failed to install: No space left"

@@ -53,9 +53,13 @@ FILE_CHARS, WHY_CHARS = 200, 400
 # name-version(-build)-python-abi-platform.whl: uv passes over any other name,
 # such as the "x (1).whl" that a browser saves, and only says "not found"
 WHEEL_NAME = re.compile(
-    r"[\w.]+-[vV]?\d[\w.+!]*(?:-\d[\w.]*)?-[\w.]+-[\w.]+-[\w.]+\.(?i:whl)")
-BAD_NAME = ('The file name isn\'t a wheel file name. A browser may have changed it, such as '
-            'by adding " (1)". Give the file the name that it was built with.')
+    r"[\w.]+-[vV]?\d[\w.+!]*(?:-\d[\w.]*)?-[\w.]+-[\w.]+-[\w.]+\.whl")
+BAD_NAME = ('The file name isn\'t a wheel file name, such as one with " (1)" added or ending in '
+            '.WHL. Delete the file if it\'s a copy. If not, give it the name that it was built with.')
+OTHER_MACHINE = ("This file isn't for this machine or its Python version. You can ignore it if "
+                 "your plugin loaded.")
+UV_PROGRESS = re.compile(
+    r"(Resolved|Prepared|Installed|Uninstalled|Audited|Downloaded|Built) \d+ packages? in ")
 TIMED_OUT = "The time limit for installing plugins passed."
 
 Runner = Callable[[list[str], Path, Path, Path, float], subprocess.CompletedProcess[str]]
@@ -107,9 +111,15 @@ def _uv_reason(result: subprocess.CompletedProcess[str]) -> str:
             line = line[prefix.end():]
             if lines and not lines[-1].endswith((".", ":")):
                 lines[-1] += ":"
-        if line and not line.startswith("Using "):
+        if line and not line.startswith("Using ") and not UV_PROGRESS.match(line):
             lines.append(line)
     return " ".join(lines) or f"uv stopped with code {result.returncode}."
+
+
+def _for_another_machine(project: str, reason: str) -> bool:
+    """Whether uv says that no wheel of this project itself fits, not one that it needs."""
+    return re.search(rf"(?<![\w-]){re.escape(project)}(==\S+)? (has|have) no wheels with a "
+                     r"matching (platform|Python)", reason) is not None
 
 
 def _write_record(target: Path, entries: list[dict[str, str]]) -> None:
@@ -161,12 +171,14 @@ def _discover(plugins_dir: Path, skips: list[dict[str, str]]) -> dict[str, list[
     ignored without a message.
     """
     projects: dict[str, list[str]] = {}
+    archives: list[str] = []
+    usable = False
     for path in sorted(plugins_dir.iterdir(), key=lambda item: item.name):
         if path.suffix.lower() != ".whl":
             if path.name.lower().endswith(SOURCE_ARCHIVES):
                 print(f"patchbay: ignoring source archive {path.name}; "
                       "build a wheel from it instead", file=sys.stderr)
-                skips.append(_entry(path.name, "A source archive. Build a wheel from it."))
+                archives.append(path.name)
             continue
         try:
             projects.setdefault(_wheel_project(path), []).append(path.name)
@@ -177,6 +189,12 @@ def _discover(plugins_dir: Path, skips: list[dict[str, str]]) -> dict[str, list[
         if not WHEEL_NAME.fullmatch(path.name):
             print(f"patchbay: skipping plugin wheel {path}: {BAD_NAME}", file=sys.stderr)
             skips.append(_entry(path.name, BAD_NAME))
+        else:
+            usable = True
+    # beside a wheel, an archive is what a build or a copied dist/ folder leaves
+    if not usable:
+        skips.extend(_entry(name, "A source archive. Build a wheel from it.")
+                     for name in archives)
     return dict(sorted(projects.items()))
 
 
@@ -320,12 +338,7 @@ def _install(plugins_dir: Path, target: Path, excludes_path: Path, timeout: floa
     print(f"patchbay: installing plugins from {plugins_dir}", file=sys.stderr)
     deadline = time.monotonic() + timeout
     installed: list[str] = []
-
-    def skip(project: str, why: str) -> None:
-        # a project with only badly named files is listed already, with a better reason
-        files = [name for name in wheels[project] if WHEEL_NAME.fullmatch(name)]
-        if files:
-            skips.append(_entry(", ".join(files), why))
+    failed: dict[str, str] = {}
 
     names = list(wheels)
     for index, project in enumerate(names):
@@ -333,8 +346,7 @@ def _install(plugins_dir: Path, target: Path, excludes_path: Path, timeout: floa
         if remaining <= 0:
             print("patchbay: plugin installation timed out; skipping the rest",
                   file=sys.stderr)
-            for late in names[index:]:
-                skip(late, TIMED_OUT)
+            failed.update(dict.fromkeys(names[index:], TIMED_OUT))
             break
         try:
             # naming the installed ones too makes uv refuse a conflicting library
@@ -342,20 +354,29 @@ def _install(plugins_dir: Path, target: Path, excludes_path: Path, timeout: floa
             result = run([*installed, project], target, plugins_dir, excludes_path, remaining)
         except subprocess.TimeoutExpired:
             print(f"patchbay: plugin {project} timed out; skipping it", file=sys.stderr)
-            for late in names[index:]:
-                skip(late, TIMED_OUT)
+            failed.update(dict.fromkeys(names[index:], TIMED_OUT))
             break
         except Exception as error:
             print(f"patchbay: plugin {project} failed; skipping it: {error}",
                   file=sys.stderr)
-            skip(project, f"The install failed: {error}")
+            failed[project] = f"The install failed: {error}"
             continue
         if result.returncode == 0:
             installed.append(project)
         else:
             print(_describe_failure(f"skipping plugin {project}", result),
                   file=sys.stderr)
-            skip(project, _uv_reason(result))
+            reason = _uv_reason(result)
+            failed[project] = (OTHER_MACHINE if _for_another_machine(project, reason)
+                               else reason)
+
+    # a library can be in the folder through the plugin that needs it
+    present = _installed_versions(target)
+    for project, why in failed.items():
+        # a project with only badly named files is listed already, with a better reason
+        files = [name for name in wheels[project] if WHEEL_NAME.fullmatch(name)]
+        if files and project not in present:
+            skips.append(_entry(", ".join(files), why))
 
     if not installed:
         print("patchbay: no plugin installed; starting without plugins", file=sys.stderr)
