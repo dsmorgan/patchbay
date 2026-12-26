@@ -144,7 +144,7 @@ class Privilege(NamedTuple):
 
 
 # Every privilege the API user needs, in one list: the 403 hints below and
-# the table in docs/configuration.md both come from it, and a test fails
+# the table in docs/opnsense.md both come from it, and a test fails
 # when the docs table and this list disagree (render it with
 # privilege_table()). Names are copied exactly from the ACL.xml files of
 # OPNsense core 26.1 and 26.7 (Dnsmasq included) and of the ISC DHCP plugin;
@@ -203,7 +203,7 @@ PRIV_HINT = {path: f"grant '{p.name}'" for p in PRIVILEGES for path in p.paths}
 
 
 def privilege_table() -> str:
-    """The privilege table for docs/configuration.md, as Markdown."""
+    """The privilege table for docs/opnsense.md, as Markdown."""
     rows = ["| Privilege | Need | What patchbay reads |", "|---|---|---|"]
     rows += [f"| {p.name} | {p.need} | {p.reads} |" for p in PRIVILEGES]
     return "\n".join(rows)

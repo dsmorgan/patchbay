@@ -21,7 +21,7 @@
 #
 # The script gates only when Oxidized reads its devices from that file: the
 # config beside it is missing (a new install), or has a line `default: csv`
-# (the source Oxidized's CSV reader uses, as in docs/deployment.md). Any other
+# (the source Oxidized's CSV reader uses, as in docs/own-engines.md). Any other
 # source (http, sql) starts the engine at once.
 #
 # Before either wait, the script writes the link file
@@ -217,7 +217,7 @@ if gated; then
         if [ $((n % log_every)) -eq 0 ] && [ -n "$stopped" ]; then
             echo "patchbay-config-backup: waiting: the engine can't record SSH host keys, so Oxidized has no device list: $stopped; checking every ${wait_s}s."
         elif [ $((n % log_every)) -eq 0 ]; then
-            echo "patchbay-config-backup: waiting for a device list: $list $(why). Give a device a config backup login on patchbay's Settings, or write the file yourself (see docs/deployment.md); checking every ${wait_s}s."
+            echo "patchbay-config-backup: waiting for a device list: $list $(why). Give a device a config backup login on patchbay's Settings, or write the file yourself (see docs/own-engines.md); checking every ${wait_s}s."
         fi
         n=$((n + 1))
         sleep "$wait_s" &

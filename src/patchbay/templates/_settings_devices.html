@@ -14,7 +14,7 @@
     restore. Pause a device to stop polling it or backing it up without deleting it: the engines keep
     its history. <b>Edit</b> changes a device's name, its SNMP credential, its config backup login, and its note. Change a login's password on
     <a href="{{ settings_url('logins') }}">Config backup logins</a>.
-    <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#devices">More in the docs</a></p>
+    <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/devices.md">More in the docs</a></p>
   {% if dv.replaced %}
   {% call box("Read-only: your LibreNMS source replaces the stack's monitoring engine", "deviceslocked", "--line") %}
     <p>A LibreNMS data source that you added takes the place of the engine that the stack runs, and

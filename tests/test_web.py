@@ -660,7 +660,7 @@ def test_first_run_tells_you_what_to_configure(client):
     # message ("no collectors configured") only appears in the poller's log.
     body = client.get("/").text
     assert "Nothing to show yet" in body
-    assert ".env.example" in body and "docs/configuration.md" in body
+    assert ".env.example" in body and "docs/environment.md" in body
 
 
 def test_onboarding_notice_goes_away_once_there_are_devices(clean_env, tmp_path, client):

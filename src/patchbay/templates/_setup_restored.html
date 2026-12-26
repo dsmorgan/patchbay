@@ -28,7 +28,7 @@
   {% macro engine_or_own(names) %}
   {% set one = names | length == 1 %}
   To have patchbay run {{ "it" if one else "them" }} here, install the
-  <a href="{{ docs }}#quick-start">stack file with the engines</a>. If you run {{ "one" if one else "them" }} yourself, add
+  <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/install.md#install-with-docker-compose">stack file with the engines</a>. If you run {{ "one" if one else "them" }} yourself, add
   {{ "it" if one else "them" }} on <b>Settings &gt; Sources</b>.{% endmacro %}
   {% if restored.missing %}
   {% set one = restored.missing | length == 1 %}

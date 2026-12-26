@@ -124,7 +124,7 @@ add_sim() {
 }
 
 # hand_written_oxidized: the config backup engine waits with no device list;
-# give it one, the way docs/deployment.md writes one, so that patchbay's poll
+# give it one, the way docs/own-engines.md writes one, so that patchbay's poll
 # reads Oxidized too
 hand_written_oxidized() {
     in_config_backup sh -c 'd=/home/oxidized/.config/oxidized

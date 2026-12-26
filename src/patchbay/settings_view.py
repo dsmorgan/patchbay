@@ -372,65 +372,65 @@ SINGLES: dict[str, Single] = {
         "Time between polls",
         "How long the poller waits after a poll before the next one starts, from 1 second to a "
         "day (86400). The health check reports a problem after three of these without a poll.",
-        Whole(), f"{POLL_INTERVAL_DEFAULT:g}", "seconds", docs="configuration.md#poll-interval"),
+        Whole(), f"{POLL_INTERVAL_DEFAULT:g}", "seconds", docs="settings.md#choose-how-often-patchbay-polls"),
     "librenms_discards": Single(
         "Collect discard rates from LibreNMS",
         "Costs one more LibreNMS request in each poll for every port on a known cable. patchbay "
         "stores the rates, and no page or alert uses them yet.",
         Flag(), "off", label="Collect discard rates",
-        docs="configuration.md#librenms-discard-rates"),
+        docs="settings.md#other-polling-options"),
     "librenms_pin_ips": Single(
         "Pin LibreNMS devices to their DNS addresses",
         "So a DNS outage doesn't mark every device down. Once sets each missing pin one time. "
         "Follow DNS keeps a pin that patchbay set in step with DNS. Off writes nothing to "
         "LibreNMS. The LibreNMS token, under Data sources, must be allowed to edit devices.",
         Choice((("once", "Once"), ("follow", "Follow DNS"), ("off", "Off")), "once"),
-        "once", docs="deployment.md#keep-monitoring-through-a-dns-outage"),
+        "once", docs="dns-outage.md#pin-modes"),
     "update_check": Single(
         "Check for new releases",
         "Once a day, the poller asks GitHub for the latest release, and Ops says when it is newer "
         "than yours. The Check now button on Ops asks once more, on request. The request sends nothing about your install. When this is off, patchbay "
         "sends no request.", Flag(default=True), "on", label="Check for new releases",
-        docs="configuration.md#update-check"),
+        docs="upgrade.md#know-when-a-new-release-is-out"),
     "opnsense_isc_leases": Single(
         "Query ISC DHCPv4 leases",
         "Ask the OPNsense ISC DHCPv4 plugin for leases. Turn this off when the firewall "
         "does not run ISC DHCPv4, so patchbay does not call its endpoint or note a "
         "missing privilege for it.", Flag(default=True), "on",
         label="Query ISC DHCPv4 leases",
-        docs="configuration.md#opnsense-api-user-privileges"),
+        docs="opnsense.md#dhcp-leases"),
     "opnsense_dnsmasq_leases": Single(
         "Query Dnsmasq leases",
         "Ask the OPNsense Dnsmasq service for leases. Turn this off when the firewall "
         "does not run Dnsmasq, so patchbay does not call its endpoint or note a "
         "missing privilege for it.", Flag(default=True), "on",
         label="Query Dnsmasq leases",
-        docs="configuration.md#opnsense-api-user-privileges"),
+        docs="opnsense.md#dhcp-leases"),
     "backup_schedule": Single(
         "Back up the database every day",
         "The poller backs up the database once a day into the backups folder in the data "
         "directory. The file holds your settings and your credentials, encrypted with the key "
         "file.", Flag(default=True), "on", label="Back up every day",
-        docs="configuration.md#scheduled-backups"),
+        docs="backup.md#change-the-daily-backup"),
     "backup_at": Single(
         "Daily backup at",
         "Local time where patchbay runs, set by TZ (UTC if unset). A backup that fails is tried again an "
-        "hour later.", Clock(), "03:00", docs="configuration.md#scheduled-backups"),
+        "hour later.", Clock(), "03:00", docs="backup.md#change-the-daily-backup"),
     "backup_keep": Single(
         "Scheduled backups to keep",
         "patchbay deletes the oldest scheduled backups past this number, and never a backup "
         "that an upgrade took or that you wrote. 0 keeps all of them.",
-        Whole(), "7", "backups", docs="configuration.md#scheduled-backups"),
+        Whole(), "7", "backups", docs="backup.md#change-the-daily-backup"),
     "snapshot_at": Single(
         "Daily snapshot at",
         "Local time where patchbay runs, set by TZ (UTC if unset). With no time, patchbay takes no daily snapshot, and "
         "you can still take one on Snapshots.", Clock(), "no daily snapshot",
-        docs="configuration.md#snapshots"),
+        docs="snapshots.md#take-a-snapshot"),
     "snapshot_keep": Single(
         "Snapshots to keep",
         "patchbay keeps the first snapshot of each day, week, month, and year you count here, "
         "and always the newest one. 0 keeps every one. To skip a kind, leave it empty.",
-        Keep(), DEFAULT_SPEC, docs="configuration.md#snapshot-retention"),
+        Keep(), DEFAULT_SPEC, docs="snapshots.md#retention"),
     "snapshot_share": Single(
         "Deliver snapshot copies to the share",
         "Copies each snapshot to the share, with the same folders and names, so a sync client "
@@ -438,25 +438,25 @@ SINGLES: dict[str, Single] = {
         "folder, set PATCHBAY_SHARE in the .env file next to compose.yaml to a folder that your "
         "sync client reads, then run docker compose up -d. Backups never go there.",
         Flag(), "off", label="Copy snapshots to the share",
-        docs="configuration.md#snapshots"),
+        docs="snapshots.md#copy-snapshots-off-the-host"),
     "alert_snapshot": Single(
         "Take a snapshot on a critical alert",
         "After the poll that raises a critical alert, or that makes an alert critical.",
         Flag(), "off", label="Snapshot when an alert turns critical",
-        docs="configuration.md#snapshots"),
+        docs="snapshots.md#take-a-snapshot-on-a-critical-alert"),
     "alert_snapshot_cooldown": Single(
         "Wait between alert snapshots",
         "At most one alert snapshot in this time, whatever raised it. 0 means no wait.",
-        Whole(), f"{ALERT_SNAPSHOT_COOLDOWN_DEFAULT}", "minutes", docs="configuration.md#snapshots"),
+        Whole(), f"{ALERT_SNAPSHOT_COOLDOWN_DEFAULT}", "minutes", docs="snapshots.md#take-a-snapshot-on-a-critical-alert"),
     "alert_snapshot_keep": Single(
         "Alert snapshots to keep",
         "patchbay keeps the newest ones, apart from your other snapshots. 0 keeps all of them.",
-        Whole(), f"{ALERT_SNAPSHOT_KEEP_DEFAULT}", "snapshots", docs="configuration.md#snapshots"),
+        Whole(), f"{ALERT_SNAPSHOT_KEEP_DEFAULT}", "snapshots", docs="snapshots.md#take-a-snapshot-on-a-critical-alert"),
     "config_keep": Single(
         "Config versions to keep",
         "For each device whose config patchbay stores, such as a firewall. The poll that stores a new version deletes the oldest ones past "
         "this number. 0 keeps all of them.", Whole(), f"{CONFIG_KEEP_DEFAULT}", "versions",
-        docs="configuration.md#config-history"),
+        docs="config-backup.md#config-history"),
 }
 
 # the anchor and heading of each block of one-value settings
