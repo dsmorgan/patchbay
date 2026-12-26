@@ -33,7 +33,8 @@ anything, and you lose no data.
 
 **If the command refuses and names a variable,** your configuration sets the password. The variable is
 in `compose.override.yaml` or in [patchbay's env file](stack.md#edit-patchbays-env-file). With
-`PATCHBAY_AUTH=oidc`, reset the password at your provider. Otherwise:
+`PATCHBAY_AUTH=oidc`, reset the password at your provider. With `PATCHBAY_AUTH=none`, sign-in is off, and a
+new password alone doesn't turn it on: see [Turn sign-in on again](#turn-sign-in-on-again). Otherwise:
 
 1. Make a new hash:
 
@@ -53,7 +54,7 @@ Don't only remove the variable: on some older installs, that turns sign-in off.
 ## Set how long a sign-in lasts
 
 A sign-in lasts 30 days. To change that, open **Settings > Sign-in**, and choose from 12 hours to 1
-year under **Sign-in lifetime**.
+year under **Sign-in lifetime**. Then select **Save**.
 
 - A shorter lifetime ends older sign-ins at once, yours too if it's older.
 - A longer lifetime applies from the next sign-in.
@@ -97,6 +98,15 @@ PATCHBAY_ALLOWED_HOSTS=patchbay.example.net,192.0.2.10
 
 The second line keeps [other web pages](https.md#limit-the-names-that-patchbay-answers-to) from using
 patchbay through your browser.
+
+### Turn sign-in on again
+
+1. Delete the `PATCHBAY_AUTH` line from the env file, and run `docker compose restart patchbay poller`.
+1. Unless the env file sets a password, run `docker compose exec patchbay patchbay access set-password`.
+   Without a password, sign-in can stay off.
+1. Open patchbay in a private window, and check that it asks for the password.
+
+This is also the way back in if a sign-in provider doesn't work.
 
 ## Sign in with a provider (OIDC)
 

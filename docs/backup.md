@@ -79,6 +79,9 @@ LibreNMS's data, or the config history. The backup can be from this release or a
 
 On a new install without a password yet, use [the setup page](#move-to-a-new-host) instead.
 
+1. If patchbay still runs, [make a backup](#make-a-backup) first, and [copy the key file](#copy-the-key-file).
+   The restore keeps no copy of the database that it replaces.
+
 1. Find the backup:
 
    ```sh
@@ -97,6 +100,7 @@ On a new install without a password yet, use [the setup page](#move-to-a-new-hos
 
 1. If the backup is from an install with another key file,
    [put that key file in](files.md#put-a-file-in) as `/data/patchbay.key` now, before you start.
+   This replaces the key file that's there, so copy that one out first, under another name.
 
 1. Start patchbay:
 
@@ -128,19 +132,25 @@ space for one more copy of the backup. Never copy a file over the database yours
 **You keep the password that you have now,** and the MCP token, not the ones in the backup. If you don't
 know it, [reset it](sign-in.md#reset-a-lost-password).
 
+If the database is missing, you get the backup's password instead. If it's damaged, the command refuses, and you
+add `--with-backup-signin`. In both cases, if you don't know the backup's password, reset it after the start. If
+the backup holds none, patchbay asks for a new one at `/setup`.
+
 To take the backup's password and token instead, add `--with-backup-signin` after `patchbay restore`. A
 sign-in that you ended after the backup can then work again, so select **Sign out everywhere** on
 **Settings > Sign-in** afterward. If the backup holds no password, you keep the present one.
 
 ## Move to a new host
 
+1. Stop patchbay on the old host after you make the last backup, or both poll and send alerts.
 1. [Install patchbay](install.md#install-with-docker-compose) on the new host, and open the setup page.
    Don't set a password.
 1. Under **Restore from a backup**, enter the setup code, and select **Continue**.
 1. Choose the backup and the key file, and select **Restore**. patchbay checks both before it replaces
    anything.
-1. Sign in with the backup's password. If the backup holds none, the page asks you for a new one.
-1. Follow the list on the page. The next poll adds your devices to the monitoring engine.
+1. Read the list on the page before you go on, because it isn't shown again. It says what is left to do.
+1. Sign in with the backup's password. If the backup holds none, the page asks you for a new one. The next poll
+   adds your devices to the monitoring engine.
 1. Bring over what a backup doesn't hold:
 
    - The [config history](files.md#copy-the-config-history) of your switches.
@@ -165,11 +175,12 @@ new password at `/setup`, with a new code from the log.
 doesn't connect to those, and keeps the data that it has. Everything else works. Do one of these, not both:
 
 - **If you have a copy of the key file,** [put it back](files.md#put-a-file-in) as `/data/patchbay.key`,
-  and run `docker compose restart patchbay poller`. The list then goes away. If it doesn't, the copy is from
+  and run `docker compose restart patchbay poller`. This replaces the key file that's there, so copy that one
+  out first, under another name. The list then goes away. If it doesn't, the copy is from
   another install, or from before the key file was replaced.
 - **If the key file is gone for good,** enter each credential again on **Settings**, and each webhook URL
-  on **Alerts**. patchbay makes a new key file when you save the first one. Then
-  [copy the new key file](#copy-the-key-file) off the host.
+  on **Alerts**. patchbay makes a new key file when you save the first one. If it
+  refuses, see [If the key file is lost](settings-file.md). Then [copy the new key file](#copy-the-key-file) off the host.
 
   If the file is there but damaged, rename it first, because patchbay never replaces a key file:
 

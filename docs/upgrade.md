@@ -8,7 +8,7 @@ Compose. With Podman, follow [its own steps](podman.md#upgrade).
 1. Read the **Upgrade notes** in the [changelog](../CHANGELOG.md) for each release between yours and the
    new one. If yours is older than 0.49.0, [upgrade to 0.49 first](#upgrade-from-a-release-before-0490).
 
-1. If the `.env` beside `compose.yaml` sets `PATCHBAY_VERSION` and `PATCHBAY_ENGINES`, change both to the
+1. If the `.env` beside `compose.yaml` sets `PATCHBAY_VERSION` or `PATCHBAY_ENGINES`, set both to the
    new release. Otherwise, the next step gets the release that you already run.
 
 1. Where `compose.yaml` is, run:
@@ -20,8 +20,9 @@ Compose. With Podman, follow [its own steps](podman.md#upgrade).
    If you built [your own plugin image](plugins.md), run `docker compose build --pull` between the two.
    A folder of plugin wheels needs nothing.
 
-1. Open **Ops**. The header shows the new release. If it still shows the old one, `.env` still names it. Each source reports `[ok]` on the **Collect** tab
-   after the first poll. **To review** lists what the upgrade needs from you.
+1. Open **Ops**. The header shows the new release, and each source reports `[ok]` on the **Collect** tab after
+   the first poll. **To review** lists what the upgrade needs from you. If the header still shows the old
+   release, `.env` still names it.
 
 1. Update the stack file, even if **Ops** doesn't ask for it, because it also sets the versions of
    LibreNMS's database and cache. Set `X.Y.Z` to the release that you now run:

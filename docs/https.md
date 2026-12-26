@@ -43,7 +43,16 @@ about a minute, with no restart, so a renewal hook of a tool such as certbot or 
 If patchbay doesn't start, run `docker compose logs patchbay`. `PATCHBAY_TLS=direct needs ...` means
 that a path is wrong.
 
-With Podman, put the files in as [Put a file in](files.md#put-a-file-in) shows. Set the three
+With Podman, put the files in with these commands, with `X.Y.Z` set to the release that you run:
+
+```sh
+podman run --rm -i -v patchbay-data:/data --entrypoint sh ghcr.io/dsmorgan/patchbay:X.Y.Z \
+  -c 'umask 077; mkdir -p /data/tls; cat > /data/tls/fullchain.pem' < fullchain.pem
+podman run --rm -i -v patchbay-data:/data --entrypoint sh ghcr.io/dsmorgan/patchbay:X.Y.Z \
+  -c 'umask 077; mkdir -p /data/tls; cat > /data/tls/privkey.pem' < privkey.pem
+```
+
+Set the three
 variables in `~/.config/patchbay/.env`, one `NAME=value` on each line, and run
 `systemctl --user restart patchbay`.
 
@@ -95,6 +104,8 @@ own HTTPS.
 
 ### Set up another proxy
 
+- **Send requests to** `http://127.0.0.1:8113` if the proxy runs on this host, or to port 8113 of this host if
+  it doesn't. For a proxy on another host, leave `PATCHBAY_BIND` unset.
 - **Pass on the browser's host name,** with its port if the address has one, in the `Host` or
   `X-Forwarded-Host` header. Caddy and Traefik do this by default. nginx doesn't, so set this beside
   `proxy_pass`:
