@@ -130,7 +130,7 @@ A new install from the stack file has no env file, so the decision above
 leaves it nowhere to keep a first password. This amendment lets the database
 hold the password and the MCP token, and it makes sign-in on for a new
 install. The
-[install and lifecycle plan](../plan/install-lifecycle.md#decisions) (decision
+[install and lifecycle plan](https://github.com/dsmorgan/patchbay/blob/v0.52.0/docs/plan/install-lifecycle.md#decisions) (decision
 2) has the reasoning for the install. The rest of this ADR stands.
 
 - **Sign-in is on for a new install.** The first start has no password, so
