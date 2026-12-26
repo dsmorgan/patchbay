@@ -153,8 +153,8 @@ patchbay assumes 1. The plugin doesn't load, and **Settings > Sources** says why
   newer patchbay.
 - **It's lower than the oldest that patchbay takes** (`collectors.OLDEST_VERSION`, now 4). The
   message asks for a newer plugin. What the plugin stored before stays.
-- **The `kind` isn't in the table above.** A new kind always comes with a new contract version, so
-  an older patchbay says that it needs an upgrade.
+- **The `kind` isn't in the table above.** A new kind always comes with a new contract version. Set
+  that version if you use one, so that an older patchbay says that it needs an upgrade.
 
 | Version | Adds |
 |---|---|
@@ -165,7 +165,7 @@ patchbay assumes 1. The plugin doesn't load, and **Settings > Sources** says why
 | 5 | `db.save_links`, `db.retire_interfaces` without a `prefix`, and `device` on `db.save_gateways` |
 
 A version 4 plugin needs no change. Set `contract_version = 5` if your plugin uses something that
-version 5 adds, so that an older patchbay says that it needs an upgrade. For an earlier one, see
+version 5 adds. For an earlier one, see
 [Move from version 3 or earlier to 4](dev/plugin-settings.md#move-from-version-3-or-earlier-to-4).
 
 Until patchbay 1.0, a minor release can change the contract, and the changelog says how. From 1.0, a

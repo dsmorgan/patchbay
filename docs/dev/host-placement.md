@@ -25,14 +25,12 @@ A router that also has another VM name, and a hypervisor, get no network from a 
 
 ## VM adapters
 
-patchbay places an adapter by the first of these that it has:
+The VLAN of an adapter's tagged port group places it, and so does an address that ARP, another
+source, or IPAM has for its MAC. If those are on two networks, the VM shows on both. Only an adapter
+with neither takes the VLAN that the switches learn its MAC in, or the VLAN of the access port that
+learned it. On an untagged port group, the physical port decides.
 
-1. An address that ARP or another source saw for its MAC.
-1. The VLAN of its tagged port group.
-1. The VLAN that the switches learn its MAC in, or the VLAN of the access port that learned it. On
-   an untagged port group, the physical port decides.
-
-A VM with adapters on several networks shows on each. The last rule places nothing in these cases:
+A VM with adapters on several networks shows on each. The switches' MAC tables place nothing in these cases:
 
 - The entry is on a port that is down or a mirror destination, or its switch is down or stale.
 - The adapter is disconnected.
