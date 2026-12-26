@@ -110,8 +110,8 @@ If **Settings** says that the sources are **still in your env file**, it also sa
   same variables. Then run `docker compose restart patchbay poller`, or `docker compose up -d` if you
   set them in a compose file.
 - **A value can't be moved,** such as an address with a `?` in it. Correct the line.
-- **You removed a source.** Run the same command. If it's still named, select the button to go
-  on without it.
+- **You removed a source.** Run `docker compose restart patchbay poller`. If it's still named,
+  select the button to go on without it.
 - **The key file is missing.** See [Back up and restore](backup.md).
 
 **Give both services the same environment before you turn on sign-in.** A source that only the

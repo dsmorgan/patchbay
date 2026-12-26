@@ -90,6 +90,7 @@ docker compose restart patchbay poller
 | It's a source archive | Build a wheel from it, as in [Install it](#install-it) |
 | A library is missing | Put the library's wheel in the folder |
 | It needs another version of a library than another plugin does | Remove one of the two, or ask the author |
+| It isn't for this machine or its Python version | Ignore it if the plugin loaded. Otherwise, get the wheel for your machine |
 | patchbay can't read the wheel | Download or build it again |
 | The time limit passed | Run the same command. If it happens again, remove wheels that you don't need |
 

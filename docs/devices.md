@@ -47,7 +47,7 @@ DNS. Otherwise, enter the full name.
 | What it says | What to do |
 |---|---|
 | It didn't answer a ping | Check the address, that the device is on, and that nothing blocks ping from the patchbay host. The engine didn't try SNMP |
-| It answered a ping, but not SNMP | Check that SNMP is on, the credential, and the device's access list. You can enter a new secret in the same form |
+| It answered a ping, but not SNMP | Check that SNMP is on, the credential, and the device's access list. If no other device uses the credential, enter a new secret in the same form. Otherwise, use **Change secret** on the **SNMP** tab |
 | Another device calls itself the same | Two devices have one system name, as new switches with their factory name do. Change the hostname on the new one, and add it again |
 | The monitoring engine is still starting | Wait a few minutes, and reload the page |
 
@@ -84,9 +84,9 @@ or note. The device keeps its graphs and history.
 
 - **Another SNMP credential:** the engine first checks that the device answers with it. If
   it doesn't, nothing in the form is saved. The device must answer also while it's paused.
-- **A new name** applies to this list, the monitoring engine, and config backups from now
-  on. The maps show the name that the device reports over SNMP, which can differ. Change
-  the name and the SNMP credential in two separate saves.
+- **A new name** applies in patchbay and the monitoring engine. Your cables, alert silences,
+  and config backup login follow it. If the device reports a system name over SNMP, the maps
+  go on showing that one. Change the name and the SNMP credential in two separate saves.
 - **The address can't change.** To move a device to another address, delete it and add it
   again, which deletes its graphs and history.
 
