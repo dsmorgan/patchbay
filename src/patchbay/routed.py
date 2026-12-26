@@ -16,7 +16,7 @@ from typing import Any, Iterable, Mapping
 
 from . import db, source_kinds
 from .attention import DEVICE_STALE_S, default_routes, is_down_status, wan_networks
-from .device_view import device_gone, device_liveness, seen_stale
+from .device_view import device_gone, device_liveness, router_vms, seen_stale
 from .normalize import Aliases, residue_ports
 
 # rails are keyed by VLAN id where one is known ("v20"), else by the subnet
@@ -175,6 +175,9 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         "SELECT name, role, parent, status, source, mgmt_ip FROM devices")}
     router_names = [n for n, d in devices.items()
                     if d["role"] in ("firewall", "router")]
+    vm_of = router_vms(conn)
+    for name, (_, host) in vm_of.items():
+        devices[name]["parent"] = host
 
     # interface legs: device -> {rail key: leg}. A leg remembers its fastest
     # interface for the home rule; kernel ports never count as a leg of the
@@ -304,6 +307,10 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
                 if key in rails.rails and key not in legs.get(dev, {}):
                     legs.setdefault(dev, {})[key] = {
                         "rail": key, "iface": nic["iface"], "ip": None, "speed": 0}
+
+    # a VM that is a router under another name is drawn as the router alone
+    for vm, _ in vm_of.values():
+        legs.pop(vm, None)
 
     # routers claim rails: an interface IP inside a subnet routes that
     # network; the interface address is its gateway (shown on hover). Every

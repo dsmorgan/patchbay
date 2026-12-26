@@ -26,6 +26,45 @@ from .timefmt import local_time
 TOPO_ROLES = ("firewall", "router", "switch", "hypervisor", "ap", "unmanaged-switch")
 
 
+def router_vms(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
+    """{router or firewall: (its VM, the VM's hypervisor)} for each that reports
+    another name than its VM has, as a new VyOS install does (#773). Records merge
+    by name, so both are stored, and this says for the maps that they are one box.
+    The VM's own adapters must have MACs of that one router and of no other device
+    with a role, and no other VM may match it. A router that a VM of its own name
+    placed needs no match. VRRP's and CARP's MACs move between routers. A VM that is off
+    isn't a router that is up: it can be the one that moved to hardware, MAC and all."""
+    from .attention import is_down_status
+    from .normalize import real_mac
+
+    devs = {r["name"]: r for r in conn.execute(
+        "SELECT name, role, parent, status FROM devices WHERE role IS NOT NULL")}
+    hypervisors = {n for n, d in devs.items() if d["role"] == "hypervisor"}
+    holders: dict[str, set[str]] = {}
+    adapters: dict[str, set[str]] = {}
+    for dev, port, raw in conn.execute(
+            "SELECT d.name, i.name, i.mac FROM interfaces i JOIN devices d "
+            "ON d.id = i.device_id WHERE i.mac IS NOT NULL AND d.role IS NOT NULL"):
+        mac = real_mac(raw)
+        if mac is None or mac.startswith("00005e"):
+            continue
+        holders.setdefault(mac, set()).add(dev)
+        if devs[dev]["role"] == "vm" and is_vnic(port):
+            adapters.setdefault(dev, set()).add(mac)
+    shares = {vm: set().union(*(holders[m] for m in macs)) - {vm}
+              for vm, macs in adapters.items()}
+    out = {}
+    for vm, others in shares.items():
+        router, host = next(iter(others), None), devs[vm]["parent"]
+        if (len(others) == 1 and sum(router in o for o in shares.values()) == 1
+                and devs[router]["role"] in ("firewall", "router")
+                and not devs[router]["parent"] and host in hypervisors
+                and (is_down_status(devs[router]["status"])
+                     or not is_down_status(devs[vm]["status"]))):
+            out[router] = (vm, host)
+    return out
+
+
 def virtualized_links(conn: sqlite3.Connection,
                       name: str | None = None) -> list[dict]:
     """The map's non-cable edge from a VM it draws (a virtualized firewall,
@@ -40,10 +79,13 @@ def virtualized_links(conn: sqlite3.Connection,
     if name is not None:
         sql += " AND ? IN (c.name, c.parent)"
         args.append(name)
-    return [{"a_device": r["name"], "a_interface": "",
-             "b_device": r["parent"], "b_interface": "",
+    rows = [(r["name"], r["parent"]) for r in conn.execute(sql, args)]
+    rows += [(router, host) for router, (_, host) in router_vms(conn).items()
+             if name in (None, router, host)]
+    return [{"a_device": guest, "a_interface": "",
+             "b_device": host, "b_interface": "",
              "source": "virtualized"}
-            for r in conn.execute(sql + " ORDER BY c.name", args)]
+            for guest, host in sorted(rows)]
 
 
 def device_liveness(dev) -> dict:
