@@ -42,6 +42,7 @@ class _FakeClient:
     port_extra: dict = {}
     general_config_overrides: dict = {}
     lldp: list | None = None
+    answers: dict[str, httpx.Response] = {}     # whole answers, by the end of the path
 
     def __init__(self, *args, **kwargs):
         pass
@@ -75,6 +76,10 @@ class _FakeClient:
         for needle, code in cls.error_codes.items():
             if needle in path:
                 return error(code, "error")
+        for end, answer in cls.answers.items():
+            if path.endswith(end):
+                answer.request = httpx.Request("GET", url)
+                return answer
         if any(needle in path for needle in cls.fail_paths):
             return error(-500, "failed")
         if path.endswith("/api/info"):
@@ -424,8 +429,8 @@ def test_omada_switch_port_names_prefer_existing_snmp_spelling(
     create a second interface or a link under the other spelling."""
     conn.execute("INSERT INTO devices (name, source, role) VALUES ('sw-rack', 'librenms', 'switch')")
     dev_id = conn.execute("SELECT id FROM devices WHERE name = 'sw-rack'").fetchone()[0]
-    conn.execute("INSERT INTO interfaces (device_id, name, last_seen) VALUES (?, 'port1', 0)",
-                 (dev_id,))
+    conn.execute("INSERT INTO interfaces (device_id, name, last_seen, librenms_seen) "
+                 "VALUES (?, 'port1', 0, 1)", (dev_id,))
     _collect(conn, clean_env, monkeypatch)
     names = {r[0] for r in conn.execute(
         "SELECT i.name FROM interfaces i JOIN devices d ON d.id=i.device_id "
@@ -442,7 +447,8 @@ def test_omada_switch_port_names_match_port_number_and_keep_label(
     conn.execute("INSERT INTO devices (name, source, role) VALUES ('sw-rack', 'librenms', 'switch')")
     dev_id = conn.execute("SELECT id FROM devices WHERE name = 'sw-rack'").fetchone()[0]
     conn.executemany(
-        "INSERT INTO interfaces (device_id, name, last_seen) VALUES (?, ?, 0)",
+        "INSERT INTO interfaces (device_id, name, last_seen, librenms_seen) "
+        "VALUES (?, ?, 0, 1)",
         [(dev_id, "gigabitEthernet 1/0/1"), (dev_id, "port2")])
     monkeypatch.setattr(_FakeClient, "port_names", {1: "Uplink", 2: "Uplink"})
     _collect(conn, clean_env, monkeypatch)
@@ -711,7 +717,8 @@ def test_omada_lldp_far_switch_port_resolves_to_own_name(
     conn.execute("INSERT INTO devices (name, source, role) VALUES ('sw-core', 'librenms', 'switch')")
     dev_id = conn.execute("SELECT id FROM devices WHERE name = 'sw-core'").fetchone()[0]
     conn.execute(
-        "INSERT INTO interfaces (device_id, name, last_seen) VALUES (?, ?, 0)",
+        "INSERT INTO interfaces (device_id, name, last_seen, librenms_seen) "
+        "VALUES (?, ?, 0, 1)",
         (dev_id, "gigabitEthernet 1/0/3"))
     monkeypatch.setattr(_FakeClient, "extra_devices", [{
         "mac": "02-00-00-00-00-04", "name": "sw-core", "type": "switch",
@@ -794,3 +801,65 @@ def test_omada_kind_title_and_config_source(conn, clean_env, monkeypatch):
     assert held == {("omada-ctrl", "Omada", "JSON"),
                     ("ap-office", "Omada", "JSON"),
                     ("sw-rack", "Omada", "JSON")}
+
+
+def _ports(conn, device: str) -> dict[str, str | None]:
+    return {r[0]: r[1] for r in conn.execute(
+        "SELECT i.name, i.description FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id WHERE d.name = ?", (device,))}
+
+
+def _cables(conn, device: str) -> set[tuple]:
+    """This device's end, and the other one."""
+    return {end for r in conn.execute("SELECT * FROM links") for end in (
+        (r["a_device"], r["a_interface"], r["b_device"], r["b_interface"]),
+        (r["b_device"], r["b_interface"], r["a_device"], r["a_interface"])) if end[0] == device}
+
+
+def _librenms(conn, device: str, *ports: str, mac: str | None = None) -> None:
+    dev_id = db.upsert_device(conn, name=device, source="librenms")
+    for port in ports:
+        db.upsert_interface(conn, device_id=dev_id, name=port, source="librenms", mac=mac)
+
+
+def _cycle(conn, clean_env, monkeypatch, librenms=None) -> None:
+    """One poll in patchbay's order: LibreNMS, then Omada, then normalize."""
+    from patchbay import normalize
+    if librenms:
+        librenms()
+    _collect(conn, clean_env, monkeypatch)
+    normalize.normalize(conn)
+
+
+def _ok(result) -> httpx.Response:
+    return httpx.Response(200, json={"errorCode": 0, "msg": "Success.", "result": result})
+
+
+def _revisions(conn) -> list[tuple]:
+    return [tuple(r) for r in conn.execute("SELECT device, sha FROM config_revisions ORDER BY id")]
+
+
+def _vlans(conn) -> set[tuple]:
+    return {tuple(r) for r in conn.execute(
+        "SELECT device, interface, vid, tagged FROM port_vlans WHERE source = 'omada'")}
+
+
+@pytest.mark.parametrize("path, device", [
+    ("/network-overview", "sw-rack"), ("/general-config", "sw-rack"),
+    ("/radio-config", "ap-office"), ("/vlan", "ap-office"), ("/port-vlans", "ap-office"),
+    ("/lan-networks/n1", "omada-ctrl"), ("/wireless-network/ssids/s1", "omada-ctrl")])
+def test_omada_an_answer_without_a_result_is_a_failed_read(
+        path, device, conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    revisions, vlans = _revisions(conn), _vlans(conn)
+    monkeypatch.setattr(_FakeClient, "answers", {path: _ok(None)})
+    _collect(conn, clean_env, monkeypatch)
+    assert _revisions(conn) == revisions and _vlans(conn) == vlans
+    monkeypatch.setattr(_FakeClient, "answers", {})
+    _collect(conn, clean_env, monkeypatch)
+    assert _revisions(conn) == revisions
+    # a first poll without it stores no config that lacks it, either
+    conn.execute("DELETE FROM config_revisions")
+    monkeypatch.setattr(_FakeClient, "answers", {path: _ok(None)})
+    _collect(conn, clean_env, monkeypatch)
+    assert device not in {d for d, _ in _revisions(conn)}

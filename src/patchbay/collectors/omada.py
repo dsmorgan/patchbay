@@ -449,10 +449,12 @@ class _Api:
 
     def try_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """An optional read: only an unsupported path is None. A refused or
-        expired token fails the poll; any other refusal is FAILED, so callers
-        keep old data and store no config revision. Transport errors raise."""
+        expired token fails the poll; any other refusal, and an answer without
+        a result, is FAILED, so callers keep old data and store no config
+        revision. Transport errors raise."""
         try:
-            return self.get(path, params)
+            result = self.get(path, params)
+            return FAILED if result is None else result
         except OmadaError as e:
             if e.code == _UNSUPPORTED_ERR:
                 return None
