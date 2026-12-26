@@ -158,18 +158,11 @@ note = "Moved from 1/0/5 when the old card failed"
                      "note": "Moved from 1/0/5 when the old card failed"}]}
 
 
-def test_the_documented_file_reads_and_every_setting_is_documented():
-    text = (ROOT / "docs/configuration.md").read_text(encoding="utf-8")
-    doc = store.from_toml(text.split("```toml\n")[1].split("```")[0])
-    assert doc["patch_panels"] == [{"name": "Basement", "size": 12, "pattern": r"\[(\d+)\]"}]
-    for var, name in store.VARS.items():
-        assert f"`{var}`" in text and (f"`[[{name}]]`" in text or f"`{name}`" in text), var
-
-
 def test_the_settings_file_page_reads_and_has_every_setting():
     text = (ROOT / "docs/settings-file.md").read_text(encoding="utf-8")
-    for example in text.split("```toml\n")[1:]:
-        assert store.from_toml(example.split("```")[0])
+    docs = [store.from_toml(example.split("```")[0]) for example in text.split("```toml\n")[1:]]
+    assert all(docs)
+    assert docs[0]["patch_panels"] == [{"name": "Basement", "size": 12, "pattern": r"\[(\d+)\]"}]
     for name in store.SETTINGS:
         assert f"| `[[{name}]]` |" in text or f"| `{name}` |" in text, name
 
@@ -183,6 +176,17 @@ def test_the_environment_page_has_every_variable():
     read -= {"PATCHBAY_SETUP", "PATCHBAY_SIGNIN_UNREADABLE", "PATCHBAY_EXPECT"}
     assert "PATCHBAY_OIDC_SCOPES" in read
     assert not {var for var in read if f"`{var}`" not in text}
+    # and the row of an old variable names its setting
+    rows = [line for line in text.split("\n") if line.startswith("| ")]
+    for var, name in store.VARS.items():
+        assert any(f"`{var}`" in r and (f"`[[{name}]]`" in r or f"`{name}`" in r) for r in rows), var
+
+
+def test_the_stack_page_has_every_key_that_only_the_stack_file_reads():
+    text = (ROOT / "docs/stack.md").read_text(encoding="utf-8")
+    keys = set(re.findall(r"\$\{([A-Z_]+)", (ROOT / "stack/compose.template.yaml").read_text(encoding="utf-8")))
+    assert {"PATCHBAY_PORT", "MYSQL_PASSWORD"} <= keys
+    assert not {key for key in keys if f"`{key}`" not in text}
 
 
 @pytest.mark.parametrize("text, says", [
