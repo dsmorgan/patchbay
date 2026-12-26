@@ -86,6 +86,10 @@ port, and one cable per switch pair when a controller and LLDP label the same
 port differently. What a source stops reporting is removed, so a deleted VM or
 an undeclared link leaves the map.
 
+Records merge by name. A router that runs as a VM can report another name than its VM
+has, so both stay in the database, and the maps match the two by the MAC addresses of
+the VM's adapters and draw the router on the VM's hypervisor (`device_view.router_vms`).
+
 ### Host placement on the routed view
 
 The routed view answers "what is on which network" from the same evidence, ranked by

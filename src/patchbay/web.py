@@ -1301,6 +1301,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     devs = device_view.as_shown(conn, conn.execute(
         f"SELECT * FROM devices WHERE role IN ({','.join('?' * len(TOPO_ROLES))}) "
         "ORDER BY name", TOPO_ROLES))
+    vm_of = device_view.router_vms(conn)
+    devs = [{**dict(d), "parent": vm_of[d["name"]][1]} if d["name"] in vm_of else d
+            for d in devs]
     names = {d["name"] for d in devs}
     aliases = Aliases(conn)
     raw_edges = [dict(r) for r in conn.execute("SELECT * FROM links").fetchall()]
