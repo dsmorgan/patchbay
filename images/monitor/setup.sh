@@ -60,7 +60,7 @@
 #   - the link file, /run/patchbay/link/monitor.json: written whole to a
 #     temporary file, then renamed, owned by patchbay's uid and gid 10001 with
 #     mode 0400, in a folder that only root and gid 10001 can open. Its format
-#     is in docs/deployment.md ("What the engines share with patchbay").
+#     is in docs/dev/engines.md ("Link files").
 #   - when patchbay asks for it (#353): a new API token, written to the link
 #     file, and the revocation of the account's other tokens once patchbay's
 #     poller has polled with the new one; the engine's own database password,
@@ -495,8 +495,8 @@ wait_discovery() {
 # patchbay asks for a rotation with a request file in the requests volume,
 # which it writes and this script reads, as root; it removes only an SNMP one. The
 # script says how a rotation went in a state file in the link volume, which
-# patchbay reads. The formats are in docs/deployment.md ("What the engines
-# share with patchbay").
+# patchbay reads. The formats are in docs/dev/credentials.md ("Request and
+# state files").
 #
 # The API token: `serve` looks at the folder every few seconds. It makes a new
 # token, checks it, and writes it to the link file; the old one keeps working.
