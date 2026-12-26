@@ -162,6 +162,19 @@ When a credential isn't imported:
 Old source lines in the env file count too, even if you saved a newer credential on
 **Settings**. Delete them unless you manage the credentials there.
 
+### If the key file is lost
+
+First see [Back up and restore](backup.md). If the key file is gone for good and patchbay refuses to
+save a credential without it, make a new one:
+
+```sh
+docker compose exec patchbay patchbay settings export /tmp/now.toml
+docker compose exec patchbay patchbay settings import --new-key /tmp/now.toml
+```
+
+This changes no setting. Then enter again every credential that the old key encrypted.
+`--new-key` never replaces a key file that exists.
+
 ## Plugins
 
 A plugin that has settings gets its own entry. An export, or the plugin's documentation,
