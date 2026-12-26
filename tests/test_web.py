@@ -170,6 +170,19 @@ def test_ops_renders_last_poll(clean_env, tmp_path, client):
     assert "[fail] unifi: timeout" in t
 
 
+def test_ops_says_warnings_when_no_source_failed(clean_env, tmp_path, client):
+    import sqlite3
+
+    c = sqlite3.connect(str(tmp_path / "test.db"))
+    c.row_factory = sqlite3.Row
+    pdb.init(c)
+    pdb.save_last_poll(c, ["[ok]   librenms: 5 devices", "[warn] devices: no SSH host key"])
+    c.commit(); c.close()
+    t = client.get("/ops?tab=collect").text
+    assert "some sources failed" not in t
+    assert '<span style="color: var(--warn)">the poll has warnings</span>' in t
+
+
 def test_ops_snapshot_download_404s_before_first_snapshot(client):
     assert client.get("/ops/snapshot/latest").status_code == 404
 
