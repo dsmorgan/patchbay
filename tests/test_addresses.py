@@ -41,6 +41,19 @@ def test_shown_address(raw, shown):
     assert pdb.shown_address(raw) == shown
 
 
+@pytest.mark.parametrize("raw, scope", [
+    ("10.0.0.1", "ipv4-private"), ("172.16.5.1/24", "ipv4-private"),
+    ("172.32.0.1", "ipv4-public"), ("192.168.5.1", "ipv4-private"),
+    ("100.64.0.1", "ipv4-shared"), ("100.128.0.1", "ipv4-public"),
+    ("192.0.2.5", "ipv4-public"),
+    ("fc00::1", "ipv6-ula"), ("FD12:3456::1", "ipv6-ula"), ("2001:db8::1", "ipv6-global"),
+    ("fe80::5", None), ("169.254.10.5", None),      # never listed, so no scope
+    ("::1", None), ("127.0.0.1", None), ("ff02::1", None), (None, None), ("no address", None),
+])
+def test_address_scope(raw, scope):
+    assert pdb.address_scope(raw) == scope
+
+
 def test_save_addresses_normalizes_and_refreshes_per_mac(conn):
     n = pdb.save_addresses(conn, source="vsphere", how="guest", rows=[
         ("02:00:00:00:0F:21", "192.0.2.21", "Network adapter 1"),
@@ -124,20 +137,25 @@ def test_book_lists_every_source_of_each_address(conn):
     # each address says when a source last reported it
     assert all(isinstance(a.pop("last_seen"), float) for a in got)
     assert got == [
-        {"ip": "192.0.2.21", "family": "IPv4", "nic": "Network adapter 1", "shown": True,
+        {"ip": "192.0.2.21", "family": "IPv4", "scope": "ipv4-public",
+         "nic": "Network adapter 1", "shown": True,
          "sources": ["opnsense lease", "vsphere guest"]},
-        {"ip": "198.51.100.22", "family": "IPv4", "nic": "Network adapter 2",
+        {"ip": "198.51.100.22", "family": "IPv4", "scope": "ipv4-public",
+         "nic": "Network adapter 2",
          "shown": False, "sources": ["phpipam"]},
-        {"ip": "2001:db8::21", "family": "IPv6", "nic": "Network adapter 1",
+        {"ip": "2001:db8::21", "family": "IPv6", "scope": "ipv6-global",
+         "nic": "Network adapter 1",
          "shown": False, "sources": ["opnsense ndp", "vsphere guest"]},
-        {"ip": "2001:db8::22", "family": "IPv6", "nic": "Network adapter 2",
+        {"ip": "2001:db8::22", "family": "IPv6", "scope": "ipv6-global",
+         "nic": "Network adapter 2",
          "shown": False, "sources": ["opnsense ndp"]}]
     # by MAC, as the client lists read it, in any spelling
     assert [a["ip"] for a in book.for_mac("0200.0000.0f21", "192.0.2.21")] == [
         "192.0.2.21", "2001:db8::21"]
     # an address that the row shows and no source lists joins it
     assert book.for_mac("02:00:00:00:0f:99", "192.0.2.99", "unifi") == [
-        {"ip": "192.0.2.99", "family": "IPv4", "nic": None, "shown": True,
+        {"ip": "192.0.2.99", "family": "IPv4", "scope": "ipv4-public",
+         "nic": None, "shown": True,
          "sources": ["unifi"], "last_seen": None}]
     assert book.for_mac(None) == []
 

@@ -1075,7 +1075,7 @@ def test_guests_and_endpoints_list_every_address(mcp_client, demo_db):
     six = dict(guest["addresses"][2])
     # each says when a source last reported it, in the tools' time format
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", six.pop("last_seen"))
-    assert six == {"ip": "2001:db8:0:20::11", "family": "IPv6",
+    assert six == {"ip": "2001:db8:0:20::11", "family": "IPv6", "scope": "ipv6-global",
                    "sources": ["opnsense ndp", "vsphere guest"], "nic": "Network adapter 1"}
     ap = _call(mcp_client, "device", {"name": "ap-den"})
     laptop = next(e for e in ap["endpoints_other"] if e["hostname"] == "laptop-kay")

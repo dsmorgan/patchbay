@@ -342,6 +342,7 @@ templates.env.filters["stamp"] = local_time
 templates.env.filters["size"] = human_size
 templates.env.globals["local_zone"] = local_zone
 templates.env.filters["ago"] = ago
+templates.env.filters["scope_label"] = lambda scope: db.ADDRESS_SCOPES.get(scope, scope)
 
 
 def reading(value: str, unit: str) -> str:

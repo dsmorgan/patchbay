@@ -114,8 +114,8 @@ class Book:
 
 def listed(entries: dict[str, dict], primary: str | None = None,
            primary_source: str | None = None) -> list[dict]:
-    """One row's addresses, IPv4 first, each as {ip, family, sources, nic,
-    last_seen, shown}: `last_seen` is the newest of its sources' (epoch
+    """One row's addresses, IPv4 first, each as {ip, family, scope, sources,
+    nic, last_seen, shown}: `scope` is a `db.ADDRESS_SCOPES` key, `last_seen` is the newest of its sources' (epoch
     seconds), and `shown` marks the one the row's address column already
     shows (`primary`), which joins the list with `primary_source` and no
     time when no source lists it. A row's "+N" counts the ones not shown."""
@@ -130,6 +130,7 @@ def listed(entries: dict[str, dict], primary: str | None = None,
     for ip, e in rows.items():
         a = ipaddress.ip_address(ip)
         out.append({"ip": ip, "family": FAMILY[a.version],
+                    "scope": db.address_scope(ip),
                     "sources": sorted(e["sources"]), "nic": e["nic"],
                     "last_seen": e["last_seen"],
                     "shown": ip == shown, "_key": (a.version, int(a))})

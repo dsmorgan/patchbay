@@ -1214,13 +1214,17 @@ def _pills(body: str) -> list[str]:
     return _re.findall(r'class="addrs-n"[^>]*>(\+\d+)</button>', body)
 
 
+def _scopes(popup: str) -> list[str]:
+    return _re.findall(r'<tr class="addrs-scope"><th[^>]*>([^<]+)</th></tr>', popup)
+
+
 def _popup(body: str) -> str:
     return body.split('class="addrs-pop"', 1)[1].split("</table>", 1)[0]
 
 
 def test_clients_list_every_address_behind_a_pill(clean_env, tmp_path, client):
     """#579: the column keeps the endpoint's address, and "+N" after it opens
-    every address with its family and sources."""
+    every address with its sources, grouped by scope."""
     _addresses_db(tmp_path)
     body = client.get("/clients").text
     assert _pills(body) == ["+1"]
@@ -1229,18 +1233,35 @@ def test_clients_list_every_address_behind_a_pill(clean_env, tmp_path, client):
     assert 'aria-label="+1, 1 more address">+1</button>' in cell
     assert 'popover="manual" role="dialog" aria-label="Every address"' in cell
     assert 'aria-expanded="false"' in cell
-    rows = _re.findall(r"<tr[^>]*><td>(IPv[46])</td><td class=\"mono\">([^<]+)</td>"
+    rows = _re.findall(r"<tr[^>]*><td class=\"mono\">([^<]+)</td>"
                        r"<td>([^<]+)</td><td>([^<]+)</td><td>([^<]+)</td></tr>",
                        _popup(body))
-    assert [r[:4] for r in rows] == [("IPv4", "192.0.2.50", "unifi", "-"),
-                                     ("IPv6", "2001:db8::50", "opnsense ndp, unifi client", "-")]
+    assert [r[:3] for r in rows] == [("192.0.2.50", "unifi", "-"),
+                                     ("2001:db8::50", "opnsense ndp, unifi client", "-")]
+    assert _scopes(_popup(body)) == ["IPv4 public (1)", "IPv6 global (1)"]
     # each address says how old it is
-    assert all(r[4].endswith(" ago") for r in rows), rows
+    assert all(r[3].endswith(" ago") for r in rows), rows
     assert "Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed." in body
     # the script and its styles come with every page, once
     assert body.count('class="addrs-pop"') == 1 and body.count(".addrs-pop {") == 1
     # the AP's own page lists its clients the same way
     assert _pills(client.get("/device/ap1").text) == ["+1"]
+
+
+def test_the_address_list_groups_by_scope_ipv4_first(clean_env, tmp_path, client):
+    """#772: one heading for each scope that the host has, with its count,
+    and the addresses in order under it."""
+    _addresses_db(tmp_path)
+    with closing(sqlite3.connect(str(tmp_path / "test.db"))) as c:
+        pdb.save_addresses(c, source="unifi", how="client", rows=[
+            ("02:00:00:00:00:01", ip) for ip in (
+                "fd00::5", "2001:db8::51", "2001:db8::50", "100.64.0.5", "10.0.0.5", "fe80::5")])
+        c.commit()
+    popup = _popup(client.get("/clients").text)
+    assert _scopes(popup) == ["IPv4 private (1)", "IPv4 public (1)", "IPv4 shared (1)",
+                              "IPv6 global (2)", "IPv6 unique local (1)"]
+    assert _re.findall(r'<td class="mono">([^<]+)</td>', popup) == [
+        "10.0.0.5", "192.0.2.50", "100.64.0.5", "2001:db8::50", "2001:db8::51", "fd00::5"]
 
 
 def test_guest_lists_show_every_address_of_each_nic(clean_env, tmp_path, client):
@@ -1251,8 +1272,8 @@ def test_guest_lists_show_every_address_of_each_nic(clean_env, tmp_path, client)
         body = client.get(page).text
         assert _pills(body) == ["+2"], page
         popup = _popup(body)
-        assert '<tr class="addrs-shown"><td>IPv4</td><td class="mono">198.51.100.10</td>' in popup
-        assert ('<td>IPv6</td><td class="mono">2001:db8::a</td><td>vsphere guest</td>'
+        assert '<tr class="addrs-shown"><td class="mono">198.51.100.10</td>' in popup
+        assert ('<td class="mono">2001:db8::a</td><td>vsphere guest</td>'
                 "<td>Network adapter 1</td>") in popup, page
     with closing(sqlite3.connect(str(tmp_path / "test.db"))) as c:
         c.execute("UPDATE devices SET parent = 'gone' WHERE name = 'vm-a'")
