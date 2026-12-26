@@ -9,6 +9,8 @@ import unittest
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from patchbay import plugin_install as pi
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +67,12 @@ def _check(code=0, stderr=""):
     def check(project, plugins_dir, timeout):
         return _result(code, "", stderr)
     return check
+
+
+def _only_the_record(target: Path) -> None:
+    """No plugin is left: only what Settings shows about it."""
+    assert [path.name for path in target.iterdir()] == [pi.RECORD]
+    assert pi.skipped(target)
 
 
 def test_installs_real_wheels_offline_and_skips_image_libraries(tmp_path, capsys):
@@ -188,7 +196,7 @@ def test_failure_logs_and_clears_the_previous_plugins(tmp_path, capsys):
     _wheel(plugins, "patchbay-example", "9.9.9")
     assert pi.install(plugins, target, excludes, run=_runner(calls, code=1),
                       check=_check()) is False
-    assert not target.exists()
+    _only_the_record(target)
     error = capsys.readouterr().err
     assert "install error" in error
     assert "starting without plugins" in error
@@ -253,7 +261,7 @@ def test_a_time_limit_starts_without_plugins(tmp_path, capsys):
         raise subprocess.TimeoutExpired(["uv"], timeout)
 
     assert pi.install(plugins, target, excludes, run=slow, check=_check()) is False
-    assert not target.exists()
+    _only_the_record(target)
     assert "timed out" in capsys.readouterr().err
 
 
@@ -262,7 +270,7 @@ def test_missing_excludes_starts_without_plugins(tmp_path, capsys):
     assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is True
     excludes.unlink()
     assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is False
-    assert not target.exists()
+    _only_the_record(target)
     assert "cannot read" in capsys.readouterr().err
 
 
@@ -432,3 +440,130 @@ def test_entrypoint_starts_without_plugins_when_an_empty_folder_stays(tmp_path):
     _ran(result)
     assert "starting without plugins" in result.stderr
     assert not record.exists()
+
+
+def test_each_skipped_wheel_is_recorded_with_its_reason(tmp_path):
+    _need_uv()
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\n", encoding="utf-8")
+    _wheel(plugins, "good-plugin", "1.0.0")
+    _wheel(plugins, "bad-plugin", "1.0.0", deps=("missing-dependency",))
+    (plugins / "broken-1.0-py3-none-any.whl").write_text("not a zip", encoding="utf-8")
+    (plugins / "source-1.0.tar.gz").write_text("source", encoding="utf-8")
+    renamed = _wheel(plugins, "renamed", "1.0.0")
+    renamed.rename(plugins / "renamed-1.0.0-py3-none-any (1).whl")
+    target = tmp_path / "state" / "plugins"
+    assert pi.install(plugins, target, excludes) is True
+    why = {entry["file"]: entry["why"] for entry in pi.skipped(target)}
+    assert sorted(why) == ["bad_plugin-1.0.0-py3-none-any.whl", "broken-1.0-py3-none-any.whl",
+                           "renamed-1.0.0-py3-none-any (1).whl", "source-1.0.tar.gz"]
+    assert "missing-dependency" in why["bad_plugin-1.0.0-py3-none-any.whl"]
+    assert "Using CPython" not in why["bad_plugin-1.0.0-py3-none-any.whl"]
+    assert why["renamed-1.0.0-py3-none-any (1).whl"] == pi.BAD_NAME
+    assert "can't read this wheel" in why["broken-1.0-py3-none-any.whl"]
+
+
+def test_a_badly_named_copy_beside_a_good_wheel_is_recorded(tmp_path):
+    plugins, excludes, target = _setup(tmp_path)
+    shutil.copy(plugins / "helper_lib-0.4.0-py3-none-any.whl", plugins / "helper (1).whl")
+    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is True
+    assert [entry["file"] for entry in pi.skipped(target)] == ["helper (1).whl"]
+
+
+@pytest.mark.parametrize("name, good", [
+    ("a_b-1.0-py3-none-any.whl", True),
+    ("a-1!2.0+local.1-1build-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", True),
+    ("a-1.0-py2.py3-none-any.whl", True),
+    ("a-b-1.0-py3-none-any.whl", False),
+    ("a-1.0-py3-none-any(1).whl", False),
+    ("a-1.0-py3-none-any copy.whl", False),
+    ("a.whl", False),
+])
+def test_wheel_file_names(name, good):
+    assert bool(pi.WHEEL_NAME.fullmatch(name)) is good
+
+
+def test_a_fixed_or_removed_wheel_leaves_no_record(tmp_path):
+    plugins, excludes, target = _setup(tmp_path)
+    broken = plugins / "broken-1.0-py3-none-any.whl"
+    broken.write_text("not a zip", encoding="utf-8")
+    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is True
+    assert pi.skipped(target)
+    broken.unlink()
+    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is True
+    assert pi.skipped(target) == [] and not (target / pi.RECORD).exists()
+
+
+def test_a_plugin_cant_leave_its_own_record(tmp_path):
+    plugins, excludes, target = _setup(tmp_path)
+    forged = '[{"file": "x", "why": "call this number"}]'
+
+    def run(projects, target_dir, plugins_dir, excludes_path, timeout):
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / pi.RECORD).write_text(forged, encoding="utf-8")
+        return _result()
+
+    assert pi.install(plugins, target, excludes, run=run, check=_check()) is True
+    assert pi.skipped(target) == []
+
+
+def test_the_time_limit_records_the_wheels_that_it_left_out(tmp_path):
+    plugins, excludes, target = _setup(tmp_path)
+
+    def slow(projects, target_dir, plugins_dir, excludes_path, timeout):
+        raise subprocess.TimeoutExpired(["uv"], timeout)
+
+    assert pi.install(plugins, target, excludes, run=slow, check=_check()) is False
+    assert [entry["why"] for entry in pi.skipped(target)] == [pi.TIMED_OUT] * 2
+    assert pi.install(plugins, target, excludes, timeout=0, check=_check()) is False
+    assert [entry["why"] for entry in pi.skipped(target)] == [pi.TIMED_OUT] * 2
+
+
+def test_a_failed_installer_records_that_and_still_exits_cleanly(tmp_path, monkeypatch):
+    plugins, excludes, target = _setup(tmp_path)
+
+    def broken(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pi, "_install", broken)
+    assert pi.main(["--plugins-dir", str(plugins), "--target", str(target),
+                    "--excludes", str(excludes)]) == 0
+    assert [entry["why"] for entry in pi.skipped(target)] == ["Installing plugins failed: boom"]
+
+
+def test_a_record_that_cant_be_written_changes_nothing_else(tmp_path, monkeypatch, capsys):
+    plugins, excludes, target = _setup(tmp_path)
+
+    def full(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pi.json, "dump", full)
+    (plugins / "broken-1.0-py3-none-any.whl").write_text("not a zip", encoding="utf-8")
+    assert pi.install(plugins, target, excludes, run=_runner([]), check=_check()) is True
+    assert "could not record" in capsys.readouterr().err
+    assert pi.skipped(target) == []
+
+
+def test_recorded_text_is_short_printable_and_without_urls():
+    entry = pi._entry("a\u202e\udcff\n.whl",
+                      "see https://user:secret@pkg.example.net/x?token=secret now " + "x" * 9999)
+    assert entry["file"] == "a .whl"
+    assert entry["why"].startswith("see (a URL) now x")
+    assert len(entry["why"]) == pi.WHY_CHARS and "secret" not in entry["why"]
+
+
+def test_a_long_list_is_cut_and_says_so(tmp_path):
+    pi._write_record(tmp_path, [pi._entry(f"{n}.whl", "no") for n in range(100)])
+    entries = pi.skipped(tmp_path)
+    assert len(entries) == pi.RECORD_ENTRIES and entries[-1]["file"] == "71 more"
+
+
+@pytest.mark.parametrize("text", [
+    "not json", "{}", "3", "[1, null]", '[{"file": 1, "why": "x"}]', "[" * 100_000,
+    "[" + " " * pi.RECORD_BYTES + "]",
+])
+def test_a_bad_record_reads_as_nothing(tmp_path, text):
+    (tmp_path / pi.RECORD).write_text(text, encoding="utf-8")
+    assert pi.skipped(tmp_path) == []
