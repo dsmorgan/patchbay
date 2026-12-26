@@ -186,6 +186,13 @@ UNMANAGED_LAST_SEEN = "Null for an unmanaged switch whose status is unknown"
 class Address(BaseModel):
     ip: str
     family: Literal["IPv4", "IPv6"]
+    scope: Literal["ipv4-private", "ipv4-shared", "ipv4-public",
+                   "ipv6-ula", "ipv6-global"] = Field(
+        description="What kind of address it is: IPv4 private (RFC 1918), "
+                    "shared (100.64.0.0/10, carrier-grade NAT and some "
+                    "VPNs), or public; IPv6 unique local (fc00::/7) or "
+                    "global. Read from the address alone: it doesn't say "
+                    "whether the address can be reached")
     sources: list[str] = Field(
         description="Who reports it, each as source and kind: vsphere guest "
                     "(the VM's guest tools), unifi client, opnsense ndp, "

@@ -2464,6 +2464,33 @@ def save_sightings(conn: sqlite3.Connection, *, source: str, kind: str,
 ADDRESS_KINDS = ("guest", "client", "ndp", "lease")
 
 
+# The scope of each listed address: RFC 1918 (private), RFC 6598 (shared:
+# carrier-grade NAT, and overlay networks that borrow it), RFC 4193 (unique
+# local); every other address is public or global.
+ADDRESS_SCOPES: dict[str, str] = {
+    "ipv4-private": "IPv4 private",
+    "ipv4-shared": "IPv4 shared",
+    "ipv4-public": "IPv4 public",
+    "ipv6-ula": "IPv6 unique local",
+    "ipv6-global": "IPv6 global",
+}
+_SCOPE_NETS = tuple((ipaddress.ip_network(net), scope) for net, scope in (
+    ("10.0.0.0/8", "ipv4-private"), ("172.16.0.0/12", "ipv4-private"),
+    ("192.168.0.0/16", "ipv4-private"), ("100.64.0.0/10", "ipv4-shared"),
+    ("fc00::/7", "ipv6-ula")))
+
+
+def address_scope(raw: Any) -> str | None:
+    """The ADDRESS_SCOPES key of an address; None for one that the lists
+    leave out (`shown_address`)."""
+    ip = shown_address(raw)
+    if ip is None:
+        return None
+    a = ipaddress.ip_address(ip)
+    return next((scope for net, scope in _SCOPE_NETS if a in net),
+                "ipv4-public" if a.version == 4 else "ipv6-global")
+
+
 def shown_address(raw: Any) -> str | None:
     """An address worth listing, in its compressed form without a prefix
     or an IPv6 zone; None for one that doesn't parse, or that names no
