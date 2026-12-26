@@ -1,0 +1,23 @@
+{
+  "wiredUplink": {
+    "uplinkMac": "02-00-00-00-00-02",
+    "type": "switch",
+    "name": "sw-rack",
+    "port": "ETH2",
+    "uplinkPort": "1",
+    "linkStatus": 1,
+    "linkSpeed": 2,
+    "duplex": 2,
+    "upBytes": 1000,
+    "downBytes": 2000,
+    "upPackets": 10,
+    "downPackets": 20,
+    "upFatPackets": 0,
+    "downFatPackets": 0,
+    "upDropPackets": 3,
+    "downDropPackets": 4,
+    "upErrorsPackets": 1,
+    "downErrorsPackets": 2,
+    "rate": "100"
+  }
+}

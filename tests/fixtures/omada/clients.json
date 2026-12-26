@@ -1,0 +1,47 @@
+{
+  "totalRows": 3,
+  "currentPage": 1,
+  "currentSize": 100,
+  "data": [
+    {
+      "mac": "02-00-00-00-00-10",
+      "name": "phone",
+      "hostName": "phone-dhcp",
+      "ip": "192.0.2.50",
+      "wireless": true,
+      "ssid": "wifi",
+      "apName": "ap-office",
+      "apMac": "02-00-00-00-00-01",
+      "vid": 100,
+      "active": true
+    },
+    {
+      "mac": "02-00-00-00-00-11",
+      "name": "nas",
+      "hostName": "nas-dhcp",
+      "ip": "192.0.2.51",
+      "wireless": false,
+      "connectDevType": "switch",
+      "switchMac": "02-00-00-00-00-02",
+      "switchName": "sw-rack",
+      "port": 2,
+      "standardPort": "1/0/2",
+      "vid": 100,
+      "active": true
+    },
+    {
+      "mac": "02-00-00-00-00-12",
+      "name": "printer",
+      "hostName": "printer-dhcp",
+      "ip": "192.0.2.52",
+      "wireless": false,
+      "connectDevType": "ap",
+      "apName": "ap-office",
+      "apMac": "02-00-00-00-00-01",
+      "port": 2,
+      "portName": "ETH2",
+      "vid": 1,
+      "active": true
+    }
+  ]
+}

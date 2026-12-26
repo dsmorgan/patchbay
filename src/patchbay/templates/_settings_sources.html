@@ -201,6 +201,7 @@
         {{ entry(scope, "address", "Address", placeholder=k.example) }}
         {% if k.name == "phpipam" %}{{ entry(scope, "app_id", "App ID", cls="short") }}{% endif %}
         {% if k.name == "unifi" %}{{ entry(scope, "site", "Site (optional)", cls="short", placeholder="default") }}{% endif %}
+        {% if k.name == "omada" %}{{ entry(scope, "site", "Site (optional)", cls="short", placeholder="automatic") }}{% endif %}
       </div>
       {% if k.name == "unifi" %}<p class="hint">Only for a controller with more than one site: the ID in the address of the
         application's pages, after /network/ or /site/.</p>{% endif %}</fieldset>

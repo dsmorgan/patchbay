@@ -157,7 +157,7 @@ patchbay looks for `settings.toml` beside the database. To use another path,
 set `PATCHBAY_SETTINGS_FILE` in the env file. patchbay never writes to the file
 unless you export to it.
 
-The names in `source` are `librenms`, `oxidized`, `phpipam`, `unifi`, `opnsense`,
+The names in `source` are `librenms`, `oxidized`, `phpipam`, `unifi`, `omada`, `opnsense`,
 `pfsense`, and `vsphere`. The file can't hold a credential: patchbay refuses a user
 name or password in an address. A file that doesn't mention `sources` leaves your
 data sources alone; `sources = []` deletes them all.
@@ -1810,6 +1810,7 @@ next run.
 | Oxidized | `OXIDIZED_URL` (its REST API, such as `http://host:8888`) |
 | phpIPAM | `IPAM_URL`, `IPAM_APP_ID`, `IPAM_TOKEN` |
 | UniFi Network app | `UNIFI_URL`, `UNIFI_USER`, `UNIFI_PASS` — see [UniFi controllers](#unifi-controllers) |
+| TP-Link Omada | `OMADA_URL`, `OMADA_CLIENT_ID`, `OMADA_CLIENT_SECRET` |
 | OPNsense | `OPNSENSE_HOST`, `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` — see [OPNsense privileges](#opnsense-api-user-privileges) |
 | pfSense | `PFSENSE_HOST`, `PFSENSE_API_KEY` — requires the [pfSense REST API package](#pfsense-rest-api-package) |
 | vSphere | `VSPHERE_HOST`, `VSPHERE_USER`, `VSPHERE_PASS`, optional `VSPHERE_TLS_VERIFY` (its own certificate check: `1`, `0`, or a CA bundle path) |
@@ -1933,6 +1934,7 @@ account that can do what the table says. Never reuse an admin account or token.
 | Oxidized | No account: its REST API has no authentication, so reach it only over a network you trust. If a proxy in front of it asks for a user name and password, enter them on **Settings**, or write them in the variable as `http://user:password@host:8888` |
 | phpIPAM | An API app with **App permissions** set to **Read** and **App security** set to **SSL with App code token** |
 | UniFi Network app | A local admin with **View Only** access to the Network application, without two-step sign-in: see [UniFi controllers](#unifi-controllers) |
+| TP-Link Omada | An Open API application with read permission (client credentials) |
 | OPNsense | A dedicated user with only the privileges in [OPNsense privileges](#opnsense-api-user-privileges), including **System: Deny config write** |
 | pfSense | A REST API key for a user with only the read access that [pfSense REST API package](#pfsense-rest-api-package) lists |
 | vSphere | A vCenter user with the **Read-only** role, assigned on the vCenter root object with **Propagate to children** selected. The role holds `System.Anonymous`, `System.View`, and `System.Read`; the uplink CDP/LLDP hints (`QueryNetworkHint`) need only `System.Read` |
@@ -2026,6 +2028,22 @@ off only until you fix that, and prefer either of the real fixes: install a cert
 a CA you trust, or use the VMCA root certificate (`https://<vcenter>/certs/download.zip`) as
 the CA file. With the check off, anything on the path can impersonate the server and receive
 the credential.
+
+### TP-Link Omada
+
+Add an Open API application on the Omada controller with read permission, then enter its
+URL, client ID, and client secret on **Settings > Data sources**. The optional **Site**
+field takes a site name or site ID; leave it empty when the controller has only one site
+and patchbay picks it automatically, or when a site named `Default` exists. With several
+sites and no `Default`, enter the site you want. There is no environment variable for the
+site: it lives on the source entry (ADR-0005).
+
+The collector reads switches and access points (gateways are skipped for now), their
+ports and clients, and stores allowlisted config snapshots for each device and the site.
+Live values such as counters, PoE, uptime, and radio channel/power are left out.
+Access-point and switch interfaces reuse the existing SNMP/LibreNMS interface names, so
+polling the same devices in LibreNMS does not duplicate ports or cables; an Omada port
+label that differs from the interface name is kept in the description.
 
 ### OPNsense API user privileges
 

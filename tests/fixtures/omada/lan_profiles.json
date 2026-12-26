@@ -1,0 +1,19 @@
+{
+  "totalRows": 1,
+  "currentPage": 1,
+  "currentSize": 100,
+  "data": [
+    {
+      "id": "p1",
+      "name": "All",
+      "nativeNetworkId": "n1",
+      "untagNetworkIds": ["n1"],
+      "tagNetworkIds": ["n2"],
+      "esEnableTaggedNetworkIds": ["n3"],
+      "prohibitModify": false,
+      "stormCtrl": {"broadcast": 10, "broadcastEnable": false,
+                    "unknownLive": 1},
+      "resource": 9
+    }
+  ]
+}

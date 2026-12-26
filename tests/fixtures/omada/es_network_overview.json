@@ -1,0 +1,18 @@
+[
+  {
+    "id": "n1",
+    "name": "Default",
+    "vlan": 1,
+    "nativePorts": [1, 2],
+    "untaggedPorts": [1, 2],
+    "taggedPorts": []
+  },
+  {
+    "id": "n3",
+    "name": "guest",
+    "vlan": 100,
+    "nativePorts": [],
+    "untaggedPorts": [],
+    "taggedPorts": [1, 2]
+  }
+]

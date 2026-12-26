@@ -291,7 +291,7 @@ class LinkHit(BaseModel):
     interface: str
     peer: str
     peer_interface: str
-    source: str = Field(description="Who reported the cable: lldp, unifi, "
+    source: str = Field(description="Who reported the cable: lldp, unifi, omada, "
                         "declared, fdb-uplink, vsphere-hint, or a plugin's name")
 
 
@@ -542,7 +542,7 @@ class Cable(BaseModel):
     interface: str = Field(description="This device's end; ? when unknowable")
     peer: str = Field(description="The device at the far end")
     peer_interface: str
-    source: str = Field(description="Who reported the cable: lldp, unifi, "
+    source: str = Field(description="Who reported the cable: lldp, unifi, omada, "
                         "declared, fdb-uplink, vsphere-hint, or a plugin's name")
 
 
@@ -1149,7 +1149,7 @@ class TopologyLink(BaseModel):
     b_port_status: str | None
     b_seen_minutes: int | None
     evidence: str = Field(
-        description="Who reported the edge: lldp, unifi, declared, fdb-uplink, "
+        description="Who reported the edge: lldp, unifi, omada, declared, fdb-uplink, "
                     "vsphere-hint, fdb-inference, or a plugin's name for a cable; fdb-host for "
                     "a wired host learned from a MAC table (declared when the "
                     "operator declared that cable); virtualized for a VM on "

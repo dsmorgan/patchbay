@@ -198,6 +198,11 @@ class Settings:
     unifi_user: str | None
     unifi_pass: str | None
     unifi_site: str | None
+    # TP-Link Omada SDN controller (Open API client credentials)
+    omada_url: str | None
+    omada_client_id: str | None
+    omada_client_secret: str | None
+    omada_site: str | None
     # OPNsense
     opnsense_host: str | None
     opnsense_api_key: str | None

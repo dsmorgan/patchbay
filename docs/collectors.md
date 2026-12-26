@@ -1197,6 +1197,51 @@ the entry point names, each has its own settings and **Test connection**.
 In-tree collectors live in `src/patchbay/collectors/` and self-register with
 `register()` at import.
 
+## TP-Link Omada controller
+
+The Omada collector (`collectors/omada.py`) reads an SDN controller's Open API
+with an Open API application's client credentials. It is a `controller`
+source, so its links share the controller tier with UniFi's. The optional
+`site` setting is resolved through `/sites` by name or id; a sole site, or
+one named `Default`, is chosen automatically. Several sites with no `Default`
+uses `MultipleSites`, and a missing name uses `UnknownSite`, each with its
+own **Test connection** message. An expired or refused token fails the poll
+(Omada error codes `-44112`, `-1007`, `-7131`, and `-44106` for a wrong client
+secret).
+
+- **Devices:** switches and access points are read; gateways are skipped
+  until they have a model of their own. The controller itself is a
+  management device (only `controllerType` 12 is a router).
+- **Optional reads:** HTTP 200 with error code `-1600` means the path is
+  unsupported; any other controller error returns `FAILED`, which keeps the
+  last good rows and stores no config revision for that device or site.
+  `es` switches use `network-overview` for VLAN membership; the port
+  profiles are a fallback only when that path is unsupported, not when it is
+  empty or failed.
+- **AP port names:** Omada's `ETH0`..`ETH3` labels are hardware labels, not
+  interface names. EAP235-Wall and EAP615-Wall map to the MT7530
+  `eth0.1`..`eth0.4` subinterfaces; EAP225-Outdoor maps to `eth0`; other
+  models match an existing `eth0.x` or base-MAC `ethN`/`br0`. `ETH0` is the
+  uplink and `wired-uplink.port` never names an interface. A linked switch
+  port's negotiated speed wins over Omada's cached `wired-uplink.linkSpeed`.
+- **Switch port names:** an existing SNMP/LibreNMS name that encodes the same
+  port number (`port1`, `gigabitEthernet 1/0/1`) wins over Omada's label;
+  duplicate labels fall back to `Port{n}`. If the chosen name differs from
+  Omada's label, the label is stored in the interface description. LLDP and
+  topology far ports such as `3` or `gigabitEthernet 1/0/3` resolve through
+  the far switch's own port names before a link is written.
+- **Topology:** controller-relayed LLDP and uplinks are written under `omada`.
+  A site topology node with an opaque 32-hex STP bridge id is materialized as
+  an `unmanaged-switch` device so an operator can alias it.
+- **Config history:** `db.save_config` stores allowlisted snapshots with
+  `CONFIG_SECRET_FIELDS` (`voucherCode`, `accessCode`, `pinCode`). General,
+  radio, VLAN, port, and network-overview allowlists omit live fields such as
+  counters, PoE, uptime, and radio `channel`/`freq`/`txPower` (which follow
+  the AP's auto-channel/power); site LAN networks, profiles, WLANs, and SSIDs
+  are allowlisted the same way, and lists are canonicalized before storage.
+  SSIDs are read from the v2 grid when available, with the v1 grouped listing
+  as fallback.
+
 ## Vendor quirks go in registries, not conditionals
 
 - 32-bit wrapped ifSpeeds: add the tier to `WRAPPED_SPEED`
