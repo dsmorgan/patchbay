@@ -363,7 +363,8 @@ installs it offline at startup, so most installs need no image of their own.
    `/var/lib/patchbay`, which the install writes to.
 
 1. Open **Settings > Sources**. The plugin's row says whether it loaded, and if
-   not, why. If it says that you haven't set it up, select **Add a source**.
+   not, why. A wheel that didn't install has no row: the page lists it with the
+   reason. If a row says that you haven't set it up, select **Add a source**.
    With sign-in off, [import its
    settings](configuration.md#plugins-in-the-settings-file) instead.
 

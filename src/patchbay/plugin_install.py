@@ -21,11 +21,16 @@ naming the plugin and the library when one needs another version.
 Installation is fail-open: an unreadable wheel, a failed dependency, or a time
 limit logs the error and starts patchbay without the plugins that didn't
 install. Installed versions and ignored source archives are logged.
+
+What didn't install, and why, also goes into a small JSON file in the plugin
+folder, for Settings > Sources (:func:`skipped`). It lasts as long as the
+folder, which each start replaces.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -41,6 +46,17 @@ DEFAULT_EXCLUDES = Path("/app/patchbay-excludes.txt")
 DEFAULT_TIMEOUT = 120.0
 DEFAULT_UV = "uv"
 SOURCE_ARCHIVES = (".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar", ".zip")
+
+RECORD = "patchbay-skipped.json"
+RECORD_BYTES, RECORD_ENTRIES = 256 * 1024, 30
+FILE_CHARS, WHY_CHARS = 200, 400
+# name-version(-build)-python-abi-platform.whl: uv passes over any other name,
+# such as the "x (1).whl" that a browser saves, and only says "not found"
+WHEEL_NAME = re.compile(
+    r"[\w.]+-[vV]?\d[\w.+!]*(?:-\d[\w.]*)?-[\w.]+-[\w.]+-[\w.]+\.(?i:whl)")
+BAD_NAME = ('The file name isn\'t a wheel file name. A browser may have changed it, such as '
+            'by adding " (1)". Give the file the name that it was built with.')
+TIMED_OUT = "The time limit for installing plugins passed."
 
 Runner = Callable[[list[str], Path, Path, Path, float], subprocess.CompletedProcess[str]]
 Checker = Callable[[str, Path, float], subprocess.CompletedProcess[str]]
@@ -67,26 +83,101 @@ def _wheel_project(path: Path) -> str:
     raise ValueError("no Name in METADATA")
 
 
-def _discover(plugins_dir: Path) -> list[str]:
-    """Wheel projects in the folder, sorted by normalized project name.
+def _clean(text: object, limit: int) -> str:
+    """One short printable line without URLs, which can carry a password or token.
+    File names and uv's messages come from whatever is in the folder."""
+    line = "".join(c if c.isprintable() else " " for c in str(text)[:limit * 10])
+    line = " ".join(re.sub(r"(?<![\w+.-])[A-Za-z][\w+.-]*://\S*", "(a URL)", line).split())
+    return line if len(line) <= limit else line[:limit - 1].rstrip() + "\u2026"
+
+
+def _entry(file: object, why: object) -> dict[str, str]:
+    return {"file": _clean(file, FILE_CHARS), "why": _clean(why, WHY_CHARS)}
+
+
+def _uv_reason(result: subprocess.CompletedProcess[str]) -> str:
+    """uv's message without its interpreter line, hints, and drawing characters."""
+    lines: list[str] = []
+    for raw in _output(result).splitlines():
+        line = re.sub(r"^[\s\u00d7\u2502\u251c\u2570\u2500\u25b6]*", "", raw)
+        if line.startswith("hint:"):
+            break
+        prefix = re.match(r"(error|cause|Caused by):\s*", line)
+        if prefix:
+            line = line[prefix.end():]
+            if lines and not lines[-1].endswith((".", ":")):
+                lines[-1] += ":"
+        if line and not line.startswith("Using "):
+            lines.append(line)
+    return " ".join(lines) or f"uv stopped with code {result.returncode}."
+
+
+def _write_record(target: Path, entries: list[dict[str, str]]) -> None:
+    """Leave the list for the web UI, replacing anything a plugin put there.
+    Failing to is logged and nothing more."""
+    path = target / RECORD
+    try:
+        _remove(path)
+        if not entries:
+            return
+        if len(entries) > RECORD_ENTRIES:
+            more = len(entries) - RECORD_ENTRIES + 1
+            entries = entries[:RECORD_ENTRIES - 1] + [
+                _entry(f"{more} more", "The log lists them.")]
+        target.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="ascii") as record:
+            json.dump(entries, record)
+    except Exception as error:
+        print(f"patchbay: could not record the skipped plugins: {error}", file=sys.stderr)
+
+
+def skipped(target: Path | None = None) -> list[dict[str, str]]:
+    """What the last start didn't install, as {"file", "why"}. Empty without a
+    record, or with one that can't be read."""
+    path = (target or DEFAULT_TARGET) / RECORD
+    try:
+        if path.is_symlink() or not path.is_file():
+            return []
+        with path.open("rb") as record:
+            data = record.read(RECORD_BYTES + 1)
+        if len(data) > RECORD_BYTES:
+            return []
+        entries = json.loads(data)
+    except (OSError, ValueError, RecursionError):
+        return []
+    if not isinstance(entries, list):
+        return []
+    return [_entry(e["file"], e["why"]) for e in entries[:RECORD_ENTRIES]
+            if isinstance(e, dict) and isinstance(e.get("file"), str)
+            and isinstance(e.get("why"), str)]
+
+
+def _discover(plugins_dir: Path, skips: list[dict[str, str]]) -> dict[str, list[str]]:
+    """Wheel files in the folder by project, sorted by normalized project name.
 
     Several wheels of one project (different versions or architectures) share
     the project name; uv picks the compatible wheel. Unreadable or invalid
     wheels and ignored source archives are logged; other non-wheel files are
     ignored without a message.
     """
-    projects: set[str] = set()
+    projects: dict[str, list[str]] = {}
     for path in sorted(plugins_dir.iterdir(), key=lambda item: item.name):
         if path.suffix.lower() != ".whl":
             if path.name.lower().endswith(SOURCE_ARCHIVES):
                 print(f"patchbay: ignoring source archive {path.name}; "
                       "build a wheel from it instead", file=sys.stderr)
+                skips.append(_entry(path.name, "A source archive. Build a wheel from it."))
             continue
         try:
-            projects.add(_wheel_project(path))
+            projects.setdefault(_wheel_project(path), []).append(path.name)
         except Exception as error:  # a damaged file can raise nearly anything, such as zlib.error
             print(f"patchbay: skipping plugin wheel {path}: {error}", file=sys.stderr)
-    return sorted(projects)
+            skips.append(_entry(path.name, f"patchbay can't read this wheel: {error}"))
+            continue
+        if not WHEEL_NAME.fullmatch(path.name):
+            print(f"patchbay: skipping plugin wheel {path}: {BAD_NAME}", file=sys.stderr)
+            skips.append(_entry(path.name, BAD_NAME))
+    return dict(sorted(projects.items()))
 
 
 def _run_uv(projects: list[str], target: Path, plugins_dir: Path,
@@ -181,7 +272,14 @@ def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARG
     """
     plugins_dir, target, excludes_path = Path(plugins_dir), Path(target), Path(excludes_path)
     _remove(target)
+    skips: list[dict[str, str]] = []
+    installed = _install(plugins_dir, target, excludes_path, timeout, run, check, skips)
+    _write_record(target, skips)
+    return installed
 
+
+def _install(plugins_dir: Path, target: Path, excludes_path: Path, timeout: float,
+             run: Runner, check: Checker, skips: list[dict[str, str]]) -> bool:
     if not plugins_dir.exists():
         print(f"patchbay: no plugin wheels in {plugins_dir}; starting without plugins",
               file=sys.stderr)
@@ -191,12 +289,13 @@ def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARG
               file=sys.stderr)
         return False
     try:
-        names = _discover(plugins_dir)
+        wheels = _discover(plugins_dir, skips)
     except OSError as error:
         print(f"patchbay: cannot read {plugins_dir}; starting without plugins: "
               f"{error}", file=sys.stderr)
+        skips.append(_entry(plugins_dir, f"patchbay can't read this folder: {error}"))
         return False
-    if not names:
+    if not wheels:
         print(f"patchbay: no plugin wheels in {plugins_dir}; starting without plugins",
               file=sys.stderr)
         return False
@@ -205,6 +304,8 @@ def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARG
     except OSError as error:
         print(f"patchbay: cannot read {excludes_path}; starting without plugins: "
               f"{error}", file=sys.stderr)
+        skips.append(_entry(plugins_dir, f"Nothing was installed. patchbay can't read "
+                                         f"{excludes_path}: {error}"))
         return False
 
     try:
@@ -212,16 +313,28 @@ def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARG
     except OSError as error:
         print(f"patchbay: cannot prepare {target.parent} for plugins; starting without "
               f"plugins: {error}", file=sys.stderr)
+        skips.append(_entry(plugins_dir, f"Nothing was installed. patchbay can't write "
+                                         f"{target.parent}: {error}"))
         return False
 
     print(f"patchbay: installing plugins from {plugins_dir}", file=sys.stderr)
     deadline = time.monotonic() + timeout
     installed: list[str] = []
-    for project in names:
+
+    def skip(project: str, why: str) -> None:
+        # a project with only badly named files is listed already, with a better reason
+        files = [name for name in wheels[project] if WHEEL_NAME.fullmatch(name)]
+        if files:
+            skips.append(_entry(", ".join(files), why))
+
+    names = list(wheels)
+    for index, project in enumerate(names):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             print("patchbay: plugin installation timed out; skipping the rest",
                   file=sys.stderr)
+            for late in names[index:]:
+                skip(late, TIMED_OUT)
             break
         try:
             # naming the installed ones too makes uv refuse a conflicting library
@@ -229,16 +342,20 @@ def install(plugins_dir: Path = DEFAULT_PLUGINS_DIR, target: Path = DEFAULT_TARG
             result = run([*installed, project], target, plugins_dir, excludes_path, remaining)
         except subprocess.TimeoutExpired:
             print(f"patchbay: plugin {project} timed out; skipping it", file=sys.stderr)
+            for late in names[index:]:
+                skip(late, TIMED_OUT)
             break
         except Exception as error:
             print(f"patchbay: plugin {project} failed; skipping it: {error}",
                   file=sys.stderr)
+            skip(project, f"The install failed: {error}")
             continue
         if result.returncode == 0:
             installed.append(project)
         else:
             print(_describe_failure(f"skipping plugin {project}", result),
                   file=sys.stderr)
+            skip(project, _uv_reason(result))
 
     if not installed:
         print("patchbay: no plugin installed; starting without plugins", file=sys.stderr)
@@ -273,6 +390,8 @@ def main(argv: list[str] | None = None) -> int:
             _remove(args.target)
         except Exception as cleanup_error:
             print(f"patchbay: could not clear old plugins: {cleanup_error}", file=sys.stderr)
+        _write_record(args.target, [_entry(args.plugins_dir,
+                                           f"Installing plugins failed: {error}")])
     return 0
 
 

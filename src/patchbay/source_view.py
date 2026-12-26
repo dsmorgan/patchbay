@@ -20,7 +20,8 @@ from urllib.parse import quote
 
 import httpx
 
-from . import (attention, config_backup, db, managed as eng, plugin_settings as declared, settings_store as store,
+from . import (attention, config_backup, db, managed as eng, plugin_install, plugin_settings as declared,
+               settings_store as store,
                source_kinds, sources as src, wizard)
 from .collectors import all_collectors, check_configured, plugins as found_plugins, tests_itself
 from .source_kinds import title_of
@@ -737,6 +738,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
              if m.state == "polled"}
     return {
         "plugins": plugs,
+        "skipped": plugin_install.skipped(),
         # not what the stack's own engines do, also while one of them is still starting
         "offers": offers((k for k in kinds if k["name"] not in {m.source for m in settings.managed}),
                          wizard.runs_monitor(settings)),

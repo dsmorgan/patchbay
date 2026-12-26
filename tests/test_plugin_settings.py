@@ -21,7 +21,7 @@ from urllib.parse import quote
 import httpx
 import pytest
 
-from patchbay import (cli, collectors, db as pdb, limits, plugin_settings as ps,
+from patchbay import (cli, collectors, db as pdb, limits, plugin_install, plugin_settings as ps,
                       settings_store as store, source_check, source_view, sources, vault)
 from patchbay.config import environment, load_settings
 from patchbay.plugin_settings import Address, Choice, Secret, Switch, Text
@@ -418,6 +418,23 @@ def test_the_page_escapes_a_plugins_text(opened, client, use):
             json.loads(html.unescape(m))
         assert save(client, address=URL, t=bad, c=bad, s="s").status_code == 200
     assert "<script>x" not in settings_text(client)
+
+
+@pytest.mark.parametrize("plugins", [0, 1])
+def test_the_page_lists_the_wheels_that_werent_installed(opened, client, use, monkeypatch,
+                                                         tmp_path, plugins):
+    use(*[ExampleIpam()][:plugins])     # with no plugin loaded, there is no plugin table
+    monkeypatch.setattr(plugin_install, "DEFAULT_TARGET", tmp_path / "installed")
+    assert "skippedwheels" not in client.get("/settings/sources").text
+    bad = "<script>x</script>.whl"
+    plugin_install._write_record(plugin_install.DEFAULT_TARGET,
+                                 [plugin_install._entry(bad, "{{7*7}} <b>why</b>")])
+    body = client.get("/settings/sources").text
+    assert 'id="skippedwheels"' in body and "{{7*7}} &lt;b&gt;why" in body
+    assert "&lt;script&gt;x" in body and "<script>x" not in body
+    (plugin_install.DEFAULT_TARGET / plugin_install.RECORD).write_text("{bad")
+    response = client.get("/settings/sources")
+    assert response.status_code == 200 and "skippedwheels" not in response.text
 
 
 def test_a_plugins_field_cant_pass_for_one_of_patchbays(opened, client, use):

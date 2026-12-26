@@ -82,6 +82,13 @@
     <p class="help">The stack file runs these engines, and tells patchbay where they are and what to sign in
       with, so there is nothing to add, edit, or delete here.</p>
   {% endif %}
+  {% if sources.skipped %}
+  {% call box("⚠ Some plugin files weren't installed", "skippedwheels") %}
+    <p>When patchbay last started, it left these out:</p>
+    <ul>{% for s in sources.skipped %}<li><span class="mono">{{ s.file }}</span>: {{ s.why }}</li>{% endfor %}</ul>
+    <p>Fix or remove the file, then restart patchbay and its poller. The log has the full message.</p>
+  {% endcall %}
+  {% endif %}
   {% if sources.plugins %}
   <div class="tbl"><table class="rows managed" aria-label="Collector plugins">
     <thead><tr><th scope="col">Plugin</th><th scope="col">Entry point</th>
