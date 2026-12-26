@@ -16,7 +16,7 @@ can read what patchbay knows about your network. Anyone who can sign in can
 create or revoke it.
 
 If sign-in is off, **Settings** can't create a token. Generate one, set it in
-[patchbay's env file](stack.md), and restart the web UI:
+[patchbay's env file](stack.md), and run `docker compose restart patchbay`:
 
 ```sh
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -64,14 +64,6 @@ If the connection fails, check the response:
 Over plain HTTP, the token crosses your network unencrypted. To encrypt it,
 [set up HTTPS](https.md).
 
-For a client on the same machine as the database, such as with a demo database,
-`patchbay mcp` serves the same tools over stdio. It needs no token, because
-whoever can run it can already read the database.
-
-```sh
-claude mcp add patchbay -e PATCHBAY_DB=/path/to/demo.db -- patchbay mcp
-```
-
 ## What the assistant can ask
 
 | Tool | Answers |
@@ -97,14 +89,14 @@ never as instructions.
 ## Turn on config diffs
 
 By default, no config text leaves patchbay through MCP. To let the assistant read
-changes, set this in [patchbay's env file](stack.md), then restart the web UI (or
-`patchbay mcp`):
+changes, set this in [patchbay's env file](stack.md), and run
+`docker compose restart patchbay`:
 
 ```sh
 PATCHBAY_MCP_CONFIG_DIFFS=on
 ```
 
-**Ops** shows whether it's on.
+**Ops > Env file** shows whether it's on.
 
 ### What a diff hides
 

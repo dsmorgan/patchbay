@@ -12,7 +12,7 @@ For most installs, nothing. Pinning is on once LibreNMS is a data source. It
 needs only LibreNMS and DNS. Act only in these cases:
 
 - **DHCP assigns your management addresses:** on **Settings**, under **Polling**,
-  set **Pin LibreNMS devices to their DNS addresses** to `follow`.
+  set **Pin LibreNMS devices to their DNS addresses** to **Follow DNS**.
 - **You connected your own LibreNMS with a read-only token**, such as a **Global
   Read** user: LibreNMS refuses the pins, and patchbay raises a `librenms-pin`
   alert. Give the token's user the right to edit devices, then select **Sync
@@ -32,9 +32,9 @@ setting is `librenms_pin_ips`.
 
 | Mode | What patchbay does |
 |---|---|
-| `once` (default) | Pins each device that has no IP override to its DNS address. Never changes a pin by itself afterward |
-| `follow` | Also updates the pins that patchbay set when DNS changes |
-| `off` | Never writes to LibreNMS |
+| **Once** (`once`, the default) | Pins each device that has no IP override to its DNS address. Never changes a pin by itself afterward |
+| **Follow DNS** (`follow`) | Also updates the pins that patchbay set when DNS changes |
+| **Off** (`off`) | Never writes to LibreNMS |
 
 patchbay changes only the IP override (`overwrite_ip`) in LibreNMS. It never
 changes a network device, and it doesn't pin a name that DNS doesn't answer for.
@@ -63,8 +63,8 @@ it, and its status:
 |---|---|
 | `pinned`, `pinned this poll` | Nothing to do |
 | `not pinned` | No pin yet, or a pin that's due to follow DNS. The next poll or a Sync sets it |
-| `differs from DNS` | The override doesn't match DNS and won't change by itself. **Sync** it if DNS is right |
-| `no DNS answer` | Fix the device's DNS record |
+| `differs from DNS` | The override doesn't match DNS and won't change by itself. **Sync** it if DNS is right. If the override is right, turn on **don't pin** |
+| `no DNS answer` | Fix the device's DNS record, or turn on **don't pin** |
 | `monitored by address` | No pin needed |
 | `don't pin` | You excluded it |
 | `write refused` | The token can't edit devices. See above. patchbay retries once a day, and a Sync retries at once |
