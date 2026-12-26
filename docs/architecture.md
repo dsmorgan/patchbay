@@ -155,8 +155,8 @@ how much each source can actually know:
    never a controller's alias, a reverse-DNS name, or a name IPAM lent.
    Drift judges only those sightings. The further addresses a host has, such
    as a VM's other IPv4 and IPv6 addresses from its guest tools, a wireless
-   client's IPv6 addresses from the controller, and the firewall's NDP
-   table, are kept apart (`nic_addresses`, #579): the address lists on **All
+   client's IPv6 addresses from the controller, the firewall's NDP table,
+   and the IPv6 addresses of its DHCP leases, are kept apart (`nic_addresses`, #579): the address lists on **All
    AP clients**, **All guests**, the Overview, the device pages, snapshots,
    and MCP show them beside every sighting, and nothing else reads them.
 4. **Config & change history** — one cross-device timeline with in-app diffs, from two

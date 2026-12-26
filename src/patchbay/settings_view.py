@@ -401,7 +401,7 @@ SINGLES: dict[str, Single] = {
         docs="configuration.md#opnsense-api-user-privileges"),
     "opnsense_dnsmasq_leases": Single(
         "Query Dnsmasq leases",
-        "Ask the OPNsense Dnsmasq plugin for leases. Turn this off when the firewall "
+        "Ask the OPNsense Dnsmasq service for leases. Turn this off when the firewall "
         "does not run Dnsmasq, so patchbay does not call its endpoint or note a "
         "missing privilege for it.", Flag(default=True), "on",
         label="Query Dnsmasq leases",

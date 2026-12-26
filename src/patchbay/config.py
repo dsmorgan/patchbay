@@ -296,9 +296,8 @@ class Settings:
     # public URL, which sends nothing about the install. On unless the
     # operator turns it off; unreadable settings leave it off for the cycle.
     update_check: bool = True
-    # Which OPNsense DHCPv4 lease backends patchbay asks (#609); both on by
-    # default so the Dnsmasq fallback works, and each can be turned off so an
-    # unused endpoint is never called.
+    # Which OPNsense DHCP lease backends patchbay asks (#609); both are on by
+    # default, so both endpoints are called until one is turned off.
     opnsense_isc_leases: bool = True
     opnsense_dnsmasq_leases: bool = True
     # Scheduled backups (#341): on unless turned off, at "HH:MM" local time

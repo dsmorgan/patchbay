@@ -2050,7 +2050,7 @@ names the privilege to grant:
 | System: Deny config write | Recommended | Nothing: refuses config changes made with this key |
 
 The names are copied exactly from OPNsense's own ACL definitions (core 26.1
-and 26.7, and the ISC DHCP and Dnsmasq plugins). Upstream has renamed ACL pages across
+and 26.7, Dnsmasq included, and the ISC DHCP plugin). Upstream has renamed ACL pages across
 major releases, so if a 403 persists after a grant, search the privilege
 list for the page the logged endpoint path suggests.
 

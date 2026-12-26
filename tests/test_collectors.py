@@ -5020,6 +5020,62 @@ def test_opnsense_lease_403_note_stays_when_isc_supplied_only_static(
     assert "403" in summary and "Dnsmasq" in summary
 
 
+class _OnsClientIscListsDnsmasqMac(_OnsClientLeaseFallback):
+    """ISC lists a static mapping for a MAC with a Dnsmasq IPv6 lease;
+    Dnsmasq answers `status` with `rows`."""
+    status = 200
+    rows: list[dict] = []
+
+    def get(self, url, **kw):
+        if "searchLease" in url:
+            return httpx.Response(200, request=httpx.Request("GET", url), json={
+                "rows": [{"mac": "02:00:00:00:10:01", "address": "192.0.2.101",
+                          "hostname": "host-dynamic",
+                          "type": "static", "state": "active"}],
+                "total": 1})
+        if "dnsmasq/leases/search" in url:
+            return httpx.Response(
+                type(self).status, request=httpx.Request("GET", url),
+                json={"rows": type(self).rows, "total": len(type(self).rows)})
+        return super().get(url, **kw)
+
+
+def _lease_addresses(conn):
+    return {r["ip"] for r in conn.execute(
+        "SELECT ip FROM nic_addresses "
+        "WHERE how = 'lease' AND mac = '02:00:00:00:10:01'")}
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_opnsense_unanswered_dnsmasq_keeps_ipv6_leases_of_a_mac_isc_lists(
+        conn, clean_env, monkeypatch, status):
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    monkeypatch.setattr(_OnsClientIscListsDnsmasqMac, "rows", _dnsmasq_fixture()["rows"])
+    monkeypatch.setattr(httpx, "Client", _OnsClientIscListsDnsmasqMac)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert _lease_addresses(conn) == {"2001:db8::101"}
+
+    monkeypatch.setattr(_OnsClientIscListsDnsmasqMac, "status", status)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert _lease_addresses(conn) == {"2001:db8::101"}
+
+
+def test_opnsense_expired_ipv6_lease_is_retired_when_dnsmasq_answers(
+        conn, clean_env, monkeypatch):
+    """The expired row is the MAC's only Dnsmasq row."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    v6 = [r for r in _dnsmasq_fixture()["rows"] if r["address"] == "2001:db8::101"]
+    monkeypatch.setattr(_OnsClientIscListsDnsmasqMac, "rows", v6)
+    monkeypatch.setattr(httpx, "Client", _OnsClientIscListsDnsmasqMac)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert _lease_addresses(conn) == {"2001:db8::101"}
+
+    monkeypatch.setattr(_OnsClientIscListsDnsmasqMac, "rows",
+                        [{**v6[0], "expire": int(time.time() - 600)}])
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert _lease_addresses(conn) == set()
+
+
 def test_opnsense_dnsmasq_star_hostname_keeps_a_good_name(
         conn, clean_env, monkeypatch):
     from patchbay.collectors.opnsense import OpnsenseCollector

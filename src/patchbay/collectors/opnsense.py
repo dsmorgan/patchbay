@@ -147,8 +147,8 @@ class Privilege(NamedTuple):
 # the table in docs/configuration.md both come from it, and a test fails
 # when the docs table and this list disagree (render it with
 # privilege_table()). Names are copied exactly from the ACL.xml files of
-# OPNsense core 26.1 and 26.7 and of the ISC DHCP and Dnsmasq plugins; each prefix
-# sits under one of that privilege's URL patterns on those releases, except
+# OPNsense core 26.1 and 26.7 (Dnsmasq included) and of the ISC DHCP plugin;
+# each prefix sits under one of that privilege's URL patterns on those releases, except
 # getArp, which is the pattern on 25.1 and earlier. Re-check them against
 # upstream after a major OPNsense upgrade: ACL names have moved before.
 # Never list an admin-equivalent privilege, such as one 26.7 marks
@@ -215,8 +215,8 @@ def _forbidden_note(path: str) -> str:
     return f"{path}: 403 ({hint})"
 
 
-ISC_LEASE_ENDPOINT = "dhcpv4/leases/searchLease"   # ISC DHCPv4 plugin (preferred)
-DNSMASQ_LEASE_ENDPOINT = "dnsmasq/leases/search"  # Dnsmasq plugin
+ISC_LEASE_ENDPOINT = "dhcpv4/leases/searchLease"   # ISC DHCPv4 plugin
+DNSMASQ_LEASE_ENDPOINT = "dnsmasq/leases/search"  # Dnsmasq, in OPNsense core
 LEASE_ENDPOINTS = (ISC_LEASE_ENDPOINT, DNSMASQ_LEASE_ENDPOINT)
 # tolerate a few minutes of clock skew before calling a Dnsmasq lease expired
 LEASE_EXPIRY_MARGIN_S = 300
@@ -290,19 +290,24 @@ def _is_ipv6(address: Any) -> bool:
         return False
 
 
-def _all_leases(get, endpoints: tuple[str, ...] = LEASE_ENDPOINTS) -> list[dict]:
+def _all_leases(get, endpoints: tuple[str, ...] = LEASE_ENDPOINTS,
+                dnsmasq_macs: list[str] | None = None) -> list[dict]:
     """Every lease from each enabled backend, combined. ISC can still hold
     static mappings after a firewall moved to Dnsmasq, so asking both when
     both are enabled keeps the Dnsmasq leases visible. Dnsmasq also returns
     IPv6 rows, which are mapped too; the write phase keeps them off IPv4
     endpoint addresses. A missing endpoint is "no opinion", not a failed poll
-    (endpoints are upsert-only here, so there is nothing to prune either way)."""
+    (endpoints are upsert-only here, so there is nothing to prune either way).
+    The MAC of each Dnsmasq row, expired ones too, is added to
+    `dnsmasq_macs`: the MACs whose IPv6 lease addresses this answer replaces."""
     leases: list[dict] = []
     for endpoint in endpoints:
         rows = _lease_pages(get, endpoint)
         if rows:
             for row in rows:
                 if isinstance(row, dict):
+                    if dnsmasq_macs is not None and endpoint == DNSMASQ_LEASE_ENDPOINT:
+                        dnsmasq_macs.append(str(row.get("hwaddr") or row.get("mac") or ""))
                     mapped = _lease_row(row, endpoint)
                     if mapped is not None:
                         leases.append(mapped)
@@ -366,6 +371,7 @@ class OpnsenseCollector:
         # holds SQLite's write lock from then until it commits, and a
         # dozen API round trips inside it locked the UI out (#109).
         got: dict[str, Any] = {}
+        dnsmasq_macs: list[str] = []
         lease_endpoints = tuple(
             endpoint for endpoint, enabled in (
                 (ISC_LEASE_ENDPOINT, settings.opnsense_isc_leases),
@@ -384,7 +390,7 @@ class OpnsenseCollector:
                  or get("diagnostics/interface/getArp")),
                 ("ndp", lambda: _ndp(get, refused)),
                 ("routes", lambda: get("diagnostics/interface/get_routes")),
-                ("leases", lambda: _all_leases(get, lease_endpoints)),
+                ("leases", lambda: _all_leases(get, lease_endpoints, dnsmasq_macs)),
                 ("cfg", lambda: get_text("core/backup/download/this")),
             ):
                 got[key] = fetch()
@@ -614,10 +620,10 @@ class OpnsenseCollector:
             # supplied active leases; static mappings alone don't cover them
             refused.pop("leases", None)
         all_rows = take("leases")
+        v6_lease_rows = []
         if all_rows:
             db.save_raw(conn, source=NAME, endpoint="dhcpv4/leases",
                         payload={"rows": all_rows})
-            v6_lease_rows = []
             for l in all_rows:
                 mac = (l.get("mac") or "").lower()
                 if not mac:
@@ -645,9 +651,11 @@ class OpnsenseCollector:
                 for l in all_rows if l.get("type") != "static"
                 and (l.get("state") or "active") == "active"
                 and not _is_ipv6(l.get("address"))])
-            db.save_addresses(conn, source=NAME, how="lease", rows=v6_lease_rows,
-                              macs=[lease.get("mac") for lease in all_rows
-                                    if lease.get("mac")])
+        # only Dnsmasq reports IPv6 leases, so only the MACs in its answer
+        # lose the ones it no longer lists: when it refuses or is absent, a
+        # MAC that ISC still lists keeps them until they age out
+        db.save_addresses(conn, source=NAME, how="lease", rows=v6_lease_rows,
+                          macs=dnsmasq_macs)
 
         # firewall config history (#23): the raw XML is redacted and
         # noise-stripped by save_config_revision before storage; the raw
