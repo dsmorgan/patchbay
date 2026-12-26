@@ -39,8 +39,9 @@ A port is `device:interface`. Every entry can have a `note`. The file never hold
 credential: an import reads those from [environment variables](#import-credentials).
 
 > **Import a settings file only if you trust it.** It decides where patchbay sends your
-> credentials. Before you import someone else's file, check each address and each variable
-> name in it.
+> credentials. Before you import someone else's file, check each address, each variable
+> name, and each `verify_certificate = false` in it. Unlike the forms, an import doesn't ask
+> before it sends a credential to an address on the internet.
 
 ## Export your settings
 
@@ -58,15 +59,28 @@ network. Notes survive an import and an export, but comments in the file don't.
 
 1. Put the file at `settings.toml` beside the database, which is `/data/settings.toml` in
    the container. To use another path, set `PATCHBAY_SETTINGS_FILE` in
-   [patchbay's env file](stack.md), and run `docker compose restart patchbay poller`.
+   [patchbay's env file](stack.md), and run `docker compose restart patchbay poller`. Step 1
+   of [Import from the command line](#import-from-the-command-line) has the command to put
+   the file there.
 1. Open the **File** tab. It shows how the file differs from the settings in use.
 1. Select the entries to import, and then **Import selected**. Deletions start
    unselected.
 
 The page never imports devices, SNMP credentials, or any secret, so it also can't change
-the address of a source that has a credential. Use the command for those. Editing the file changes nothing until you import it.
+the address of a source that has a credential. Use the command for those. Editing the file
+changes nothing until you import it.
 
 ## Import from the command line
+
+> **The import makes your settings match the whole file, so start from an
+> [export](#export-your-settings).** It deletes every entry that the file doesn't have, and
+> sets every other setting back to its default. A deleted source, plugin, login, or SNMP
+> credential loses its saved password or token too.
+>
+> Only these lists stay as they are if the file doesn't mention them at all: `sources`,
+> `plugins`, `logins`, `device_logins`, `devices`, and `snmp_credentials`. If the file lists
+> one source, the import deletes your other sources. To empty a list, write, for example,
+> `sources = []`.
 
 1. Put your file in the data volume:
 
@@ -87,14 +101,8 @@ the address of a source that has a credential. Use the command for those. Editin
    docker compose exec patchbay patchbay settings import
    ```
 
-If you expected changes and it says `the settings already match the file`, patchbay read another
-file than the one you edited.
-
-**The import makes your settings match the whole file.** It deletes every entry that the
-file doesn't have, and sets every other setting back to its default. These lists are the
-exception, and stay as they are if the file doesn't mention them: `sources`, `plugins`,
-`logins`, `device_logins`, `devices`, and `snmp_credentials`. To empty one, write, for
-example, `sources = []`.
+If you expected changes and it says `the settings already match the file`, patchbay read
+another file than the one you edited.
 
 If the file has a mistake, the command imports nothing and exits with an error, so you can
 run it at the end of a deploy script.
@@ -153,7 +161,8 @@ When a credential isn't imported:
 - **The address or certificate check of a source changes:** set its credential's variables
   too, or the command imports nothing. The same goes for any setting of a plugin.
 - **A login goes to a new device or address:** the device waits for the password until you
-  set the variable, or save the device's form on **Settings**.
+  set the variable, or save the device's form on **Settings**. If the login has an enable
+  password, set its variable too, or the import deletes the saved one.
 - **Devices use the SNMP credential already:** the command refuses a new secret. Use
   **Change secret** on the **SNMP** tab.
 - **Sources are still in the env file:** the command skips the sources in the file. See
@@ -164,16 +173,16 @@ Old source lines in the env file count too, even if you saved a newer credential
 
 ### If the key file is lost
 
-First see [Back up and restore](backup.md). If the key file is gone for good and patchbay refuses to
-save a credential without it, make a new one:
+First see [Back up and restore](backup.md). If the key file is gone for good and patchbay
+refuses to save a credential without it, make a new one:
 
 ```sh
-docker compose exec patchbay patchbay settings export /tmp/now.toml
-docker compose exec patchbay patchbay settings import --new-key /tmp/now.toml
+docker compose exec patchbay patchbay settings export --force /tmp/now.toml &&
+  docker compose exec patchbay patchbay settings import --new-key /tmp/now.toml
 ```
 
-This changes no setting. Then enter again every credential that the old key encrypted.
-`--new-key` never replaces a key file that exists.
+This changes no setting. Then enter again every credential that the old key encrypted, and
+the webhook URLs on **Alerts**. `--new-key` never replaces a key file that exists.
 
 ## Plugins
 
@@ -211,7 +220,7 @@ wrong.
 |---|---|---|
 | `[[sources]]` | `source`, `address`, `app_id` (phpIPAM), optional `site` (UniFi) and `verify_certificate` | [Data sources](sources.md) |
 | `[[plugins]]` | `source`, optional `verify_certificate`, `settings`, and `secret_env` | [Plugins](#plugins) |
-| `[[devices]]` | `name`, `address` (an IP address), `snmp`, optional `polling = "paused"` and `was` (earlier names) | [Devices](devices.md) |
+| `[[devices]]` | `name`, `address` (an IP address), optional `snmp` (without it, the device isn't monitored), `polling = "paused"`, and `was` (earlier names) | [Devices](devices.md) |
 | `[[snmp_credentials]]` | `name`, `version`, optional `community_env`. For v3, the fields in the example above | [Devices](devices.md) |
 | `[[device_roles]]` | `device`, `role` (`"switch"`, `"router"`, `"firewall"`, `"ap"`, or `"hypervisor"`) | [Devices](devices.md) |
 | `[[logins]]` | `name`, `user`, optional `password_env` and `enable_env` | [Config backup](config-backup.md) |

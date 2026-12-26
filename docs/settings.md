@@ -56,7 +56,7 @@ Data sources, devices, and logins also need you to be signed in: see
 poll before it starts the next. The default is 300 seconds. You can choose from 1 second
 to a day (86400).
 
-To poll now, use the **Poll** button on **Ops**, or run:
+To poll now, select **Poll all sources** on **Ops**, or run:
 
 ```sh
 docker compose exec patchbay patchbay poll
