@@ -1749,9 +1749,10 @@ credentials. Devices that share a credential share one named credential, which
 you can name, or give the name of a credential that patchbay has. Where the
 engine doesn't return a secret (it returns them only to an admin token), the
 review asks for it, once for each credential. Adoption writes nothing to the
-engine: the devices are there already. Toward a LibreNMS that you run yourself,
-patchbay only reads, now and later; if you move to the stack's engine, patchbay
-adds the adopted devices to it. A device that the engine checks by ping only,
+engine: the devices are there already. Adoption changes nothing in a LibreNMS that
+you run yourself. (Pinning devices to their DNS addresses does, and is on by
+default: see [Least privilege per source](#least-privilege-per-source).) If you
+move to the stack's engine, patchbay adds the adopted devices to it. A device that the engine checks by ping only,
 or over SNMP v1, can't be adopted.
 
 patchbay doesn't adopt devices from a `router.db` that you wrote for the config

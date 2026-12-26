@@ -135,7 +135,7 @@ writes in these places only:
   on **Ops**, and an IP override that
   [pins each device to its DNS address](docs/deployment.md#keep-monitoring-through-a-dns-outage),
   so that monitoring survives a DNS outage. Pinning is on by default. To turn it
-  off, set it to `off` on **Settings**, or give patchbay a read-only token.
+  off, set it to **Off** on **Settings**.
 
 [ADR-0007](docs/adr/0007-managed-engines.md) sets these limits.
 
