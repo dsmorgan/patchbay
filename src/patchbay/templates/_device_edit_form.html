@@ -16,7 +16,8 @@
   {% if dv.editable %}
   <input type="hidden" name="was_name" value="{{ d.name }}">
   <div class="ins"><label class="in">Name <input name="name" value="{{ t.name or d.name }}" required spellcheck="false" autocapitalize="off"{{ bad(t, "name") }}></label></div>{{ fwhy(t, "name") }}
-  <p class="hint">A new name applies in patchbay and in the monitoring engine, and to config backups from now on. The
+  <p class="hint">A new name applies to this list, to the monitoring engine, and to config backups from now on.
+    The maps show the name that the device reports, which can differ from <b>Name</b>. The
     device keeps its graphs and history.{% if d.was %} Earlier name{{ "s" if d.was | length > 1 }}: <span class="mono">{{ d.was | join(", ") }}</span>.{% endif %}</p>
   <p class="hint" role="status" data-renaming hidden>Renaming {{ d.name }}. If patchbay is polling, this waits for up to half a minute.</p>
   {% if d.snmp %}
