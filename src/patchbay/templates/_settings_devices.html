@@ -46,7 +46,7 @@
   {% elif said.get("polling") in ("paused-later", "on-later") %}<p role="status" style="color: var(--ok)">Saved. The monitoring engine doesn't have the device yet: patchbay adds it at the next poll, {{ "paused" if said.get("polling") == "paused-later" else "polling" }}.</p>
   {% elif said.get("backup") == "paused" %}<p role="status" style="color: var(--ok)">Paused its config backups. It keeps its login.</p>
   {% elif said.get("backup") == "on" %}<p role="status" style="color: var(--ok)">Resumed its config backups.</p>
-  {% elif said.get("edit") == "saved" %}<p role="status" style="color: var(--ok)">Saved.{% if said.get("snmp") %} It answered the monitoring engine with its new SNMP credential, and keeps its graphs and history.{% endif %}{% if said.get("renamed") %} The device has its new name, and keeps its graphs and history.{% endif %}</p>
+  {% elif said.get("edit") == "saved" %}<p role="status" style="color: var(--ok)">Saved.{% if said.get("snmp") %} It answered the monitoring engine with its new SNMP credential, and keeps its graphs and history.{% endif %}{% if said.get("renamed") %} The device has its new name, and keeps its graphs and history. The maps show the name that it reports.{% endif %}</p>
   {% elif said.get("edit") == "same" %}<p role="status">Nothing to save: you changed nothing.</p>
   {% elif said.get("login") == "saved" %}<p role="status" style="color: var(--ok)">Saved its config backup login.</p>{% endif %}
   {% set sc = snmp_change %}
