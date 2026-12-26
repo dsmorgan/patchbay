@@ -432,7 +432,8 @@ def test_a_next_major_with_no_last_minor_in_the_table_names_the_last_release(mon
 
 def test_ops_shows_a_long_age_in_hours_and_days(settings):
     page = _ops(settings, checked=pdb.now() - 833 * 60, latest=__version__, error=None)
-    assert "Last check for a newer release: 14 h ago" in page and "833" not in page
+    assert "Last check for a newer release: 14 h ago" in page
+    assert "833 min" not in page    # not a bare 833: the page shows the build's commit too
     page = _ops(settings, checked=pdb.now() - 3 * 86400, latest=__version__, error=None)
     assert "Last check for a newer release: 3 d ago" in page
 
