@@ -1302,6 +1302,10 @@ class OmadaCollector:
                 # VLAN membership: ES network-overview is authoritative; only
                 # an unsupported path (None) falls back to the port profile.
                 overview = fetched.get("network_overview")
+                if not sw_ports or not live:
+                    # listed without its ports, or offline: what the controller
+                    # says of it now is no change of its config or its VLANs
+                    overview = FAILED
                 overview_failed = overview is FAILED
                 overview_unsupported = overview is None
                 overview_rows = _rows(overview)
@@ -1543,6 +1547,10 @@ class OmadaCollector:
 
             # AP port_vlans rows (localVlanId -> native/untag/tag ports)
             port_vlans = fetched.get("port_vlans")
+            if not live or (port_vlans == [] and conn.execute(
+                    "SELECT 1 FROM port_vlans WHERE source = ? AND device IN (?, ?)",
+                    (NAME, dev_name, canonical_name(dev_name))).fetchone()):
+                port_vlans = FAILED     # offline, or listed without its ports
             if not isinstance(port_vlans, list):
                 failed_port_vlans.update((dev_name, canonical_name(dev_name)))
                 if port_vlans is FAILED:
@@ -1678,7 +1686,23 @@ class OmadaCollector:
                 from ..normalize import forget_links
                 forget_links(conn, gone)
 
-        # links (devices exist and pruned first)
+        # links (devices exist and pruned first). A switch that had ports and is
+        # listed without them now has no names for them: `Port1` would be a
+        # second cable beside the stored one
+        unlisted = {name for mac, d in sw_by_mac.items() if mac not in ports_by_switch
+                    for name in (_client_name(d), canonical_name(_client_name(d)))}
+        unlisted = {r[0] for r in conn.execute(
+            "SELECT DISTINCT d.name FROM devices d JOIN interfaces i ON i.device_id = d.id "
+            "WHERE i.others_seen IS NOT NULL "
+            "AND d.name IN (SELECT value FROM json_each(?))", (json.dumps(sorted(unlisted)),))}
+        unlisted = {canonical_name(name) for name in unlisted}
+
+        def named(link: tuple) -> bool:
+            return not unlisted & {canonical_name(link[0]), canonical_name(link[2])}
+
+        pending_links = list(filter(named, pending_links))
+        topology_pending = list(filter(named, topology_pending))
+        topology_edge_links = list(filter(named, topology_edge_links))
         for a_dev, a_if, b_dev, b_if, source in pending_links:
             if a_dev == b_dev:
                 continue

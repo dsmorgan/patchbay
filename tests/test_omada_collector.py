@@ -1025,3 +1025,38 @@ def test_omada_an_ap_port_stays_when_its_client_leaves(conn, clean_env, monkeypa
     monkeypatch.setattr(_FakeClient, "clients_override", {"totalRows": 2, "data": rows})
     _cycle(conn, clean_env, monkeypatch)
     assert _ports(conn, "ap-office") == ports
+
+
+def test_omada_a_switch_listed_without_ports_keeps_them(conn, clean_env, monkeypatch):
+    monkeypatch.setattr(_FakeClient, "port_names", {1: "Uplink"})
+    _cycle(conn, clean_env, monkeypatch)
+    ports, cables = _ports(conn, "sw-rack"), _cables(conn, "sw-rack")
+    monkeypatch.setattr(_FakeClient, "answers", {"/switches/ports/overview": _ok(
+        {"totalRows": 0, "data": []})})
+    _cycle(conn, clean_env, monkeypatch)
+    assert _ports(conn, "sw-rack") == ports
+    assert _cables(conn, "sw-rack") == cables
+
+
+def _offline() -> dict:
+    """Both devices offline, and their reads empty."""
+    rows = [{**d, "status": 0} for d in _fixture("devices_all.json")]
+    return {"/devices/all": _ok(rows), "/general-config": _ok({}), "/vlan": _ok({}),
+            "/network-overview": _ok([]), "/radio-config": _ok({})}
+
+
+@pytest.mark.parametrize("answers", [
+    lambda: {"/switches/ports/overview": _ok({"totalRows": 0, "data": []}),
+             "/port-vlans": _ok({"totalRows": 0, "data": []})},
+    _offline], ids=["no ports", "offline"])
+def test_omada_a_device_without_ports_or_offline_stores_no_config(
+        answers, conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    revisions, vlans = _revisions(conn), _vlans(conn)
+    monkeypatch.setattr(_FakeClient, "answers", answers())
+    for _ in range(2):
+        _collect(conn, clean_env, monkeypatch)
+        assert _revisions(conn) == revisions and _vlans(conn) == vlans
+    monkeypatch.setattr(_FakeClient, "answers", {})
+    _collect(conn, clean_env, monkeypatch)
+    assert _revisions(conn) == revisions and _vlans(conn) == vlans
