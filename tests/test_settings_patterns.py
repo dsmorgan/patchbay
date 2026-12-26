@@ -126,7 +126,7 @@ def test_a_checkbox_says_what_it_does(client):
 def test_help_is_short_and_links_to_the_docs(client):
     page = client.get("/settings/polling").text
     assert page.count("More in the docs") >= 3
-    assert "blob/main/docs/deployment.md#keep-monitoring-through-a-dns-outage" in page
+    assert "blob/main/docs/dns-outage.md#pin-modes" in page
 
 
 # --- one card, one title -------------------------------------------------------------------

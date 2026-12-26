@@ -37,7 +37,7 @@
 #@ end
 #
 # Needs Docker Engine 24.0 and Docker Compose 2.20.1, or later. The guide:
-# https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md
+# https://github.com/dsmorgan/patchbay/blob/main/docs/stack.md
 #
 # Generated from stack/compose.template.yaml by scripts/stack_file.py.
 

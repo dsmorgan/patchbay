@@ -60,7 +60,7 @@ user: on both patchbay services in compose:
     chmod 600 DATA/.env
     user: "UID:GID"          # the output of: id -u; id -g
 
-See "Container user and upgrading" in docs/deployment.md.
+See "Fix a permission error" in docs/files.md.
 MSG
     exit 1
 fi

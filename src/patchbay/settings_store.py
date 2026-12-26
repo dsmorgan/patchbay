@@ -870,7 +870,7 @@ def _toml(v: Any) -> str:
 def to_toml(doc: Mapping[str, Any]) -> str:
     """The settings file. Only the settings above can reach it: never a
     credential, or any other environment variable."""
-    lines = ["# patchbay settings. docs/configuration.md describes each one."]
+    lines = ["# patchbay settings. docs/settings-file.md describes each one."]
     for name, spec in SETTINGS.items():     # values first, as TOML requires
         if name not in doc:
             continue
@@ -1038,7 +1038,8 @@ def earlier_names(doc: Mapping[str, Any]) -> list[str]:
             if taker != d["name"]:
                 out.append(f"devices, entry {n}: the name {name} belonged to {d['name']}, whose "
                            f"config history has it, so {taker} can't use it. Use another name, or "
-                           f"free this one: see \"Rename a device\" in docs/configuration.md")
+                           "free this one: see "
+                           "\"Reuse the old name of a renamed device\" in docs/devices.md")
     return out
 
 

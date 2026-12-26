@@ -403,7 +403,7 @@ def test_the_hold_says_which_variable_is_missing(install):
 # --- the limit --------------------------------------------------------------------
 
 def test_a_source_that_no_started_service_has_is_lost_but_named(install, capsys):
-    """What docs/configuration.md says: the poller's log names the variables."""
+    """What docs/sources.md says: the poller's log names the variables."""
     it = install(web={"phpipam"}, poller={"unifi"}, signed_in=[st.WEB, st.POLLER])
     it.start(st.WEB)
     assert it.moved() == {"phpipam"}

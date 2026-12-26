@@ -53,7 +53,7 @@ jobs:
             exit 0
           fi
           echo "Changed files:"; echo "$files"
-          pattern='^(examples/|src/|scripts/starter_plugin_ci\.sh$|Dockerfile$|\.dockerignore$|docker-entrypoint\.sh$|pyproject\.toml$|uv\.lock$|compose\.app\.yaml$|docs/deployment\.md$|docs/podman\.md$|\.github/workflows/starter-plugin\.yml$)'
+          pattern='^(examples/|src/|scripts/starter_plugin_ci\.sh$|Dockerfile$|\.dockerignore$|docker-entrypoint\.sh$|pyproject\.toml$|uv\.lock$|compose\.app\.yaml$|docs/plugins\.md$|docs/podman\.md$|\.github/workflows/starter-plugin\.yml$)'
           if grep -Eq "$pattern" <<<"$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else

@@ -98,7 +98,7 @@
   <p class="help">The engine records each device's SSH host key the first time the device answers, and from then
     on refuses a device that presents another key, before it sends the login. The first key is trusted as it
     comes, so add devices from a network that you trust. A device without a recorded key gets no login and no
-    backup. <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#ssh-host-keys">More in the docs</a></p>
+    backup. <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/config-backup.md#ssh-host-keys">More in the docs</a></p>
   {% if not K %}
   <p class="help">The config backup engine records each device's SSH host key once patchbay writes its config and device list.</p>
   {% elif not K.devices %}

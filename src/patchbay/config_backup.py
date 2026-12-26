@@ -8,7 +8,7 @@ only then, patchbay writes two files there:
 - `config`: Oxidized's config. It names no secret: the logins are in the
   device list. It reads the list with tab-separated fields, connects by
   address (no DNS, so backups go on through a DNS outage), and keeps its
-  history in the git repository where docs/deployment.md has it. Its web
+  history in the git repository where docs/own-engines.md has it. Its web
   listener is off (#357): it has no authentication, and patchbay reads the
   repository instead (config_repo.py, chosen by `reads_repo`). A hook that
   the image ships records each device's last run beside it. It checks each

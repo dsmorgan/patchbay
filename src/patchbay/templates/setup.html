@@ -4,7 +4,7 @@
 {% block main %}
 {# fields and buttons wear the shared style (#492); the page only sizes them #}
 {% set field = "width: 100%; padding: 0.5rem 0.7rem" %}
-{% set docs = "https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md" %}
+{% set docs = "https://github.com/dsmorgan/patchbay/blob/main/docs/backup.md" %}
 {% if restored and not restored.setup_kept %}
 <div class="card" style="max-width: 460px; margin: 3rem auto; padding: 1.4rem" role="status">
   <div class="name" style="margin-bottom: 0.4rem">Backup restored</div>
@@ -50,7 +50,7 @@
   {% if plain_http %}
   <p role="note" style="color: var(--warn); font-size: 0.85rem">This connection isn't encrypted (TLS is off), so the
   key file crosses the network as plain text. On a network that you don't trust, restore from the host with
-  <span class="mono">patchbay restore</span> instead: see <a href="{{ docs }}#restore">Restore</a>.</p>
+  <span class="mono">patchbay restore</span> instead: see <a href="{{ docs }}#move-to-a-new-host">Move to a new host</a>.</p>
   {% endif %}
   {% if restore_error %}<p role="alert" style="color: var(--crit); font-size: 0.85rem">{{ restore_error | code }}</p>{% endif %}
   {% if not restore_code %}
@@ -81,7 +81,7 @@
   {% endif %}
   <p class="hint" style="margin-bottom: 0">A backup doesn't hold the engines' own history, such as graphs, port
   history, and event logs, or the config history in the config backup engine's repository. See
-  <a href="{{ docs }}#restore-on-a-new-host-from-the-setup-page">Restore on a new host</a>.</p>
+  <a href="{{ docs }}#move-to-a-new-host">Move to a new host</a>.</p>
 </div>
 {% endif %}
 {% endif %}
