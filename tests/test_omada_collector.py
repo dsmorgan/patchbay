@@ -1060,3 +1060,18 @@ def test_omada_a_device_without_ports_or_offline_stores_no_config(
     monkeypatch.setattr(_FakeClient, "answers", {})
     _collect(conn, clean_env, monkeypatch)
     assert _revisions(conn) == revisions and _vlans(conn) == vlans
+
+
+def test_omada_a_cable_that_only_the_site_topology_has_stays_fresh(
+        conn, clean_env, monkeypatch):
+    monkeypatch.setattr(_FakeClient, "site_topology", {
+        "topologyNodes": [], "topologyEdges": [{
+            "upLinkMac": "02-00-00-00-00-02", "downLinkMac": "02-00-00-00-00-01",
+            "upLinkPort": 1}]})
+    monkeypatch.setattr(_FakeClient, "error_codes", NO_NEIGHBORS)
+    _collect(conn, clean_env, monkeypatch)
+    conn.execute("UPDATE links SET last_seen = 1")
+    _collect(conn, clean_env, monkeypatch)
+    rows = conn.execute("SELECT * FROM links").fetchall()
+    assert [(r["a_interface"], r["b_interface"]) for r in rows] == [("eth0.1", "Port1")]
+    assert rows[0]["last_seen"] > 1

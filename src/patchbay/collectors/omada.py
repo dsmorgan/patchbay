@@ -1717,7 +1717,7 @@ class OmadaCollector:
         known_pairs = {frozenset((r["a_device"], r["b_device"]))
                        for r in conn.execute(
                            "SELECT a_device, b_device FROM links "
-                           "WHERE source NOT IN ('fdb-inference', 'fdb-uplink')")}
+                           "WHERE source NOT IN ('fdb-inference', 'fdb-uplink', ?)", (NAME,))}
         known_pairs.update(frozenset((a, b)) for a, _, b, _, _ in pending_links)
         known_pairs.update(frozenset((a, b)) for a, _, b, _, _ in topology_pending)
         for a_dev, a_if, b_dev, b_if in topology_edge_links:
