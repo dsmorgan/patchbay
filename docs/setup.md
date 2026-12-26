@@ -2,7 +2,7 @@
 
 After the first password, setup screens add your first devices, your other sources, and a
 backup. You can skip any screen: everything on them is also on **Settings**, which links
-back here until you finish.
+back to the setup screens until you finish.
 
 An install that you restored doesn't show these screens. With engines of your own, patchbay
 skips to the last screen: see [Use your own LibreNMS and Oxidized](own-engines.md).
@@ -13,7 +13,8 @@ until it's ready.
 ## What to have ready
 
 - **For switches:** the name or IP address of one switch, and its read-only SNMP v2c
-  community or SNMPv3 user. Turn on LLDP or CDP on your switches: the topology map gets
+  community or SNMPv3 user. You set these up on the switch itself, usually under SNMP on
+  its web page. Turn on LLDP or CDP on your switches: the topology map gets
   its best information from them.
 - **For config backups (optional):** a read-only login on that switch.
 - **For UniFi:** the address of your controller or console, and an

@@ -28,7 +28,7 @@ Where `compose.yaml` is, run this with the name of the service: `patchbay`, `pol
 docker compose logs --tail 100 poller
 ```
 
-With Podman, see [Check health](podman.md#check-health).
+With Podman, [Check health](podman.md#check-health) has the commands.
 
 ## Get help
 
@@ -40,7 +40,7 @@ names and addresses from your network, so read it before you attach it to an
 ## Open the LibreNMS UI
 
 patchbay doesn't need it, but the UI of the stack's LibreNMS can help you find a problem. It opens only on the
-Docker host itself.
+Docker host itself, and only with Docker Compose.
 
 1. Start the proxy, and read its password in the log. Each start makes a new one, so use the last line:
 
@@ -107,6 +107,8 @@ hour. To try it sooner, set `NAME` to its name in the log:
 ```sh
 docker compose exec poller patchbay poll --source NAME
 ```
+
+With Podman, run `podman exec patchbay-poller patchbay poll --source NAME`.
 
 If a poll that you started on **Ops** hangs, run `docker compose restart patchbay`.
 

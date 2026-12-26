@@ -87,6 +87,8 @@ config history stay in your own LibreNMS and Oxidized: the new engines start wit
    patchbay can't adopt a device that LibreNMS checks only by ping or over SNMP v1.
 1. Give each device a [config backup login](config-backup.md). patchbay can't read them from
    your `router.db`.
+1. If `compose.override.yaml` sets `user:` for patchbay, remove it, and give a `data` folder back to
+   uid 10001, as [Fix a permission error](files.md#fix-a-permission-error) shows.
 1. In your patchbay folder, replace the stack file, and start the engines. If your `.env` sets
    `PATCHBAY_VERSION`, set `PATCHBAY_ENGINES` to the same release first:
 

@@ -62,13 +62,7 @@ The commands are for a rootless install, which runs as your own user. For one th
    sudo firewall-cmd --runtime-to-permanent
    ```
 
-1. [Finish the setup](setup.md). At the end, copy the key file off the host, and keep it apart from your
-   [backups](backup.md):
-
-   ```sh
-   podman cp patchbay:/data/patchbay.key ./patchbay.key
-   chmod 600 patchbay.key
-   ```
+1. [Finish the setup](setup.md). At the end, [copy the key file](backup.md#copy-the-key-file) off the host.
 
 ### Check health
 
@@ -77,6 +71,7 @@ The commands are for a rootless install, which runs as your own user. For one th
 ```sh
 systemctl --user list-units 'patchbay*'
 podman healthcheck run patchbay    # prints nothing when healthy
+journalctl --user -u patchbay -u patchbay-poller -e
 journalctl --user -u patchbay-monitor -u patchbay-monitor-poller -e
 journalctl --user -u patchbay-config-backup -e
 ```
@@ -86,7 +81,7 @@ If the `patchbay` container crashes, systemd restarts every unit. They come back
 ## Local changes
 
 To set a variable, such as `TZ=Europe/Berlin`, put it in `~/.config/patchbay/.env`, and run
-`systemctl --user restart patchbay`. Every unit reads that file, so don't put a secret in it. Secrets go in `/data/.env`: see
+`systemctl --user restart patchbay`. The engines read that file too, so don't put a secret in it. Secrets go in `/data/.env`: see
 [Put a file in](files.md#put-a-file-in). Keys that belong to Compose, such as `PATCHBAY_PORT`, do nothing here.
 
 To change a unit, don't edit the extracted file, because an upgrade replaces it. Override it, and compare your
@@ -125,7 +120,7 @@ Then run `systemctl --user daemon-reload` and `systemctl --user restart patchbay
 > **A plugin is trusted code.** It can read everything that patchbay can, including every credential. Install only
 > a plugin whose author you trust.
 
-[Install a plugin](plugins.md) has what applies to Docker and Podman alike. With Podman:
+[Install a plugin](plugins.md) has the details. With Podman:
 
 1. Build the plugin's wheel into `~/patchbay-plugins`. Replace `my-plugin` with the path to the plugin's folder:
 
@@ -158,8 +153,9 @@ Then run `systemctl --user daemon-reload` and `systemctl --user restart patchbay
 
 After you add, change, or delete a wheel, run the last command again. An upgrade needs no other step.
 
-If you prefer an image with the plugin in it, build the Dockerfile from [Install a plugin](plugins.md), and set
-`Image=` to your image in the `patchbay` and `patchbay-poller` units:
+If you prefer an image with the plugin in it, make the Dockerfile from [Install a plugin](plugins.md). Replace
+`plugins` below with the folder that holds it, and set `VERSION` to the release that you run. Then set `Image=` to
+your image in the `patchbay` and `patchbay-poller` units:
 
 ```sh
 VERSION=X.Y.Z
@@ -180,7 +176,7 @@ CI, so [make a backup](backup.md), and copy it and the key file off the host fir
    ```sh
    systemctl --user stop patchbay && \
    mkdir -p ~/patchbay/data && \
-   podman volume export -o ~/patchbay/data.tar patchbay-data && \
+   (umask 077; podman volume export -o ~/patchbay/data.tar patchbay-data) && \
    podman unshare tar -x -C ~/patchbay/data -f ~/patchbay/data.tar && \
    podman unshare chown 10001:10001 ~/patchbay/data && \
    podman unshare chmod 700 ~/patchbay/data && \
@@ -196,8 +192,8 @@ CI, so [make a backup](backup.md), and copy it and the key file off the host fir
    and everything else. If patchbay asks for a setup code, the folder has no database. Don't set a password, and
    keep `data.tar`: [restore your backup and key file](backup.md#move-to-a-new-host) on that page.
 
-The volume `patchbay-share` moves the same way. So does `patchbay-configs`, but its folder must belong to
-`30000:30000`.
+To move `patchbay-share` or `patchbay-configs`, replace every `data` in the commands with `share` or `configs`.
+For `share`, use `chmod 755`, so that a sync client can read it. For `configs`, the owner is `30000:30000`.
 
 ## Upgrade
 
@@ -228,8 +224,9 @@ The volume `patchbay-share` moves the same way. So does `patchbay-configs`, but 
    systemctl --user start patchbay
    ```
 
-   If you extracted the bundle into the system's folder for [full copies](#local-changes), run the `rm` and `tar`
-   there instead, with `sudo`.
+   If you use [full copies](#local-changes), run the `rm` and `tar` on the system's folder instead, with `sudo`.
+   Before the `daemon-reload`, set the new release in the `Image=` line of each of your copies, or the services
+   run different releases.
 
 1. Open **Ops**. The header shows the new release, and **To review** lists what the upgrade needs from you.
 
@@ -293,8 +290,9 @@ The next upgrade puts all units on the same release again, except where a drop-i
 
 ## Rootful install
 
-A rootful install runs the units as root. It isn't tested in CI. Run each `podman` and `systemctl` command, and each
-command that writes under `/etc`, with `sudo`. Leave out `--user` and `loginctl enable-linger`, and use these paths:
+A rootful install runs the units as root. It isn't tested in CI. Open a root shell with `sudo -i`, and run
+the commands there. Leave out `--user`, `sudo`, `loginctl enable-linger`, and the words `podman unshare`, and use
+these paths:
 
 | Rootless | Rootful |
 |---|---|
