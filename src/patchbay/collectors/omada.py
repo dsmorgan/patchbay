@@ -807,6 +807,22 @@ def _ap_resolve_port(ctx: dict[str, Any], label: Any) -> str | None:
     return ctx["default"]
 
 
+def _retire_ports(conn: sqlite3.Connection, device: str, keep: set[str]) -> None:
+    """Drop the ports of `device` that this collector wrote under another name,
+    and its own links on any port that isn't in `keep`."""
+    from ..normalize import canonical_name
+
+    db.retire_interfaces(conn, source=NAME, device=device, keep=keep)
+    names = json.dumps([device, canonical_name(device)])
+    ports = json.dumps(["?", *sorted(keep)])
+    for end in ("a", "b"):
+        conn.execute(
+            f"DELETE FROM links WHERE source = ? "
+            f"AND {end}_device IN (SELECT value FROM json_each(?)) "
+            f"AND {end}_interface NOT IN (SELECT value FROM json_each(?))",
+            (NAME, names, ports))
+
+
 def _set_vlan_rows(conn: sqlite3.Connection, seen_vids: set[int],
                    port_rows: list[tuple[str, str, int, int]],
                    device_rows: list[tuple[str, int]],
@@ -1021,10 +1037,14 @@ class OmadaCollector:
         db.set_state(conn, CONTROLLER_STATE_KEY,
                      json.dumps({"name": controller_name, "role": ctrl_role}))
 
+        # only the ports that LibreNMS has seen: a name that Omada wrote before
+        # LibreNMS knew the device, or before a new label, must not hold on to
+        # its port
         existing_by_device: dict[str, dict[str, str | None]] = {}
         for row in conn.execute(
                 "SELECT d.name AS dev, i.name AS iface, i.mac AS mac "
-                "FROM interfaces i JOIN devices d ON d.id = i.device_id"):
+                "FROM interfaces i JOIN devices d ON d.id = i.device_id "
+                "WHERE i.librenms_seen IS NOT NULL"):
             existing_by_device.setdefault(canonical_name(row["dev"]), {})[
                 row["iface"]] = row["mac"]
 
@@ -1225,6 +1245,7 @@ class OmadaCollector:
                 sw_names = _switch_port_names(sw_ports, sw_existing)
                 for pnum_i, pname in sw_names.items():
                     port_name_by_num[(dev_mac, pnum_i)] = pname
+                written: set[str] = set()
                 for port in sorted(sw_ports,
                                    key=lambda p: p.get("port") or 0):
                     pnum = port.get("port")
@@ -1274,6 +1295,9 @@ class OmadaCollector:
                         speed_bps=speed,
                     )
                     n_ports += 1
+                    written.add(pname)
+                if written:
+                    _retire_ports(conn, dev_name, written)
 
                 # VLAN membership: ES network-overview is authoritative; only
                 # an unsupported path (None) falls back to the port profile.
@@ -1508,6 +1532,14 @@ class OmadaCollector:
                 if pname not in ap_existing:
                     db.upsert_interface(conn, device_id=dev_id, name=pname,
                                         source=NAME, description="wired downlink")
+            # A downlink can be known only from a client on it, so a port of this
+            # model stays when the client leaves.
+            if live and FAILED not in (uplink_result, fetched.get("port_vlans")):
+                stored = {r[0] for r in conn.execute(
+                    "SELECT i.name FROM interfaces i JOIN devices d ON d.id = i.device_id "
+                    "WHERE d.name IN (?, ?)", (dev_name, canonical_name(dev_name)))}
+                _retire_ports(conn, dev_name, {up_iface} | ap_downlink_ports
+                              | (stored & set(ap_ctx["port_map"].values())))
 
             # AP port_vlans rows (localVlanId -> native/untag/tag ports)
             port_vlans = fetched.get("port_vlans")

@@ -928,3 +928,100 @@ def test_omada_guest_codes_and_dhcp_option_values_are_not_stored(
         **_FakeClient.answers, "/lan-networks": _ok(networks)})
     _collect(conn, clean_env, monkeypatch)
     assert len(_revisions(conn)) == before + 1
+
+
+@pytest.mark.parametrize("librenms_first", [True, False])
+@pytest.mark.parametrize("names", [
+    ("port1", "port2", "port3"),
+    ("gigabitEthernet 1/0/1", "gigabitEthernet 1/0/2", "gigabitEthernet 1/0/3")])
+@pytest.mark.parametrize("label", [None, "Uplink"])
+def test_omada_a_switch_port_shows_once_in_each_poll_order(
+        conn, clean_env, monkeypatch, librenms_first, names, label):
+    if label:
+        monkeypatch.setattr(_FakeClient, "port_names", {1: label})
+
+    def librenms():
+        _librenms(conn, "sw-rack", *names)
+
+    if not librenms_first:
+        _cycle(conn, clean_env, monkeypatch)
+        assert set(_ports(conn, "sw-rack")) == {label or "Port1", "Port2", "Port3"}
+    for _ in range(2):
+        _cycle(conn, clean_env, monkeypatch, librenms)
+        assert set(_ports(conn, "sw-rack")) == set(names)
+        assert _cables(conn, "sw-rack") == {("sw-rack", names[0], "ap-office", "eth0.1")}
+    assert _ports(conn, "sw-rack")[names[0]] == (
+        label or ("Port1" if names[0] != "port1" else None))
+
+
+def test_omada_a_new_label_replaces_the_port(conn, clean_env, monkeypatch):
+    for label in ("Port1", "Uplink", "AP hall"):
+        monkeypatch.setattr(_FakeClient, "port_names", {1: label})
+        _cycle(conn, clean_env, monkeypatch)
+        assert set(_ports(conn, "sw-rack")) == {label, "Port2", "Port3"}
+        assert _cables(conn, "sw-rack") == {("sw-rack", label, "ap-office", "eth0.1")}
+
+
+def test_omada_retires_no_port_of_another_source(conn, clean_env, monkeypatch):
+    def others():
+        _librenms(conn, "sw-rack", "vlan7")
+        dev_id = conn.execute("SELECT id FROM devices WHERE name = 'sw-rack'").fetchone()[0]
+        db.upsert_interface(conn, device_id=dev_id, name="Uplink", source="opnsense")
+
+    monkeypatch.setattr(_FakeClient, "port_names", {1: "Uplink"})
+    _cycle(conn, clean_env, monkeypatch, others)
+    monkeypatch.setattr(_FakeClient, "port_names", {})
+    others()
+    _cycle(conn, clean_env, monkeypatch, others)
+    assert set(_ports(conn, "sw-rack")) == {"vlan7", "Uplink", "Port1", "Port2", "Port3"}
+
+
+def _generic_ap(monkeypatch) -> None:
+    """The AP, as a model that has no table of ports."""
+    rows = _fixture("devices_all.json")
+    rows[0].update(model="EAP999", modelName="EAP999")
+    monkeypatch.setattr(_FakeClient, "answers", {"/devices/all": _ok(rows)})
+
+
+@pytest.mark.parametrize("librenms_first", [True, False])
+def test_omada_an_ap_port_shows_once_in_each_poll_order(
+        conn, clean_env, monkeypatch, librenms_first):
+    """`br0` until LibreNMS says otherwise would be a guess, so it's `eth0`, and then the
+    name that LibreNMS has."""
+    _generic_ap(monkeypatch)
+
+    def librenms():
+        _librenms(conn, "ap-office", "br0", mac="02:00:00:00:00:01")
+
+    if not librenms_first:
+        _cycle(conn, clean_env, monkeypatch)
+        assert set(_ports(conn, "ap-office")) == {"eth0"}
+    for _ in range(2):
+        _cycle(conn, clean_env, monkeypatch, librenms)
+        assert set(_ports(conn, "ap-office")) == {"br0"}
+        assert _cables(conn, "ap-office") == {("ap-office", "br0", "sw-rack", "Port1")}
+
+
+def test_omada_an_ap_uplink_that_librenms_names_otherwise_has_one_cable(
+        conn, clean_env, monkeypatch):
+    """LibreNMS lists `eth0` too, so the port stays, without Omada's cable."""
+    _generic_ap(monkeypatch)
+    _cycle(conn, clean_env, monkeypatch)
+    assert _cables(conn, "ap-office") == {("ap-office", "eth0", "sw-rack", "Port1")}
+    for _ in range(2):
+        _cycle(conn, clean_env, monkeypatch, lambda: _librenms(
+            conn, "ap-office", "eth0", "eth0.1", "eth0.2", "eth0.3", "eth0.4"))
+        assert set(_ports(conn, "ap-office")) == {
+            "eth0", "eth0.1", "eth0.2", "eth0.3", "eth0.4"}
+        assert _cables(conn, "ap-office") == {("ap-office", "eth0.1", "sw-rack", "Port1")}
+
+
+def test_omada_an_ap_port_stays_when_its_client_leaves(conn, clean_env, monkeypatch):
+    monkeypatch.setattr(_FakeClient, "error_codes", {"/port-vlans": -1600})
+    _cycle(conn, clean_env, monkeypatch)
+    ports = _ports(conn, "ap-office")
+    assert set(ports) == {"eth0.1", "eth0.3"}
+    rows = _fixture("clients.json")["data"][:2]
+    monkeypatch.setattr(_FakeClient, "clients_override", {"totalRows": 2, "data": rows})
+    _cycle(conn, clean_env, monkeypatch)
+    assert _ports(conn, "ap-office") == ports
