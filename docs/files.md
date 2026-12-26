@@ -27,10 +27,18 @@ keeps every volume, and `docker compose down -v` deletes them all.
 docker compose cp patchbay:/data/.env ./patchbay.env
 ```
 
-The copy belongs to you. It works whether or not patchbay runs. With Podman:
+The copy belongs to you. It works while patchbay runs, and after `docker compose stop`, but not after
+`docker compose down`. With Podman, while patchbay runs:
 
 ```sh
 podman cp patchbay:/data/.env ./patchbay.env
+```
+
+If it's stopped, with `X.Y.Z` set to your release:
+
+```sh
+podman run --rm -v patchbay-data:/data --entrypoint cat ghcr.io/dsmorgan/patchbay:X.Y.Z \
+  /data/.env > patchbay.env
 ```
 
 ## Put a file in
@@ -67,9 +75,12 @@ mkdir -p configs-backup
 docker compose cp config-backup:/home/oxidized/.config/oxidized/repo configs-backup/
 ```
 
+With Podman, the second command is
+`podman cp patchbay-config-backup:/home/oxidized/.config/oxidized/repo configs-backup/`.
+
 The copy holds your device configs, so keep it as safe as a backup.
 
-To put it back, for example on a new host:
+To put it back, for example on a new host, with Docker Compose:
 
 1. Stop the engine, and move the history that's there now out of the way:
 
@@ -104,8 +115,7 @@ the key alone starts patchbay on an empty folder.
 
    ```sh
    docker compose stop patchbay poller
-   mkdir data
-   docker compose cp patchbay:/data/. data
+   mkdir data && docker compose cp patchbay:/data/. data
    ```
 
 1. Give the folder to patchbay's user, uid 10001. With rootless Docker, use the
@@ -137,6 +147,9 @@ the key alone starts patchbay on an empty folder.
    docker volume rm <folder>_data
    ```
 
+   If Docker says that the volume is in use, patchbay still runs on it. Don't delete it. Check that
+   `PATCHBAY_DATA=./data` is on a line of its own in `.env`, and run `docker compose up -d` again.
+
 The other two volumes move the same way. Make the folder, and give it to the owner in the last column:
 
 | Volume | Key | Stop | Copy | Owner |
@@ -144,7 +157,10 @@ The other two volumes move the same way. Make the folder, and give it to the own
 | `share` | `PATCHBAY_SHARE` | `patchbay poller` | `docker compose cp patchbay:/share/. share` | `10001:10001` |
 | `configs` | `PATCHBAY_CONFIGS` | `config-backup patchbay poller` | `docker compose cp config-backup:/home/oxidized/.config/oxidized/. configs` | `30000:30000` |
 
-To go back to a volume, remove the key, and [restore a backup](backup.md#restore) and the key file.
+To go back to the `data` volume, first copy [a backup](backup.md#make-a-backup) and
+[the key file](backup.md#copy-the-key-file) out. Then remove the key from `.env`, run
+`docker compose up -d`, and [restore both](backup.md#restore). The volume can still hold an old
+database, so don't skip the restore.
 
 ## Fix a permission error
 
@@ -207,5 +223,6 @@ services:
     user: "1000:1000"
 ```
 
-With patchbay stopped, give the folder to yourself with `sudo chown -R "$(id -u):$(id -g)" data`.
-Don't use `0:0`: patchbay would run as root.
+This needs folders on the host in place of both volumes:
+[move `data` and `share`](#move-a-volume-to-a-folder) first. With patchbay stopped, run
+`sudo chown -R "$(id -u):$(id -g)" data share`. Don't use `0:0`: patchbay would run as root.
