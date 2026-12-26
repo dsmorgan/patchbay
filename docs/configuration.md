@@ -2038,10 +2038,12 @@ and patchbay picks it automatically, or when a site named `Default` exists. With
 sites and no `Default`, enter the site you want. There is no environment variable for the
 site: it lives on the source entry (ADR-0005).
 
-The collector reads switches, access points, and gateways, their ports and clients, and
-stores each device's and the site's intent config. Access-point interfaces use the
-existing SNMP/LibreNMS interface names, so polling the same EAPs in LibreNMS does not
-duplicate ports or cables.
+The collector reads switches and access points (gateways are skipped for now), their
+ports and clients, and stores allowlisted config snapshots for each device and the site.
+Live values such as counters, PoE, uptime, and radio channel/power are left out.
+Access-point and switch interfaces reuse the existing SNMP/LibreNMS interface names, so
+polling the same devices in LibreNMS does not duplicate ports or cables; an Omada port
+label that differs from the interface name is kept in the description.
 
 ### OPNsense API user privileges
 
