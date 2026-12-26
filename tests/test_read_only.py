@@ -69,6 +69,7 @@ PATHS = {
              r"|/openapi/v1/[^/]+/sites/[^/]+/lan-networks/[^/]+"
              r"|/openapi/v2/[^/]+/sites/[^/]+/lan-profiles"
              r"|/openapi/v1/[^/]+/sites/[^/]+/wireless-network/(?:wlans|ssids(?:/[^/]+)?)"
+             r"|/openapi/v2/[^/]+/sites/[^/]+/wireless-network/ssids"
              r"|/openapi/v1/[^/]+/sites/[^/]+/switches/(?:es/)?[^/]+/"
              r"(?:lldp-neighbors|network-overview|general-config)"
              r"|/openapi/v2/[^/]+/sites/[^/]+/topology"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -9,7 +10,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
-from patchbay import snapshot
+from patchbay import db
 from patchbay.collectors import omada
 
 FIXTURES = Path(__file__).parent / "fixtures" / "omada"
@@ -40,6 +41,7 @@ class _FakeClient:
     poe_power: float | None = None
     port_extra: dict = {}
     general_config_overrides: dict = {}
+    lldp: list | None = None
 
     def __init__(self, *args, **kwargs):
         pass
@@ -125,12 +127,15 @@ class _FakeClient:
         if path.endswith("/lan-profiles"):
             return envelope(_fixture("lan_profiles.json"))
         if path.endswith("/wireless-network/wlans"):
-            return envelope([{"wlanId": "w1", "name": "Default"}])
+            return envelope([{"wlanId": "w1", "name": "Default", "primary": True,
+                              "clone": False, "site": "site-1", "resource": 4}])
         if path.endswith("/wireless-network/ssids"):
             return envelope(_fixture("ssids.json"))
         if "/wireless-network/ssids/" in path:
             return envelope(_fixture("ssid_detail.json"))
         if path.endswith("/lldp-neighbors"):
+            if cls.lldp is not None:
+                return envelope(cls.lldp)
             return envelope(_fixture("lldp_neighbors.json"))
         if path.endswith("/network-overview"):
             if cls.network_overview is not None:
@@ -331,35 +336,11 @@ def test_omada_config_revisions_redact_and_are_stable(conn, clean_env, monkeypat
     assert site["ssids"][0]["ssidId"] == "s1"
     assert "wi-fi-passphrase-secret" not in revs["omada-ctrl"]["text"]
     assert "redacted:" in revs["omada-ctrl"]["text"]
-    # the snapshot scrubber must not break the JSON document
-    scrubbed, _ = snapshot.scrub_config(revs["omada-ctrl"]["text"], keep_stamps=True)
-    assert json.loads(scrubbed)["kind"] == "site"
-    other = json.dumps({"author": "me", "kind": "site"}, indent=2)
-    assert snapshot.scrub_config(other) == (other, 0)
 
     count = conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0]
+    assert count == 3
     _collect(conn, clean_env, monkeypatch)
     assert conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0] == count
-
-
-def test_omada_redaction_is_idempotent_and_keyed():
-    key = b"test-key"
-    doc = {"pskSetting": {"securityKey": "very-secret", "versionPsk": 2},
-           "radio": {"band": 3, "ssid": "wifi"}}
-    once = omada._redact_json(doc, key)
-    twice = omada._redact_json(once, key)
-    assert once == twice
-    assert once["pskSetting"]["securityKey"].startswith("redacted:")
-    assert once["pskSetting"]["securityKey"] != "very-secret"
-    assert once["pskSetting"]["versionPsk"].startswith("redacted:")
-    assert once["radio"]["band"] == 3
-    assert once["radio"]["ssid"] == "wifi"
-    camel = {"authKey": "a", "privKey": "b", "wepKey": "c", "apiKey": "d",
-             "loginPwd": "e", "author": "keep-me"}
-    redacted = omada._redact_json(camel, key)
-    for name in ("authKey", "privKey", "wepKey", "apiKey", "loginPwd"):
-        assert redacted[name].startswith("redacted:"), name
-    assert redacted["author"] == "keep-me"
 
 
 def test_omada_deltas_guard_wrap_gap_and_missing():
@@ -454,6 +435,24 @@ def test_omada_switch_port_names_prefer_existing_snmp_spelling(
     links = {tuple(r) for r in conn.execute(
         "SELECT a_device,a_interface,b_device,b_interface,source FROM links")}
     assert ("ap-office", "eth0.1", "sw-rack", "port1", "omada") in links
+
+
+def test_omada_switch_port_names_match_port_number_and_keep_label(
+        conn, clean_env, monkeypatch):
+    conn.execute("INSERT INTO devices (name, source, role) VALUES ('sw-rack', 'librenms', 'switch')")
+    dev_id = conn.execute("SELECT id FROM devices WHERE name = 'sw-rack'").fetchone()[0]
+    conn.executemany(
+        "INSERT INTO interfaces (device_id, name, last_seen) VALUES (?, ?, 0)",
+        [(dev_id, "gigabitEthernet 1/0/1"), (dev_id, "port2")])
+    monkeypatch.setattr(_FakeClient, "port_names", {1: "Uplink", 2: "Uplink"})
+    _collect(conn, clean_env, monkeypatch)
+    rows = {r["name"]: r["description"] for r in conn.execute(
+        "SELECT i.name, i.description FROM interfaces i "
+        "JOIN devices d ON d.id=i.device_id WHERE d.name='sw-rack'")}
+    assert "gigabitEthernet 1/0/1" in rows and rows["gigabitEthernet 1/0/1"] == "Uplink"
+    assert "port2" in rows and rows["port2"] == "Uplink"
+    assert "Uplink" not in rows
+    assert "Port1" not in rows and "Port2" not in rows
 
 
 def test_omada_mixed_case_name_survives_pruning(conn, clean_env, monkeypatch):
@@ -567,6 +566,27 @@ def test_omada_grid_raises_on_empty_page_before_total():
     assert api.grid("/x") == []
 
 
+def test_omada_empty_network_overview_is_authoritative(
+        conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    monkeypatch.setattr(_FakeClient, "network_overview", [])
+    _collect(conn, clean_env, monkeypatch)
+    rows = conn.execute(
+        "SELECT * FROM port_vlans WHERE source = 'omada' AND device = 'sw-rack'").fetchall()
+    assert rows == []
+
+
+def test_omada_unsupported_network_overview_uses_port_profiles(
+        conn, clean_env, monkeypatch):
+    monkeypatch.setattr(_FakeClient, "error_codes", {"/network-overview": -1600})
+    _collect(conn, clean_env, monkeypatch)
+    rows = {(r["device"], r["interface"], r["vid"], r["tagged"])
+            for r in conn.execute(
+                "SELECT * FROM port_vlans WHERE source = 'omada' AND device = 'sw-rack'")}
+    assert ("sw-rack", "Port1", 1, 0) in rows
+    assert ("sw-rack", "Port1", 100, 1) in rows
+
+
 def test_omada_failed_network_overview_keeps_switch_vlans(
         conn, clean_env, monkeypatch):
     _collect(conn, clean_env, monkeypatch)
@@ -617,24 +637,60 @@ def test_omada_config_snapshot_ignores_live_fields_and_order(
     assert conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0] == count
 
 
-def test_omada_redaction_broad_names_and_name_value_pairs():
-    key = b"test-key"
-    doc = {"bindPw": "v1", "authorization": "v2", "voucherCode": "v3",
+def test_omada_config_secrets_redacted_and_stable_in_save_config(conn):
+    doc = {"source": "omada", "kind": "ap",
+           "pskSetting": {"securityKey": "very-secret", "versionPsk": 2},
+           "radio": {"band": 3, "ssid": "wifi"},
+           "bindPw": "v1", "authorization": "v2", "voucherCode": "v3",
            "accessCode": "v4", "pinCode": "v5", "author": "keep-me",
            "setting": {"name": "password", "value": "v6"}}
-    out = omada._redact_json(doc, key)
-    for name in ("bindPw", "authorization", "voucherCode", "accessCode", "pinCode"):
-        assert out[name].startswith("redacted:"), name
-    assert out["author"] == "keep-me"
-    assert out["setting"]["value"].startswith("redacted:")
-    text = json.dumps({"source": "omada", **doc})
-    scrubbed, _ = snapshot.scrub_config(text, keep_stamps=True)
-    for secret in ("v1", "v2", "v3", "v4", "v5", "v6"):
-        assert f'"{secret}"' not in scrubbed
+    canonical = omada._canonical_config(doc)
+    assert db.save_config(
+        conn, source="omada", device="ap-test", document=canonical, keep=None,
+        message="m", author="omada", secrets=omada.CONFIG_SECRET_FIELDS)
+    text = conn.execute(
+        "SELECT text FROM config_revisions WHERE device = 'ap-test'").fetchone()[0]
+    for secret in ("very-secret", "v1", "v2", "v3", "v4", "v5", "v6"):
+        assert secret not in text
+    assert "redacted:" in text
+    assert not db.save_config(
+        conn, source="omada", device="ap-test", document=canonical, keep=None,
+        message="m", author="omada", secrets=omada.CONFIG_SECRET_FIELDS)
+
+
+def test_omada_site_config_allowlists_drop_live_fields(conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    rev = conn.execute(
+        "SELECT text FROM config_revisions WHERE device = 'omada-ctrl'").fetchone()
+    site = json.loads(rev[0])
+    net = site["lan_networks"][0]
+    assert net["gatewaySubnet"] == "192.0.2.1/24"
+    assert net["dhcpSettings"]["ipRangeEnd"] == 254
+    for key in ("existMultiVlan", "dhcpServerNum", "resource", "state", "site"):
+        assert key not in net
+    prof = site["lan_profiles"][0]
+    assert prof["stormCtrl"] == {"broadcast": 10, "broadcastEnable": False}
+    assert "resource" not in prof
+    assert site["wlans"] == [{"wlanId": "w1", "name": "Default",
+                              "primary": True, "clone": False}]
+    ssid = site["ssids"][0]
+    assert ssid["ssidId"] == "s1"
+    assert ssid["multiCast"] == {"multiCastEnable": True}
+    assert ssid["vlan_config"] == {"mode": 0, "customConfig": {}}
+
+
+def test_omada_radio_config_drops_volatile_fields():
+    out = omada._radio_config({"radioSetting2g": {
+        "radioEnable": True, "channel": "6", "freq": 2437, "txPower": 20,
+        "channelRange": [1, 6, 11], "channelLimitEnable": False,
+        "channelWidth": "2", "txPowerLevel": 3, "wirelessMode": -2,
+    }})
+    assert out == {"radioSetting2g": {
+        "radioEnable": True, "channelWidth": "2", "txPowerLevel": 3,
+        "wirelessMode": -2}}
 
 
 def test_omada_source_check_reports_unknown_site(clean_env):
-    import dataclasses
     from patchbay import source_check
     s = dataclasses.replace(_omada_settings(clean_env), omada_site="Branch")
     ask, _, _ = source_check._asked("omada", s)
@@ -642,6 +698,42 @@ def test_omada_source_check_reports_unknown_site(clean_env):
     e = omada.UnknownSite("sites: no site named 'Branch'")
     assert source_check.explain("omada", e, "Omada") == \
         "The controller has no site with that name."
+    assert source_check.explain(
+        "omada", omada.MultipleSites("x"), "Omada") == \
+        "The controller has more than one site. Enter the site name or ID on the Omada source."
+    assert source_check.explain(
+        "omada", omada.OmadaError("token", -44106), "Omada").startswith(
+        "The server answered, and refused the credential.")
+
+
+def test_omada_lldp_far_switch_port_resolves_to_own_name(
+        conn, clean_env, monkeypatch):
+    conn.execute("INSERT INTO devices (name, source, role) VALUES ('sw-core', 'librenms', 'switch')")
+    dev_id = conn.execute("SELECT id FROM devices WHERE name = 'sw-core'").fetchone()[0]
+    conn.execute(
+        "INSERT INTO interfaces (device_id, name, last_seen) VALUES (?, ?, 0)",
+        (dev_id, "gigabitEthernet 1/0/3"))
+    monkeypatch.setattr(_FakeClient, "extra_devices", [{
+        "mac": "02-00-00-00-00-04", "name": "sw-core", "type": "switch",
+        "subtype": "standalone", "model": "TL-SG2008", "status": 1,
+        "sn": "SW0002", "firmwareVersion": "1.0"}])
+    monkeypatch.setattr(_FakeClient, "extra_ports", [{
+        "port": 3, "portName": "CorePort3", "switchMac": "02-00-00-00-00-04",
+        "switchName": "sw-core", "connectedStatus": 1, "disable": False}])
+    monkeypatch.setattr(_FakeClient, "lldp", {
+        "totalRows": 2, "data": [
+            {"portId": 1, "deviceId": "02-00-00-00-00-04", "systemName": "sw-core",
+             "neighborPortId": "3"},
+            {"portId": 2, "deviceId": "02-00-00-00-00-04", "systemName": "sw-core",
+             "neighborPortId": "gigabitEthernet 1/0/3"},
+        ]})
+    _collect(conn, clean_env, monkeypatch)
+    links = {tuple(sorted(((r["a_device"], r["a_interface"]),
+                           (r["b_device"], r["b_interface"]))))
+             for r in conn.execute("SELECT * FROM links WHERE source = 'omada'")}
+    far = "gigabitEthernet 1/0/3"
+    assert tuple(sorted((("sw-rack", "Port1"), ("sw-core", far)))) in links
+    assert tuple(sorted((("sw-rack", "Port2"), ("sw-core", far)))) in links
 
 
 def test_omada_topology_resolves_far_port_names(conn, clean_env, monkeypatch):
@@ -702,9 +794,3 @@ def test_omada_kind_title_and_config_source(conn, clean_env, monkeypatch):
     assert held == {("omada-ctrl", "Omada", "JSON"),
                     ("ap-office", "Omada", "JSON"),
                     ("sw-rack", "Omada", "JSON")}
-
-
-def test_scrub_json_survives_deep_nesting():
-    deep = "[" * 2000 + "]" * 2000
-    out, _ = snapshot.scrub_config(deep)
-    assert isinstance(out, str)

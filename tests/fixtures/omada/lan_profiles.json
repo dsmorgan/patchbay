@@ -9,7 +9,11 @@
       "nativeNetworkId": "n1",
       "untagNetworkIds": ["n1"],
       "tagNetworkIds": ["n2"],
-      "esEnableTaggedNetworkIds": ["n3"]
+      "esEnableTaggedNetworkIds": ["n3"],
+      "prohibitModify": false,
+      "stormCtrl": {"broadcast": 10, "broadcastEnable": false,
+                    "unknownLive": 1},
+      "resource": 9
     }
   ]
 }

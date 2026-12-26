@@ -5,6 +5,10 @@
   "band": 3,
   "vlanEnable": true,
   "vlanId": 100,
+  "security": 1,
+  "ssidEnable": true,
+  "multiCast": {"multiCastEnable": true, "channelUtil": 37},
+  "vlanSetting": {"mode": 0, "customConfig": {}},
   "pskSetting": {
     "securityKey": "wi-fi-passphrase-secret",
     "versionPsk": 2,
