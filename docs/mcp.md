@@ -65,7 +65,8 @@ Over plain HTTP, the token crosses your network unencrypted. To encrypt it,
 [set up HTTPS](https.md). Your assistant must then trust the certificate.
 
 An assistant that runs where patchbay does can start `patchbay mcp` instead. It has the same tools over
-stdio, and needs no token.
+stdio, and needs no token. With Docker Compose, the command is
+`docker compose exec -T patchbay patchbay mcp`, run in the folder that holds `compose.yaml`.
 
 ## What the assistant can ask
 

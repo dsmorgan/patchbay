@@ -60,7 +60,8 @@ names, RFC 5737/3849 addresses, and locally administered MACs (`02:...`), as `de
 - A test that runs for 120 s dumps every thread's stack: read the dump to find a hang. At 240 s
   (`TEST_LIMIT_S`) the run stops, with no junit or coverage file. CI stops the job at 15 minutes.
 - `tests/test_docs_links.py` checks links into the docs. Give a new link from the app to them an entry
-  in its `REQUIRED` list, and never remove one. It also fails when a page passes 1,800 words.
+  in its `REQUIRED` list, and never remove one. It also fails when a page in `docs/`
+  (not `docs/dev/`) passes 1,800 words.
 - Check UI changes with screenshots, not by reading markup:
   `.venv/bin/python scripts/screenshots.py --out artifacts/shots/<change>` photographs the demo's pages
   with this checkout's code in headless Chrome (`--pages`, `--widths`; 600px shows the collapsed rail).

@@ -275,6 +275,10 @@ def test_nothing_new_links_to_the_old_guides(repo):
            for name in sorted(repo) if scanned(name)
            and not name.startswith(("CHANGELOG", "docs/adr/", "docs/changelog-archive"))
            for number, target, path, _ in links(repo, name) if path in OLD]
+    bad += [f"{name}:{number}: {path}: name the page that has it now"     # without a link
+            for name in sorted(repo) if name.startswith(SOURCE_DIRS) or name in SOURCE_FILES
+            for number, line in enumerate(repo[name].split("\n"), 1)
+            for path in OLD if path in line]
     assert not bad, "\n".join(bad)
 
 
