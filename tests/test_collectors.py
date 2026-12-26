@@ -3907,6 +3907,19 @@ def test_oxidized_doesnt_call_a_good_backup_unparseable(conn, clean_env, monkeyp
     assert said == "1 config backed up, with no VLANs that patchbay reads"
 
 
+def test_oxidized_says_what_is_true_when_it_read_no_vlans(conn, clean_env, monkeypatch):
+    """#777: a device that never had VLANs isn't a fault, and after a restart
+    the engine hasn't run a backup yet."""
+    poll = lambda *nodes: _ox_timed_poll(conn, clean_env, monkeypatch, *nodes)
+    assert poll(("sw1", "hostname sw1\n", _ox_ok(_OX_D1))) == (
+        "1 config backed up, with no VLANs that patchbay reads")
+    assert poll(("sw1", None, {"status": "never"})) == "no backup since the config backup engine started"
+    said = poll(("sw1", _ox_netgear(("1/0/5", 13)), _ox_ok(_OX_D2)),
+                ("sw2", "hostname sw2\n", _ox_ok(_OX_D2)))
+    assert said.startswith("sw1: ") and "unreadable" not in said
+    assert said.endswith("; no VLANs that patchbay reads in: sw2")
+
+
 def _ox_unread(conn):
     from patchbay import config_view
     return [(u["node"], u["device"], u["why"], u["at"])
@@ -3926,7 +3939,7 @@ def test_oxidized_says_why_it_couldnt_read_a_node(conn, clean_env, monkeypatch):
     assert said.endswith("unreadable: sw1 (latest backup has no VLANs patchbay can read)")
     said = poll(("sw1", None, _ox_ok(_OX_D2)))
     assert _ox_unread(conn) == [("sw1", "sw1", "not_fetched", _OX_T2)]
-    assert said == "no parseable configs; unreadable: sw1 (latest backup not fetched)"
+    assert said == "no VLANs read; unreadable: sw1 (latest backup not fetched)"
     said = poll(("sw1", None, _OX_FAILED))
     assert _ox_unread(conn) == [("sw1", "sw1", "failed", _OX_T3)]
     assert "sw1 (last backup failed)" in said

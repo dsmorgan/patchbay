@@ -26,7 +26,8 @@ REQUIRED = {
     ),
     "docs/configuration.md": (
         "config-history", "devices", "librenms-discard-rates",
-        "opnsense-api-user-privileges", "poll-interval",
+        "opnsense-api-user-privileges", "pfsense-rest-api-package",
+        "poll-interval",
         "scheduled-backups", "sign-in-lifetime", "snapshot-retention",
         "snapshots", "ssh-host-keys", "the-settings-file", "update-check",
     ),

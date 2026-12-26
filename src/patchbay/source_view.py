@@ -19,6 +19,7 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 import httpx
+from markupsafe import Markup
 
 from . import (attention, config_backup, db, managed as eng, plugin_install, plugin_settings as declared,
                settings_store as store,
@@ -53,8 +54,13 @@ HINTS = {
     "phpipam": "The address ends in /api. The app needs only read permission.",
     "unifi": "The Network application, on your own server or on a UniFi OS console or gateway. Use a "
              "local, view-only account without two-step sign-in.",
-    "opnsense": "Use the key of a user with only the privileges that patchbay reads with.",
-    "pfsense": "Needs the pfSense REST API package.",
+    "opnsense": Markup(
+        'Use the key of a user with only <a href="https://github.com/dsmorgan/patchbay/blob/main/'
+        'docs/configuration.md#opnsense-api-user-privileges">the privileges that patchbay reads '
+        "with</a>."),
+    "pfsense": Markup(
+        'Needs the <a href="https://github.com/dsmorgan/patchbay/blob/main/'
+        'docs/configuration.md#pfsense-rest-api-package">pfSense REST API package</a>.'),
     "vsphere": "A vCenter or an ESXi host. A read-only account is enough.",
 }
 URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
