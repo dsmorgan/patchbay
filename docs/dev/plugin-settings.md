@@ -110,7 +110,7 @@ The entry point names an instance, a class, or a function without arguments that
 instance. patchbay finds the package at startup, once it's installed next to patchbay: with
 `pip install` in the same Python environment, or with the container, as a wheel in the folder
 mounted at `/plugins` or in a small image of your own. [Install a plugin](../plugins.md) has the
-steps.
+steps. **Settings > Sources** lists a wheel that didn't install, with the reason.
 
 - List what your package needs, but don't pin a library that patchbay uses to one version, or the
   two can't be installed together.
