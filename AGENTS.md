@@ -76,6 +76,13 @@ names, RFC 5737/3849 addresses, and locally administered MACs (`02:...`), as `de
   number, `(#N)`. Contributor-only docs, such as this file, don't.
 - A change that asks the operator to do or decide something also adds a `[[note]]` to
   `src/patchbay/upgrade_notes.toml`, with the coming release, and a matching **Upgrade notes** bullet.
+- After you change `stack/compose.template.yaml` or `stack.REVISION`, run
+  `PYTHONPATH=src python scripts/stack_file.py`, and commit `compose.yaml`, `compose.app.yaml`, and
+  `quadlet/`. The `stack` check fails on stale files. A difference that
+  `scripts/check_bundle_parity.py` reports needs a fix, or an entry in its `ALLOWED` list with a
+  reason.
+- `stack-test` also passes when no relevant path changed. To run it on a branch, use
+  `gh workflow run stack-test.yml --ref <branch>`.
 - To make a release, follow [docs/dev/releasing.md](docs/dev/releasing.md).
 
 ## Code map

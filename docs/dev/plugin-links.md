@@ -67,8 +67,8 @@ port:
 db.save_links(conn, source=NAME, rows=[("adapter-a", "eth0", "sw1", "1/0/5")])
 ```
 
-- A link that you leave out goes at once. That includes one that you wrote with `db.upsert_link`,
-  and no other source's.
+- A link that you leave out goes at once, also one that you wrote with `db.upsert_link`. Other
+  sources' links stay.
 - It doesn't take `lldp` links, which several sources share. Write each with
   `db.upsert_link(…, source="lldp")`. One that you stop writing ages out after 2 hours.
 - `unread` is the devices that didn't answer, if you ask each one apart. A link with an end on one

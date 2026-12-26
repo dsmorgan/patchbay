@@ -93,8 +93,9 @@ pass the adapter's label as a third item, `nic`), `client` (a wireless controlle
 
 Only the address lists read them: the **+N** beside an address on the pages and in snapshots, and
 the `addresses` field of the MCP `find` and `device` tools. Drift, placement, the maps, and every
-count never do. Write an address that drift should judge as a sighting instead. The lists show the
-addresses of sightings and endpoints too, so don't write one twice.
+count never do. Write an address that drift should judge as a sighting instead. The lists also show
+the addresses of sightings and endpoints, each under the MAC that holds the address. An address that
+you report both ways shows once.
 
 For each MAC in `rows`, and each MAC in `macs` (one that your source answered for with no address),
 the call deletes your earlier rows of that kind at addresses that are no longer listed. A MAC that
