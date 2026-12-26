@@ -8,6 +8,7 @@ volume, you lose both. So copy these to another place:
 | [The key file](#copy-the-key-file) | Once | On the command line |
 | [A backup](#make-a-backup) | Now and then | On **Ops** |
 | [The config history](files.md#copy-the-config-history) of your switches | Now and then | On the command line |
+| Your files beside `compose.yaml`: `.env`, `compose.override.yaml`, and what it mounts, such as `plugins` | When you change them | Copy them |
 | Files that you put in `/data`: the env file, and certificates in `/data/tls` | When you change them | [Copy a file out](files.md#copy-a-file-out) |
 
 > **Keep the key file apart from the backups.** A backup holds your saved credentials, encrypted, and
@@ -143,8 +144,10 @@ sign-in that you ended after the backup can then work again, so select **Sign ou
 ## Move to a new host
 
 1. Stop patchbay on the old host after you make the last backup, or both poll and send alerts.
-1. [Install patchbay](install.md#install-with-docker-compose) on the new host, and open the setup page.
-   Don't set a password.
+1. Copy your own files from beside `compose.yaml` to the new folder: `.env`, `compose.override.yaml`, and
+   what it mounts, such as your `plugins` folder.
+1. [Install patchbay](install.md#install-with-docker-compose) in that folder on the new host, and open the
+   setup page. Don't set a password.
 1. Under **Restore from a backup**, enter the setup code, and select **Continue**.
 1. Choose the backup and the key file, and select **Restore**. patchbay checks both before it replaces
    anything.

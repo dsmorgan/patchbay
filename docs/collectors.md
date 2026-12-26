@@ -99,7 +99,7 @@ class ProxmoxCollector:
     name = "proxmox"
     kind = "hypervisor"
     title = "Proxmox VE"
-    contract_version = 4
+    contract_version = 5
     settings_fields = (Address("address", "Address"), Secret("token", "API token"))
 ```
 

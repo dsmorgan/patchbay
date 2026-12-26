@@ -75,13 +75,19 @@ edge-switch:192.0.2.3:ios
   a device that it can use.
 - Back up the git repository. It's your config history, and nothing can make it again.
 
-The stack's Oxidized can use your files too, in place of the logins on **Settings**. Copy both in, and it
-starts by itself once the list has a device:
+## Use your files in the stack's Oxidized
+
+The Oxidized in the stack can use your `config` and `router.db`, in place of the logins on **Settings**.
+Start the stack, and copy both in. Oxidized starts by itself once the list has a device:
 
 ```sh
-docker compose cp config config-backup:/home/oxidized/.config/oxidized/config
-docker compose cp router.db config-backup:/home/oxidized/.config/oxidized/router.db
+for f in config router.db; do
+  docker compose exec -T -u oxidized config-backup \
+    sh -c "umask 027; cat > /home/oxidized/.config/oxidized/$f" < $f
+done
 ```
+
+If Oxidized runs already, restart it after a change: `docker compose restart config-backup`.
 
 ## Move to the engines in the stack
 
@@ -116,7 +122,8 @@ patchbay never writes over a `config` or `router.db` that it didn't write. If yo
 in the stack's Oxidized, they keep working, but the config backup switches on **Settings >
 Devices** do nothing. To let patchbay write them:
 
-1. On **Settings > Devices**, add each device with its login and model. For one login on many
+1. On **Settings > Devices**, add an [SNMP credential](devices.md#add-an-snmp-credential) if you have none, and then each device
+   with its login and model. For one login on many
    devices, add the devices first, and then add the login on **Settings > Logins** with
    **Give it to devices now**.
 1. On **Settings > Logins**, select **Review the switch to patchbay's files**. It lists the

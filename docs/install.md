@@ -70,7 +70,7 @@ You don't need `sudo`, `chown`, or an env file.
 ## Set the first password
 
 1. Open the address from the log. Use the name or IP address of the host in place of
-   `<this host>`.
+   `<this host>`. If you set `PATCHBAY_PORT`, use that port.
 1. Enter the setup code, and a password of at least 8 characters.
 
 Sign-in is on from then, and your browser goes on to the setup screens:
