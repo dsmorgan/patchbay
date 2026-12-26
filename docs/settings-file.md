@@ -164,7 +164,7 @@ When a credential isn't imported:
   file:** the command doesn't use the credential. Remove the variable or correct it.
 - **A login goes to a new device or address:** the device waits for the password until you
   set the variable, or save the device's form on **Settings**. If the login has an enable
-  password, set its variable too, or the import deletes the saved one.
+  password, the device waits until you set both variables.
 - **Devices use the SNMP credential already:** the command refuses a new secret. Use
   **Change secret** on the **SNMP** tab.
 - **Sources are still in the env file:** the command skips the sources in the file. See

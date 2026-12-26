@@ -1754,21 +1754,23 @@ def test_an_enable_password_alone_needs_a_readable_saved_password(conn, env, eng
 
 
 def test_the_store_never_sends_a_kept_enable_password_further(conn, env, engine):
-    """The command line's import may enter only the password for a new
-    device: the enable password then goes, and the history says so."""
+    """The command line's import may enter only a new password for a login
+    that gets a device: the enable password stays, for the devices that had
+    it, and the new device gets neither."""
     _with_enable(conn, env)
     devices = [*DEVICES]
 
     def edit(doc, saved):
         return ({**doc, "device_logins": [*doc["device_logins"],
                                           {"device": "sw3", "login": "switches", "model": "ios"}]},
-                {"switches": SECRET})
+                {"switches": "FAKE-newer"})
     _set(conn, env, {"devices": devices})
     changes = st.change_logins(conn, env, "operator", edit)
-    assert "~ logins: login switches: enable password deleted" in [str(c) for c in changes]
-    stored = st.read(conn)
-    assert st.open_login_all(st.Vault(env), "switches",
-                             stored.login_secrets["switches"][0])[2] is None
+    assert [str(c) for c in changes if c.setting == st.LOGIN_SECRET] == [
+        "~ logins: login switches: password saved"]
+    was_for, *secret = st.open_login_all(st.Vault(env), "switches",
+                                         st.read(conn).login_secrets["switches"][0])
+    assert [t[0] for t in was_for] == ["sw1", "sw2"] and secret == ["FAKE-newer", ENABLE]
 
 
 FILE = """
@@ -1808,6 +1810,59 @@ def test_the_import_takes_the_enable_password_from_the_variable_it_names(tmp_pat
     assert "already match" in capsys.readouterr().err
     exported = st.to_toml(st.read(conn).doc)
     assert 'enable_env = "SWITCH_ENABLE_SECRET"' in exported and ENABLE not in exported
+
+
+def _saved_login(conn):
+    was_for, *secret = st.open_login_all(st.Vault(os.environ), "switches",
+                                         st.read(conn).login_secrets["switches"][0])
+    return [tuple(t) for t in was_for], secret
+
+
+MORE = FILE.replace("[[logins]]", """[[devices]]
+name = "sw2"
+address = "192.0.2.11"
+
+[[logins]]""") + """
+[[device_logins]]
+device = "sw2"
+login = "switches"
+model = "ios"
+"""
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_an_import_without_the_enable_password_keeps_the_saved_one(
+        tmp_path, conn, env, clean_env, capsys, named):
+    """The saved enable password stays and goes to no other device. The import
+    says which device waits, and one with both variables gives it both."""
+    had = [("sw1", "192.0.2.10")]
+    clean_env.setenv("SWITCH_BACKUP_PASSWORD", SECRET)
+    clean_env.setenv("SWITCH_ENABLE_SECRET", ENABLE)
+    assert _import(tmp_path, env, FILE) == 0
+    clean_env.delenv("SWITCH_ENABLE_SECRET")
+    alone = MORE if named else MORE.replace('enable_env = "SWITCH_ENABLE_SECRET"\n', "")
+    says = "login switches: its password isn't given to sw2 at 192.0.2.11, because"
+    capsys.readouterr()
+    assert _import(tmp_path, env, alone, "--dry-run") == 0
+    assert says in capsys.readouterr().err
+    assert _import(tmp_path, env, alone) == 0
+    out = capsys.readouterr()
+    assert says in out.err and "enable password deleted" not in out.out
+    assert _saved_login(conn) == (had, [SECRET, ENABLE])
+    # repeated, it changes nothing, and still says what waits
+    assert _import(tmp_path, env, alone) == 0
+    err = capsys.readouterr().err
+    assert "already match" in err and says in err
+    # a new password reaches the devices that had the login, and no other
+    clean_env.setenv("SWITCH_BACKUP_PASSWORD", "FAKE-newer")
+    assert _import(tmp_path, env, alone) == 0
+    assert _saved_login(conn) == (had, ["FAKE-newer", ENABLE])
+    # both variables: the device that waits gets both
+    clean_env.setenv("SWITCH_ENABLE_SECRET", ENABLE)
+    capsys.readouterr()
+    assert _import(tmp_path, env, MORE) == 0
+    assert "isn't given" not in capsys.readouterr().err
+    assert _saved_login(conn) == ([*had, ("sw2", "192.0.2.11")], ["FAKE-newer", ENABLE])
 
 
 def test_an_enable_variable_alone_for_a_login_without_a_password_is_left_out(
