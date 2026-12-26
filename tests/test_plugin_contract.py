@@ -1,6 +1,5 @@
 """The plugin contract (#641, ADR-0008): what a collector says about itself,
 what core does with it, and what patchbay refuses to load."""
-
 from __future__ import annotations
 
 import ast
@@ -14,23 +13,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import (
-    attention,
-    collectors,
-    device_view,
-    known_cables,
-    link_sources,
-    neighbors,
-    poll,
-    routed,
-    settings_view,
-    snapshot,
-    source_kinds,
-    sources,
-    spare_ports,
-)
-from patchbay import db as pdb
-from patchbay import normalize as nm
+from patchbay import (attention, collectors, db as pdb, device_view, known_cables, link_sources,
+                      neighbors, normalize as nm, poll, routed, settings_view, snapshot,
+                      source_kinds, sources, spare_ports)
 from patchbay.config import load_settings
 from tests import example_plugins as ex
 
@@ -1030,8 +1015,7 @@ def installs_from_pypi(text: str) -> bool:
     for command in _INSTALLS.finditer(text):
         words = re.findall(_ARGUMENT, _ARGUMENTS.match(text, command.end())[0])
         named = [w.split("=", 1)[1] for w in words if w.startswith(("--from=", "--spec="))]
-        named += [w for option, w in zip(words, words[1:], strict=False)
-                  if option in ("--from", "--spec")]
+        named += [w for option, w in zip(words, words[1:]) if option in ("--from", "--spec")]
         if named:       # that is the package, and what follows is the command to run
             words = named
         elif command[0].endswith("inject"):     # the first name is the app to add to

@@ -70,7 +70,6 @@ HINT_LINKS = {
     "pfsense": ("pfSense REST API package",
                 "https://github.com/dsmorgan/patchbay/blob/main/docs/pfsense.md#before-you-start"),
 }
-URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
 URLS = ("librenms", "oxidized", "phpipam", "unifi", "omada")  # the rest take a bare name
 SETUP_SOURCE = "unifi"     # the source that setup has a screen for (#687)
 OWN, DROP = "own.", "drop."      # a plugin's input, and the one that deletes a saved secret

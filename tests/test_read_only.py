@@ -76,7 +76,7 @@ PATHS = {
              r"|/openapi/v2/[^/]+/sites/[^/]+/topology/devices/[^/]+/clients"
              r"|/openapi/v2/[^/]+/sites/[^/]+/devices/[^/]+/device-link-topology"
              r"|/openapi/v1/[^/]+/sites/[^/]+/aps/[^/]+/"
-             r"(?:wired-uplink|wired-downlink|general-config|radio-config|vlan|port-vlans)",
+             r"(?:wired-uplink|general-config|radio-config|vlan|port-vlans)",
     "librenms": r"/api/v0/(devices|devices/\d+/ports|ports/\d+"
                 r"|resources/(links|vlans|fdb|ip/addresses))",
     "phpipam": r"/api/app/(vlan/|subnets/|subnets/\d+/addresses/)",
@@ -206,8 +206,6 @@ def _answer(name: str, request: httpx.Request) -> httpx.Response:
                                 "uplinkPort": "1", "linkStatus": 1,
                                 "linkSpeed": 3, "upBytes": 10,
                                 "downBytes": 20}}})
-        if path.endswith("/wired-downlink"):
-            return httpx.Response(200, json={"errorCode": 0, "result": {}})
         if "/lldp-neighbors" in path:
             return grid([{"portId": 1, "deviceId": "02-00-00-00-00-01",
                           "systemName": "ap1",

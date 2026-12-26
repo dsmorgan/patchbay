@@ -152,8 +152,6 @@ class _FakeClient:
             return envelope([{"type": "switch", "successors": []}])
         if path.endswith("/wired-uplink"):
             return envelope(_fixture("wired_uplink.json"))
-        if path.endswith("/wired-downlink"):
-            return envelope({})
         if path.endswith("/port-vlans"):
             if type(self).fail_port_vlans:
                 return httpx.Response(

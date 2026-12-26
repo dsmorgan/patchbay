@@ -16,8 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from patchbay import attention, collectors, config, poll, settings_store, source_kinds
-from patchbay import db as pdb
+from patchbay import attention, collectors, config, db as pdb, poll, settings_store, source_kinds
 from patchbay.config import load_settings
 from patchbay.settings_store import change_sources
 from tests.test_plugin_contract import install, plugin  # noqa: F401  (a fixture)
