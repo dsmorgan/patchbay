@@ -17,7 +17,8 @@ docker compose exec patchbay patchbay snapshot
 ```
 
 To take one every day, set **Daily snapshot at** on **Settings**, such as
-`03:30`. The time follows `TZ`.
+`03:30`. The time zone is `TZ` in the `.env` file beside `compose.yaml`, UTC by
+default.
 
 ## Copy snapshots off the host
 
@@ -30,9 +31,12 @@ each one to a share that a sync client or another machine reads.
    PATCHBAY_SHARE=/mnt/offsite/patchbay
    ```
 
-2. Make the folder writable by uid 10001, which patchbay runs as:
+   Without this, copies go to a Docker volume on the same host.
+
+2. Create the folder, and make it writable by uid 10001, which patchbay runs as:
 
    ```sh
+   sudo mkdir -p /mnt/offsite/patchbay
    sudo chown 10001:10001 /mnt/offsite/patchbay
    ```
 
@@ -46,27 +50,29 @@ For Podman, see [Podman](podman.md). Backups never go to the share.
 If you run your own compose file, mount a folder in both patchbay services and
 set `PATCHBAY_SNAPSHOT_DELIVER_DIR` in [patchbay's env file](stack.md) to the
 path inside the container. The variable wins over the switch on **Settings**.
-Restart both services.
+Then run
+`docker compose up -d`, or `docker compose restart patchbay poller` if you changed
+only the env file.
 
 ## Check that delivery works
 
 Do this after you set up the share, and again after you change the share or the
 sync.
 
-1. Take a snapshot. The output ends with `delivered to <folder>`, or `-> <folder>`
-   from the command line. `delivery failed` names the cause, usually a missing
-   mount or a folder that uid 10001 can't write. The local copy still exists.
+1. Take a snapshot. With the stack file, the output says `delivered to /share`, or
+   `-> /share` from the command line. If it says neither, the switch is off or
+   `/share` isn't mounted. `delivery failed` names the cause, usually a folder that
+   uid 10001 can't write. The local copy still exists.
 2. From another machine, look at the share. Expect `patchbay-latest.html` and a
-   dated copy in this year's folder. A leftover `.part` file is an interrupted
-   copy.
+   dated copy in this year's folder.
 3. If a sync client copies the share onward, check that the file arrived there.
 4. Stop patchbay with `docker compose down`, open the off-host
    `patchbay-latest.html`, and check the map and a device page. Then run
    `docker compose up -d`.
 5. If you set a daily time, check the share again the next morning.
 
-A failed daily or alert snapshot raises the `snapshot-failed`
-[alert](alerts.md).
+A snapshot that fails or isn't delivered raises the `snapshot-failed`
+[alert](alerts.md). An Uptime Kuma transport doesn't carry it; a webhook does.
 
 ## Where the files are
 
@@ -94,8 +100,8 @@ the delivered copy too.
 ## Take a snapshot on a critical alert
 
 On **Settings**, turn on **Take a snapshot on a critical alert**. patchbay then
-saves the state of the network when a critical alert raises, or an alert becomes critical, in a file whose name
-ends in `-alert.html`. A silenced alert takes none.
+saves the state of the network when a critical alert raises, or an alert becomes
+critical, in a file whose name ends in `-alert.html`. A silenced alert takes none.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -119,8 +125,8 @@ off.
 The **Snapshots** page shows why each file is kept. If you lower a number, the
 files that no longer qualify go after the next snapshot.
 
-In the [settings file](settings-file.md), `snapshot_keep` is a list such as
-`30,12m,3y,first`:
+In the [settings file](settings-file.md), write the terms as one string, such as
+`snapshot_keep = "30,12m,3y,first"`:
 
 | Term | Keeps the first snapshot of |
 |---|---|
@@ -130,7 +136,7 @@ In the [settings file](settings-file.md), `snapshot_keep` is a list such as
 | `3y` | Each of the last 3 years |
 | `first` | All time |
 
-A bare `0` keeps every snapshot.
+`"0"` keeps every snapshot.
 
 ## Space
 
