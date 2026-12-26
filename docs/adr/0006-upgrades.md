@@ -98,7 +98,7 @@ project publishes: `ghcr.io/dsmorgan/patchbay-monitor` and
 so the rules above cover it, as the closing paragraph of "Rules from 1.0"
 says. This amendment states what that means. The revision that 1.0.0 ships freezes
 (see the amendment of 2026-12-15 below), and the rules bind from there (see the
-[plan](../plan/install-lifecycle.md#phase-2-one-stack-file-l)).
+[plan](https://github.com/dsmorgan/patchbay/blob/v0.52.0/docs/plan/install-lifecycle.md#phase-2-one-stack-file-l)).
 
 ### The layout
 
