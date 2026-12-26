@@ -47,7 +47,9 @@ EXAMPLES = {
     "vsphere": "vcenter.example.net",
 }
 HINTS = {
-    "librenms": "Create a read-only token in LibreNMS, under API settings.",
+    "librenms": "Use an API token of a LibreNMS user who can edit devices, from API Settings "
+                "there. A read-only user's token works with Pin LibreNMS devices to their DNS "
+                "addresses set to Off.",
     "oxidized": "Oxidized has no sign-in of its own. If a proxy in front of it asks for one, "
                 "enter it here.",
     "phpipam": "The address ends in /api. The app needs only read permission.",
