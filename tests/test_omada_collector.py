@@ -671,7 +671,7 @@ def test_omada_site_config_allowlists_drop_live_fields(conn, clean_env, monkeypa
     site = json.loads(rev[0])
     net = site["lan_networks"][0]
     assert net["gatewaySubnet"] == "192.0.2.1/24"
-    assert net["dhcpSettings"]["ipRangeEnd"] == 254
+    assert net["dhcp_config"]["ipRangeEnd"] == 254
     for key in ("existMultiVlan", "dhcpServerNum", "resource", "state", "site"):
         assert key not in net
     prof = site["lan_profiles"][0]
@@ -907,3 +907,24 @@ def test_omada_a_good_topology_without_the_unmanaged_switch_removes_it(
     _cycle(conn, clean_env, monkeypatch)
     assert not conn.execute("SELECT 1 FROM devices WHERE name = ?", (BRIDGE,)).fetchone()
     assert not _cables(conn, BRIDGE)
+
+
+def test_omada_guest_codes_and_dhcp_option_values_are_not_stored(
+        conn, clean_env, monkeypatch):
+    clients = _fixture("clients.json")
+    clients["data"][0].update(voucherCode="zz-code-1", accessCode="zz-code-2", pinCode="zz-code-3")
+    networks = _fixture("lan_networks.json")
+    networks["data"][0]["dhcpSettings"]["options"] = [{"code": 43, "value": "zz-code-4"}]
+    monkeypatch.setattr(_FakeClient, "answers", {
+        "/sites/site-1/clients": _ok(clients), "/lan-networks": _ok(networks),
+        "/lan-networks/n1": _ok(networks["data"][0])})
+    _collect(conn, clean_env, monkeypatch)
+    assert "zz-code" not in "\n".join(conn.iterdump())
+    # the history says that an option changed, without its value
+    before = len(_revisions(conn))
+    networks["data"][0]["dhcpSettings"]["options"][0]["value"] = "zz-code-5"
+    _collect(conn, clean_env, monkeypatch)
+    monkeypatch.setattr(_FakeClient, "answers", {
+        **_FakeClient.answers, "/lan-networks": _ok(networks)})
+    _collect(conn, clean_env, monkeypatch)
+    assert len(_revisions(conn)) == before + 1

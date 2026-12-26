@@ -194,8 +194,9 @@ _SSID_NESTED = {
                             "arpCastEnable", "filterEnable"}),
 }
 # Extra secret names for db.save_config (config_document covers password/psk/
-# auth/token/key names and name/value pairs itself).
-CONFIG_SECRET_FIELDS = ("voucherCode", "accessCode", "pinCode")
+# auth/token/key names and name/value pairs itself). `options` are DHCP's: any
+# of them can carry a password, and only its number says what it holds.
+CONFIG_SECRET_FIELDS = ("voucherCode", "accessCode", "pinCode", "options")
 
 
 class OmadaError(RuntimeError):
@@ -293,6 +294,17 @@ def _lan_network_config(value: Any) -> dict | None:
 
 def _lan_profile_config(value: Any) -> dict | None:
     return _filter_config(value, _LAN_PROFILE_FIELDS, _LAN_PROFILE_NESTED)
+
+
+def _lan_network_rows(networks: list) -> list[dict] | None:
+    """The LAN networks, with `dhcpSettings` under another name: beside a key
+    that ends in `setting`, a secret (the DHCP options in it) would make
+    config_document hide the whole network."""
+    rows = _config_rows(networks, _LAN_NETWORK_FIELDS, _LAN_NETWORK_NESTED)
+    for row in rows or []:
+        if "dhcpSettings" in row:
+            row["dhcp_config"] = row.pop("dhcpSettings")
+    return rows
 
 
 def _wlan_config(value: Any) -> dict | None:
@@ -965,10 +977,10 @@ class OmadaCollector:
         from ..normalize import canonical_name
 
         db.save_raw(conn, source=NAME, endpoint="devices/all", payload=devices)
-        db.save_raw(conn, source=NAME, endpoint="clients", payload=clients)
+        # not `clients` or `lan-networks`: their rows can hold a guest's voucher,
+        # access, or PIN code, and the value of a DHCP option
         if isinstance(site_topology, (dict, list)):
             db.save_raw(conn, source=NAME, endpoint="topology", payload=site_topology)
-        db.save_raw(conn, source=NAME, endpoint="lan-networks", payload=networks)
         db.save_raw(conn, source=NAME, endpoint="lan-profiles", payload=profiles)
         if not devices:
             notes.append("devices: empty listing, kept the last good rows")
@@ -1788,11 +1800,9 @@ class OmadaCollector:
         site_doc = {
             "source": NAME, "kind": "site", "site": site_name,
             "controller": controller_cfg or None,
-            "lan_networks": _config_rows(networks, _LAN_NETWORK_FIELDS,
-                                          _LAN_NETWORK_NESTED),
-            "lan_network_details": _config_rows(
-                [network_details[k] for k in sorted(network_details)],
-                _LAN_NETWORK_FIELDS, _LAN_NETWORK_NESTED),
+            "lan_networks": _lan_network_rows(networks),
+            "lan_network_details": _lan_network_rows(
+                [network_details[k] for k in sorted(network_details)]),
             "lan_profiles": _config_rows(profiles, _LAN_PROFILE_FIELDS,
                                          _LAN_PROFILE_NESTED),
             "wlans": _config_rows(wlans, _WLAN_FIELDS, key="wlanId")
