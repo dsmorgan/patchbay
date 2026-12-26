@@ -19,7 +19,6 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 import httpx
-from markupsafe import Markup
 
 from . import (attention, config_backup, db, managed as eng, plugin_install, plugin_settings as declared,
                settings_store as store,
@@ -54,14 +53,16 @@ HINTS = {
     "phpipam": "The address ends in /api. The app needs only read permission.",
     "unifi": "The Network application, on your own server or on a UniFi OS console or gateway. Use a "
              "local, view-only account without two-step sign-in.",
-    "opnsense": Markup(
-        'Use the key of a user with only <a href="https://github.com/dsmorgan/patchbay/blob/main/'
-        'docs/configuration.md#opnsense-api-user-privileges">the privileges that patchbay reads '
-        "with</a>."),
-    "pfsense": Markup(
-        'Needs the <a href="https://github.com/dsmorgan/patchbay/blob/main/'
-        'docs/configuration.md#pfsense-rest-api-package">pfSense REST API package</a>.'),
+    "opnsense": "Use the key of a user with only the privileges that patchbay reads with.",
+    "pfsense": "Needs the pfSense REST API package.",
     "vsphere": "A vCenter or an ESXi host. A read-only account is enough.",
+}
+# the words of a hint that link to the docs, and where to
+_DOCS = "https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md"
+HINT_LINKS = {
+    "opnsense": ("the privileges that patchbay reads with",
+                 f"{_DOCS}#opnsense-api-user-privileges"),
+    "pfsense": ("pfSense REST API package", f"{_DOCS}#pfsense-rest-api-package"),
 }
 URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
 SETUP_SOURCE = "unifi"     # the source that setup has a screen for (#687)
@@ -723,7 +724,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                       "here": n in here,
                       "poll": last_poll(n, fresh, failed) if configured else None})
     kinds = ([{"name": n, "title": s.title, "parts": PARTS[n], "example": EXAMPLES[n],
-               "hint": HINTS[n], "kind": source_kinds.kind_of(all_collectors().get(n)), "here": n in here,
+               "hint": HINTS[n], "link": HINT_LINKS.get(n), "kind": source_kinds.kind_of(all_collectors().get(n)), "here": n in here,
                "blank": {"verify": ""}, "tests": True}
               for n, s in SOURCES.items()] if editable else []) + (
         _plugin_kinds(here) if plugins_editable else [])

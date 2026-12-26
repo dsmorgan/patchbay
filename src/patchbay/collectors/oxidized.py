@@ -649,23 +649,33 @@ class OxidizedCollector:
         db.save_vlans(conn, source=NAME, rows=vlans or None)
         statuses = [(n.get("last") or {}).get("status") or n.get("status") for n in nodes]
         good = statuses.count("success")
-        # a backup without VLANs from a node that never had any isn't a fault
-        plain = {n for n, (w, _) in unread_why.items() if w == UNREAD_NO_VLANS and n not in kept}
-        faults = sorted((n, w) for n, (w, _) in unread_why.items() if n not in plain)
-        if parsed:
+        # a backup without VLANs from a node that never had any isn't a fault,
+        # and nor is one that hasn't run yet
+        def names(why: str) -> list[str]:
+            return sorted(n for n, (w, _) in unread_why.items() if w == why)
+
+        def some(items: list[str]) -> str:
+            return ", ".join(items[:5]) + (
+                f" and {len(items) - 5} more" if len(items) > 5 else "")
+
+        plain = [n for n in names(UNREAD_NO_VLANS) if n not in kept]
+        waiting = names(UNREAD_NOT_RUN)
+        faults = sorted((n, w) for n, (w, _) in unread_why.items()
+                        if n not in plain and n not in waiting)
+        if not parsed and statuses and all(s in (None, "never") for s in statuses):
+            said, waiting = "no backup since the config backup engine started", []
+        elif parsed:
             said = "; ".join(parsed)
+            if plain:
+                said += "; no VLANs that patchbay reads in: " + some(plain)
         elif good and not faults:
             said = f"{counted(good, 'config')} backed up, with no VLANs that patchbay reads"
-        elif statuses and all(s in (None, "never") for s in statuses):
-            said = "no backup since the config backup engine started"
         else:
             said = "no VLANs read"
-        if parsed and plain:
-            said += "; no VLANs that patchbay reads in: " + ", ".join(sorted(plain))
+        if waiting:
+            said += "; no backup since the engine started: " + some(waiting)
         if faults:
-            items = [f"{n} ({UNREAD_SHORT[w]})" for n, w in faults]
-            said += "; unreadable: " + ", ".join(items[:5]) + (
-                f" and {len(items) - 5} more" if len(items) > 5 else "")
+            said += "; unreadable: " + some([f"{n} ({UNREAD_SHORT[w]})" for n, w in faults])
         return said
 
 

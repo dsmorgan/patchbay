@@ -176,7 +176,8 @@
   {% set scope = "src-" ~ k.name %}
   <template data-kind="{{ k.name }}" data-blank='{{ k.blank | tojson }}'>
     <form class="ed source devform" autocomplete="off" novalidate data-kind="{{ k.name }}">
-      <p class="wide hint"><b>{{ k.title }}.</b> {{ k.hint }}</p>
+      <p class="wide hint"><b>{{ k.title }}.</b> {% if k.link %}{% set around = k.hint.split(k.link[0], 1) -%}
+        {{ around[0] }}<a href="{{ k.link[1] }}">{{ k.link[0] }}</a>{{ around[1] }}{% else %}{{ k.hint }}{% endif %}</p>
       {% if k.plugin %}
       {% set secrets = k.fields | selectattr("kind", "equalto", "Secret") | list %}
       {% if k.fields | length > secrets | length %}
