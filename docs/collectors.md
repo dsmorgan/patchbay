@@ -4,7 +4,7 @@ A collector reads one data source and writes what it says into patchbay's shared
 a collector in a Python package of its own, and needs no change in patchbay.
 
 To start, copy the [starter plugin](../examples/starter-plugin/), which has tests and a made-up
-server to read. This page and the ones below are the contract, version 5:
+server to read. This page and these are the contract, version 5:
 
 | Page | What's in it |
 |---|---|

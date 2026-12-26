@@ -19,7 +19,7 @@ nothing. A record that can't be read adds no note either, only an item that says
 so (#441).
 
 Keep the notes and the changelog's **Upgrade notes** saying the same thing
-(AGENTS.md, "Releasing").
+(docs/dev/releasing.md).
 """
 from __future__ import annotations
 
