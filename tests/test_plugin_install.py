@@ -632,6 +632,39 @@ def test_a_wheel_for_another_machine_says_so_in_one_sentence(tmp_path):
     assert "other-arch" in why["needs_it"] and why["needs_it"] != pi.OTHER_MACHINE
 
 
+def test_a_missing_library_is_named_beside_an_old_wheel_for_another_python(tmp_path):
+    _need_uv()
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\n", encoding="utf-8")
+    old = _wheel(plugins, "plug", "1.0")
+    old.rename(plugins / old.name.replace("py3-none-any", "cp27-cp27m-win32"))
+    _wheel(plugins, "plug", "2.0", deps=("nope",))
+    target = tmp_path / "state" / "plugins"
+    assert pi.install(plugins, target, excludes) is False
+    [entry] = pi.skipped(target)
+    assert "nope" in entry["why"] and entry["why"] != pi.OTHER_MACHINE
+
+
+def test_a_plugin_that_broke_off_partway_is_listed(tmp_path):
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    _wheel(plugins, "plug", "1.0")
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\n", encoding="utf-8")
+    target = tmp_path / "state" / "plugins"
+
+    def full_disk(projects, folder, *rest):
+        info = folder / "plug-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text("Metadata-Version: 2.1\nName: plug\nVersion: 1.0\n")
+        return _result(2, "", "error: Failed to install: No space left")
+
+    assert pi.install(plugins, target, excludes, run=full_disk) is False
+    assert [entry["file"] for entry in pi.skipped(target)] == ["plug-1.0-py3-none-any.whl"]
+
+
 def test_uvs_progress_lines_are_not_part_of_the_reason():
     full = ("Using CPython 3.13 interpreter at: /x\nResolved 1 package in 3ms\n"
             "Prepared 1 package in 9ms\nerror: Failed to install\n  cause: No space left")
