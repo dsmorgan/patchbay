@@ -69,8 +69,8 @@
     {% if not restore_error %}<p role="status" class="help">The setup code is right. Choose the two files.</p>{% endif %}
     <p style="margin: 0.8rem 0 0.2rem"><label for="restore-backup">Backup</label></p>
     <input id="restore-backup" type="file" name="backup" required style="width: 100%">
-    <p class="hint" style="margin: 0.2rem 0 0">A file that <span class="mono">patchbay backup</span> or a scheduled
-    backup wrote, up to {{ backup_max_gib }} GiB, from this release or an earlier one.</p>
+    <p class="hint" style="margin: 0.2rem 0 0">A file from <b>Back up now</b>, a scheduled backup, or
+    <span class="mono">patchbay backup</span>, up to {{ backup_max_gib }} GiB, from this release or an earlier one.</p>
     <p style="margin: 0.8rem 0 0.2rem"><label for="restore-key">Key file</label></p>
     <input id="restore-key" type="file" name="key" style="width: 100%">
     <p class="hint" style="margin: 0.2rem 0 0">It opens the credentials saved in the backup. patchbay keeps it only

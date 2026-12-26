@@ -836,6 +836,12 @@ def test_the_menu_lists_every_type_and_marks_the_ones_set_up(librenms, client):
     assert all(f'<template data-kind="{n}"' in page for n in sources.SOURCES)
 
 
+def test_the_firewall_forms_link_to_what_they_need(librenms, client):
+    page = client.get("/settings/sources").text
+    for anchor in ("opnsense-api-user-privileges", "pfsense-rest-api-package"):
+        assert f'docs/configuration.md#{anchor}">' in page
+
+
 @pytest.mark.parametrize("url", ["/settings/source", "/settings/source/test"])
 def test_a_second_source_of_a_type_is_refused_and_replaces_nothing(librenms, client, url):
     before = stored(librenms)

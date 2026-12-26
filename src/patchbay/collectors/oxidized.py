@@ -647,13 +647,23 @@ class OxidizedCollector:
         # device keeps its port_vlans rows, and those claims protect its
         # VLANs here). Guarded on a non-empty union across parsed configs.
         db.save_vlans(conn, source=NAME, rows=vlans or None)
-        said = "; ".join(parsed) if parsed else "no parseable configs"
-        good = sum(1 for n in nodes
-                   if ((n.get("last") or {}).get("status") or n.get("status")) == "success")
-        if not parsed and not unread_why and good:      # nothing went wrong
+        statuses = [(n.get("last") or {}).get("status") or n.get("status") for n in nodes]
+        good = statuses.count("success")
+        # a backup without VLANs from a node that never had any isn't a fault
+        plain = {n for n, (w, _) in unread_why.items() if w == UNREAD_NO_VLANS and n not in kept}
+        faults = sorted((n, w) for n, (w, _) in unread_why.items() if n not in plain)
+        if parsed:
+            said = "; ".join(parsed)
+        elif good and not faults:
             said = f"{counted(good, 'config')} backed up, with no VLANs that patchbay reads"
-        if unread_why:
-            items = [f"{n} ({UNREAD_SHORT[w]})" for n, (w, _) in sorted(unread_why.items())]
+        elif statuses and all(s in (None, "never") for s in statuses):
+            said = "no backup since the config backup engine started"
+        else:
+            said = "no VLANs read"
+        if parsed and plain:
+            said += "; no VLANs that patchbay reads in: " + ", ".join(sorted(plain))
+        if faults:
+            items = [f"{n} ({UNREAD_SHORT[w]})" for n, w in faults]
             said += "; unreadable: " + ", ".join(items[:5]) + (
                 f" and {len(items) - 5} more" if len(items) > 5 else "")
         return said
