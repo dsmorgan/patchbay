@@ -52,6 +52,7 @@ patchbay doesn't read gateways yet.
 
 - If LibreNMS also reads a switch, each port keeps LibreNMS's name, and its Omada label becomes the
   description. Without LibreNMS, the label is the port's name.
+- Give a switch the same name in LibreNMS and in Omada. Otherwise it shows as two devices.
 - An unmanaged switch that the controller detects shows under a 32-character ID, because the
   controller gives no name for it.
 - While a device is offline, patchbay keeps its last config and VLANs.

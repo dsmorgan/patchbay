@@ -681,9 +681,8 @@ def _switch_port_names(ports: list[dict],
     out: dict[int, str] = {}
     for pnum, label in labels.items():
         chosen = f"Port{pnum}" if counts[label.casefold()] > 1 else label
-        found = fold.get(chosen.casefold())
-        if found is None and len(by_number.get(pnum, [])) == 1:
-            found = by_number[pnum][0]
+        numbered = by_number.get(pnum, [])
+        found = numbered[0] if len(numbered) == 1 else fold.get(chosen.casefold())
         out[pnum] = found or chosen
     return out
 
@@ -1555,10 +1554,8 @@ class OmadaCollector:
 
             # AP port_vlans rows (localVlanId -> native/untag/tag ports)
             port_vlans = fetched.get("port_vlans")
-            if not live or (port_vlans == [] and conn.execute(
-                    "SELECT 1 FROM port_vlans WHERE source = ? AND device IN (?, ?)",
-                    (NAME, dev_name, canonical_name(dev_name))).fetchone()):
-                port_vlans = FAILED     # offline, or listed without its ports
+            if not live:
+                port_vlans = FAILED     # offline: what it says now is no change
             if not isinstance(port_vlans, list):
                 failed_port_vlans.update((dev_name, canonical_name(dev_name)))
                 if port_vlans is FAILED:
@@ -1890,6 +1887,9 @@ class OmadaCollector:
         parts.append(f"{n_ports} ports, {n_clients} clients, {len(fdb_rows)} fdb")
         if new_revs:
             parts.append(f"{new_revs} new config revision{'s' if new_revs != 1 else ''}")
+        if failed_config_devices:
+            n = len(failed_config_devices)
+            notes.append(f"kept the last config of {n} device{'s' if n != 1 else ''}")
         if notes:
             parts.append("; ".join(notes))
         return ", ".join(parts)

@@ -1044,8 +1044,7 @@ def _offline() -> dict:
 
 
 @pytest.mark.parametrize("answers", [
-    lambda: {"/switches/ports/overview": _ok({"totalRows": 0, "data": []}),
-             "/port-vlans": _ok({"totalRows": 0, "data": []})},
+    lambda: {"/switches/ports/overview": _ok({"totalRows": 0, "data": []})},
     _offline], ids=["no ports", "offline"])
 def test_omada_a_device_without_ports_or_offline_stores_no_config(
         answers, conn, clean_env, monkeypatch):
@@ -1053,11 +1052,31 @@ def test_omada_a_device_without_ports_or_offline_stores_no_config(
     revisions, vlans = _revisions(conn), _vlans(conn)
     monkeypatch.setattr(_FakeClient, "answers", answers())
     for _ in range(2):
-        _collect(conn, clean_env, monkeypatch)
+        assert "kept the last config of" in _collect(conn, clean_env, monkeypatch)
         assert _revisions(conn) == revisions and _vlans(conn) == vlans
     monkeypatch.setattr(_FakeClient, "answers", {})
     _collect(conn, clean_env, monkeypatch)
     assert _revisions(conn) == revisions and _vlans(conn) == vlans
+
+
+def test_omada_an_online_ap_without_port_vlans_clears_them_and_keeps_its_history(
+        conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    ap = {v for v in _vlans(conn) if "ap" in str(v[0])}
+    revisions = _revisions(conn)
+    assert ap
+    monkeypatch.setattr(_FakeClient, "answers",
+                        {"/port-vlans": _ok({"totalRows": 0, "data": []})})
+    for _ in range(2):
+        _collect(conn, clean_env, monkeypatch)
+        assert not ap & _vlans(conn)
+        assert len(_revisions(conn)) == len(revisions) + 1
+
+
+def test_omada_a_label_that_names_another_port_doesnt_move_the_port():
+    ports = [{"port": 1, "portName": "port2"}, {"port": 2, "portName": "X"}]
+    assert omada._switch_port_names(ports, {"port1": None, "port2": None}) == {
+        1: "port1", 2: "port2"}
 
 
 def test_omada_a_cable_that_only_the_site_topology_has_stays_fresh(
