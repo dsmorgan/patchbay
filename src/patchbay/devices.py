@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import logging
 import re
 import sqlite3
@@ -43,11 +44,13 @@ from .device_rename import gave_nothing
 from .dns_fallback import name_key
 from .stack_health import BUSY_KEY, FIRST_POLL_GRACE, LIST_LAG_S
 from .vault import KeyProblem, Vault
+from .words import counted
 
 API = "/api/v0/devices"
 # the engine checks ping and SNMP before it answers an add
 TIMEOUT_S = 90
-# a device that the engine refused isn't sent again for an hour
+# a device that the engine refused isn't sent again for an hour, except by a
+# poll that a person started
 RETRY_S = 3600
 # app_state: the restore step's last refusal of each device, by name
 STATE_KEY = "devices_restore"
@@ -620,6 +623,12 @@ SYSTEM = ("os", "hardware")
 NOTHING = "nothing"     # beside them in mark's `found`: gave_nothing
 
 
+def _after(entry: Mapping[str, Any], then: float) -> bool:
+    """Whether what the restore step recorded is from `then` or later."""
+    at = entry.get("at")
+    return isinstance(at, (int, float)) and at >= then
+
+
 def just_added(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
     """The devices that Settings added since the last poll read the engine's
     list, with what the engine found (SYSTEM), by name (#683)."""
@@ -630,7 +639,7 @@ def just_added(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
         done, found = entry.get("done"), entry.get("found")
         if (isinstance(found, dict) and isinstance(done, (int, float)) and now - done < RETRY_S
                 and (newest is None or newest < done + LIST_LAG_S)
-                and refused.get(name, {}).get("at", 0) < done):
+                and not _after(refused.get(name, {}), done)):
             out[name_key(name)] = {k: str(found[k]) for k in (*SYSTEM, NOTHING) if found.get(k)}
     return out
 
@@ -660,12 +669,22 @@ def _busy(entry: Mapping[str, Any] | None, since: float, now: float) -> bool:
     return isinstance(at, (int, float)) and now - at < 2 * TIMEOUT_S + 60
 
 
+def _retry_in(entry: Mapping[str, Any] | None, now: float) -> int | None:
+    """In how many minutes the poller sends a refused device again; None when
+    its next poll does, as for a record without a time that it can use."""
+    at = (entry or {}).get("at")
+    if not isinstance(at, (int, float)) or not 0 <= now - at < RETRY_S:
+        return None
+    return math.ceil((at + RETRY_S - now) / 60)
+
+
 def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str],
-                 since: float) -> list[str]:
+                 since: float, asked: bool = False) -> list[str]:
     """Add again each device on Settings that the managed engine lacks, from
     the device list that this poll stored at or after `since`. The poll runs
     it with no transaction open, after LibreNMS's collection landed: it waits
-    on the engine. A device that the engine refused waits RETRY_S. Commits
+    on the engine. A device that the engine refused waits RETRY_S, unless a
+    person started the poll (`asked`). Commits
     what it records, and returns the poll's lines."""
     if not managed(settings):
         return []
@@ -690,7 +709,7 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
     missing = [d for d in missing if not _busy(busy.get(d["name"]), since, now)
                and d["snmp"] != held and d["name"] not in (
                    moving, halfway.get("old"), halfway.get("new"))]
-    added, waiting, lines = [], 0, settled
+    added, waiting, lines = [], [], settled
     paused = {d["name"] for d in stored.doc.get("devices", ()) if d.get("polling") == "paused"}
     unpaused = {k: v for k, v in _refusals(conn, PAUSE_KEY).items() if k in paused}
 
@@ -717,9 +736,9 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
         else:
             pause(name)
     for d in missing:
-        last = refused.get(d["name"])
-        if last and isinstance(last.get("at"), (int, float)) and now - last["at"] < RETRY_S:
-            waiting += 1
+        left = None if asked else _retry_in(refused.get(d["name"]), now)
+        if left is not None:
+            waiting.append(left)
             continue
         try:
             secret = store.snmp_secret(vault, stored, d["snmp"])
@@ -730,7 +749,8 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
             why = str(e) if not isinstance(e, KeyError) else "its SNMP credential is gone"
             refused[d["name"]] = {"at": now, "why": why}
             lines.append(f"[warn] devices: couldn't add {d['name']} to the monitoring engine "
-                         f"again: {why}")
+                         f"again: {why} (next try in about {RETRY_S // 60} minutes, or when "
+                         "you poll from Ops)")
             if isinstance(e, EngineError) and e.status is None and "didn't answer" in why:
                 break       # the rest would wait out the same timeout
             continue
@@ -750,8 +770,9 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
         lines.insert(0, f"[ok]   devices: added {len(added)} that the monitoring engine "
                         f"lacked: {', '.join(added)}")
     if waiting:
-        lines.append(f"[ok]   devices: {waiting} the monitoring engine refused wait an hour "
-                     "before the next try (see Settings)")
+        lines.append(f"[ok]   devices: not sent again yet: {len(waiting)} that the monitoring "
+                     f"engine refused. Next try in about {counted(min(waiting), 'minute')}, or "
+                     "when you poll from Ops (see Settings)")
     return lines
 
 
@@ -894,7 +915,10 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         elif mine is not None:
             engine = " · ".join(("added", *(mine[k] for k in SYSTEM if k in mine)))
         elif d["name"] in refused:
-            engine = f"not there: {refused[d['name']].get('why', '')}"
+            left = _retry_in(refused[d["name"]], now)
+            when = "at the next poll" if left is None else f"in about {counted(left, 'minute')}"
+            engine = (f"not there: {refused[d['name']].get('why', '')} · next try {when}, "
+                      "or when you poll from Ops")
         elif unchecked:
             late = True         # shown with a chip, and not counted as missing
             engine = "not checked yet: patchbay asks the monitoring engine at the next poll"

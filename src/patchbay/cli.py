@@ -144,7 +144,8 @@ def cmd_poll(args: argparse.Namespace) -> int:
         cycle = poll.run_cycle(conn, settings, collectors, report,
                                configured=list(available(settings)),
                                full=not args.source, service=service,
-                               limit=poll.SOURCE_LIMIT)      # not in the web app's process
+                               limit=poll.SOURCE_LIMIT,      # not in the web app's process
+                               asked=service != settings_store.POLLER)
         if not cycle.ran:
             return 1
         rc = 0 if cycle.ok else 1

@@ -5788,7 +5788,7 @@ def _run_poll(source: str | None = None) -> list[str]:
         # the same cycle `patchbay poll` runs (#206)
         cycle = poll.run_cycle(conn, settings, collectors, report,
                                configured=list(available(settings)),
-                               full=not source, service=settings_store.WEB)
+                               full=not source, service=settings_store.WEB, asked=True)
     finally:
         try:
             heartbeat.close()

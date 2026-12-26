@@ -4,6 +4,7 @@ nothing here reaches a network, and every name, address, and secret is
 invented. The secrets are canaries: no page, history line, export, or log
 may hold them."""
 
+import contextlib
 import json
 import logging
 import os
@@ -14,7 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import attention, auth, cli, db, devices, login_view, managed, poll, settings_store as store
+from patchbay import attention, auth, cli, db, devices, login_view, managed, poll, settings_store as store, web
 from patchbay.config import environment, load_settings
 
 SAME = {"Origin": "http://testserver"}
@@ -595,7 +596,51 @@ def test_a_device_that_the_engine_refuses_waits_an_hour(engine, signed_in, clean
     sent = len(engine.seen)
     lines = run_poll()
     assert len(engine.seen) == sent
-    assert any("wait an hour" in ln for ln in lines)
+    assert any("Next try in about 60 minutes, or when you poll from Ops" in ln for ln in lines)
+    assert "next try in about 60 minutes, or when you poll from Ops" in page
+
+
+@pytest.mark.parametrize("how", ["button", "engine button", "command", "poller"])
+def test_a_poll_that_a_person_starts_tries_a_refused_device_at_once(
+        engine, signed_in, clean_env, monkeypatch, how):
+    """#777: only the poller's own polls wait out the hour."""
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    engine.devices.clear()
+    engine.refuse = (400, "no answer")
+    run_poll()
+    engine.refuse = None
+    monkeypatch.setattr("patchbay.collectors.available",
+                        lambda settings: {"librenms": FakeLibreNMS(ENGINE[0])})
+    monkeypatch.setattr(cli, "available",
+                        lambda settings: {"librenms": FakeLibreNMS(ENGINE[0])})
+    posts = len(engine.posts())
+    if how.endswith("button"):
+        source = "?source=librenms" if how == "engine button" else ""
+        assert signed_in.post("/ops/poll" + source, headers=SAME).status_code == 200
+    else:
+        cli.main(["poll"] + (["--service", "poller"] if how == "poller" else []))
+    assert len(engine.posts()) == posts + (how != "poller")
+
+
+@pytest.mark.parametrize("at", [None, "soon", 2 ** 40])
+def test_a_refusal_without_a_usable_time_is_tried_at_the_next_poll(
+        engine, signed_in, clean_env, at):
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    engine.devices.clear()
+    with contextlib.closing(web._conn()) as conn:
+        db.set_state(conn, devices.STATE_KEY,
+                      json.dumps({"sw1.example.net": {"at": at, "why": "no answer"}}))
+        db.set_state(conn, devices.BUSY_KEY, "{}")     # the add above is long past
+        conn.commit()
+    assert "next try at the next poll" in signed_in.get("/settings/devices").text
+    run_poll()
+    assert "sw1.example.net" in engine.devices
 
 
 def test_no_restore_toward_an_engine_you_run_yourself(engine, signed_in, clean_env):

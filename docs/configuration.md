@@ -1174,7 +1174,9 @@ then outlives the engine: a new host gets its devices back from a backup.
   [role that you chose](#device-roles), if it has them.
 - **Restore:** at each poll, patchbay adds again each device on its list that the
   engine lacks, as on a new host after a restore. A device that the engine refuses
-  waits an hour before the next try, and **Settings** shows the engine's answer.
+  waits an hour before the poller's next try, and **Settings** shows the engine's answer
+  and when that is. To try at once, poll from **Ops** (all sources or LibreNMS) or run
+  `patchbay poll`.
   A device whose polling is paused comes back paused.
 - **Config backup:** the add form, and **Edit** on a device's row, pick the device's
   config backup login and its Oxidized model. A saved login takes no password (#746):
