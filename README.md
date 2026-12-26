@@ -41,26 +41,26 @@ your first devices.
 
 ## Find your task
 
-Each link goes to the steps.
+These are the most common tasks. [The index](docs/README.md) lists every page.
 
 | To do this | Read |
 |---|---|
-| Install with Docker Compose | [Quick start](docs/deployment.md#quick-start) |
+| Install with Docker Compose | [Install patchbay](docs/install.md) |
 | Install with Podman | [Run patchbay with Podman](docs/podman.md) |
-| Use a LibreNMS and Oxidized that you already run | [Set up with your own engines](docs/deployment.md#set-up-with-your-own-engines) |
-| Back up and restore (the database and its key file) | [Back up and restore](docs/deployment.md#back-up-and-restore) |
-| Upgrade | [Upgrade](docs/deployment.md#upgrade) |
-| Stop or remove it | [Tearing down](docs/deployment.md#tearing-down) |
-| Add a source, such as a firewall or hypervisor | [Data sources](docs/configuration.md#data-sources) |
-| Add devices | [Devices](docs/configuration.md#devices) |
-| Add cables and other facts that nothing can discover | [Operator declarations](docs/configuration.md#operator-declarations) |
-| Get alerts | [Notifications](docs/deployment.md#notifications) |
-| Use HTTPS or a reverse proxy | [Use HTTPS or a reverse proxy](docs/deployment.md#use-https-or-a-reverse-proxy) |
-| Reset a forgotten password | [Reset a lost password](docs/deployment.md#reset-a-lost-password) |
-| Connect an AI assistant over MCP | [MCP endpoint](docs/configuration.md#mcp-endpoint) |
-| Install a plugin | [Install a plugin](docs/deployment.md#install-a-plugin) |
+| Use a LibreNMS and Oxidized that you already run | [Use your own LibreNMS and Oxidized](docs/own-engines.md) |
+| Back up and restore (the database and its key file) | [Back up and restore](docs/backup.md) |
+| Upgrade | [Upgrade](docs/upgrade.md) |
+| Stop or remove it | [Stop or remove patchbay](docs/stack.md#stop-or-remove-patchbay) |
+| Add a source, such as a firewall or hypervisor | [Data sources](docs/sources.md) |
+| Add devices | [Devices](docs/devices.md) |
+| Add cables and other facts that nothing can discover | [Cables and other facts you add](docs/declarations.md) |
+| Get alerts | [Alerts and notifications](docs/alerts.md) |
+| Use HTTPS or a reverse proxy | [Use HTTPS or a reverse proxy](docs/https.md) |
+| Reset a forgotten password | [Reset a lost password](docs/sign-in.md#reset-a-lost-password) |
+| Connect an AI assistant over MCP | [Connect an AI assistant (MCP)](docs/mcp.md) |
+| Install a plugin | [Install a plugin](docs/plugins.md) |
 | Write a plugin | [Starter plugin](examples/starter-plugin/) and [Writing a collector](docs/collectors.md) |
-| Fix something that's wrong | [Troubleshoot](docs/deployment.md#troubleshoot) |
+| Fix something that's wrong | [Troubleshoot](docs/troubleshoot.md) |
 
 ## What it does
 
@@ -69,9 +69,9 @@ hypervisor, and a few unmanaged switches, and no single tool shows how they
 connect. patchbay puts them in one picture:
 
 - **Topology map:** what's plugged into which port, from LLDP and CDP
-  neighbors, MAC tables, hypervisor hints, and what you add yourself. Each link
-  shows who reported it and whether it's inferred. Views show VLANs and load,
-  and you can drag devices into place.
+  neighbors, MAC tables, hypervisor hints, and [what you add
+  yourself](docs/declarations.md). Each link shows who reported it and whether
+  it's inferred. Views show VLANs and load, and you can drag devices into place.
 - **Routed map:** which networks exist, who routes each one, which hosts are in
   several, and where the default route and VPN tunnels leave.
 - **Health:** what's up or down, device pages with LibreNMS graphs, and spare
@@ -86,13 +86,6 @@ connect. patchbay puts them in one picture:
   traffic graphs, and redacted configs, which opens with the network down.
 - **Plugins:** another source is a separate package, with no core edits.
 
-### Operator declarations
-
-Some facts no protocol reports, such as a cable to a powered-off server or your
-internet provider. You add them on **Settings**, and patchbay checks them
-against the network on each poll. See
-[Operator declarations](docs/configuration.md#operator-declarations).
-
 ## What it reads and what's tested
 
 LibreNMS and Oxidized do the SNMP polling and config backup. patchbay reads
@@ -102,7 +95,7 @@ correlates them. [The architecture](docs/architecture.md) describes how.
 Any switch, router, firewall, or access point that LibreNMS monitors shows on
 the Overview and the maps, and raises an alert when it goes down, whatever its
 make: Cisco, HP ProCurve, Aruba, Juniper, MikroTik, UniFi, and the rest.
-If LibreNMS doesn't recognize one, [choose its role](docs/configuration.md#device-roles).
+If LibreNMS doesn't recognize one, [choose its role](docs/devices.md#choose-a-devices-role).
 The table lists what the reference deployment runs, and has been tested on:
 
 | Component | Live data via | Config backup |
@@ -110,7 +103,7 @@ The table lists what the reference deployment runs, and has been tested on:
 | Netgear M4300 series | SNMPv3 + LLDP (LibreNMS) | Oxidized (SSH) |
 | Brocade/Ruckus ICX (FastIron) | SNMPv3 + LLDP (LibreNMS) | Oxidized (SSH, legacy KEX) |
 | OPNsense | SNMP + REST API | `config.xml` over the API, secrets redacted |
-| UniFi switches, APs, and gateways | Network app API: self-hosted, or on a UniFi OS console ([not tested on a real console or gateway yet](docs/configuration.md#unifi-controllers)) | controller autobackup |
+| UniFi switches, APs, and gateways | Network app API: self-hosted, or on a UniFi OS console ([not tested on a real console or gateway yet](docs/unifi.md)) | controller autobackup |
 | VMware vSphere / ESXi 7 | pyVmomi | n/a |
 | Unmanaged switches | inferred from MAC tables | n/a |
 | phpIPAM | REST API | n/a |
@@ -119,7 +112,7 @@ Two things need more than LibreNMS. Per-port VLANs come from the config
 backups, which patchbay reads for the two switch families above. A firewall's
 gateways, tunnels, and routes come from its own API. pfSense isn't in the
 table, because the reference deployment doesn't run it. patchbay reads it
-through [its REST API package](docs/configuration.md#pfsense-rest-api-package),
+through [its REST API package](docs/pfsense.md),
 except for its routes.
 
 ## What it never does
@@ -133,7 +126,7 @@ writes in these places only:
   the devices, their credentials, and their settings.
 - A LibreNMS that you run yourself, in two ways: a rediscovery that you request
   on **Ops**, and an IP override that
-  [pins each device to its DNS address](docs/deployment.md#keep-monitoring-through-a-dns-outage),
+  [pins each device to its DNS address](docs/dns-outage.md),
   so that monitoring survives a DNS outage. Pinning is on by default. To turn it
   off, set it to **Off** on **Settings**.
 
@@ -177,8 +170,8 @@ uv run patchbay web                           # dashboard on :8080
 
 Every variable in `.env` is optional. A checkout runs only what you start, so
 **nothing polls again until you schedule `patchbay poll`** with cron, systemd,
-or launchd, or run `patchbay poller`. See the
-[configuration reference](docs/configuration.md).
+or launchd, or run `patchbay poller`. See
+[Environment variables](docs/environment.md).
 
 ## Roadmap
 
@@ -190,7 +183,7 @@ work. After 1.0, the plan is for native config backup and native SNMP collection
 to replace the engines.
 
 For the earlier phases and their status, see the
-[phased roadmap](docs/architecture.md#phased-roadmap).
+[phased roadmap](https://github.com/dsmorgan/patchbay/blob/v0.52.0/docs/architecture.md#phased-roadmap).
 
 ## License and credits
 

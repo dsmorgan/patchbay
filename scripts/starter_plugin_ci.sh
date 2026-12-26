@@ -119,11 +119,11 @@ if [ "$engine" = docker ]; then
     # patchbay alone, with the guide's own override lines, and the wheels as
     # plugins/ beside it, as the README says
     cp "$here/compose.app.yaml" "$work/compose.yaml"
-    awk '/^### Install a plugin$/ { in_part = 1 } in_part && /^ *```yaml$/ { grab = 1; match($0, /^ */); cut = RLENGTH; next }
+    awk '/^## Install it$/ { in_part = 1 } in_part && /^ *```yaml$/ { grab = 1; match($0, /^ */); cut = RLENGTH; next }
          grab && /^ *```$/ { exit } grab { print substr($0, cut + 1) }' \
-        "$here/docs/deployment.md" > "$work/compose.override.yaml"
+        "$here/docs/plugins.md" > "$work/compose.override.yaml"
     grep -q './plugins:/plugins:ro' "$work/compose.override.yaml" \
-        || fail "no plugins mount under Install a plugin in docs/deployment.md"
+        || fail "no plugins mount under Install it in docs/plugins.md"
     compose up -d
 else
     # plain containers in place of the units, with the same mount the Podman

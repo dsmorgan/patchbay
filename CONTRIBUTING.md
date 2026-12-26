@@ -45,10 +45,10 @@ If you add or change a dependency in `pyproject.toml`, run `uv lock` and commit
 `uv.lock` with it. The container build installs with `--locked` and refuses a
 stale lock.
 
-For background, read [docs/architecture.md](docs/architecture.md) for the spec
-and roadmap, [docs/pluggability.md](docs/pluggability.md) for the component
-model, and [AGENTS.md](AGENTS.md) for the invariants the code relies on — worth
-reading even if you're not an AI.
+For background, read [docs/architecture.md](docs/architecture.md) for the parts
+and how patchbay works out the network, [docs/dev/in-tree.md](docs/dev/in-tree.md)
+for vendor quirks and config parsers, and [AGENTS.md](AGENTS.md) for the
+invariants the code relies on, which is worth reading even if you're not an AI.
 
 ### Testing degradation, and the bug class it catches
 

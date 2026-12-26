@@ -60,11 +60,11 @@ HINTS = {
     "vsphere": "A vCenter or an ESXi host. A read-only account is enough.",
 }
 # the words of a hint that link to the docs, and where to
-_DOCS = "https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md"
 HINT_LINKS = {
     "opnsense": ("the privileges that patchbay reads with",
-                 f"{_DOCS}#opnsense-api-user-privileges"),
-    "pfsense": ("pfSense REST API package", f"{_DOCS}#pfsense-rest-api-package"),
+                 "https://github.com/dsmorgan/patchbay/blob/main/docs/opnsense.md#privileges"),
+    "pfsense": ("pfSense REST API package",
+                "https://github.com/dsmorgan/patchbay/blob/main/docs/pfsense.md#before-you-start"),
 }
 URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
 SETUP_SOURCE = "unifi"     # the source that setup has a screen for (#687)

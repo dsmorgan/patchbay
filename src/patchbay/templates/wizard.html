@@ -145,7 +145,7 @@ here, and everything on these screens is on Settings too.</p>
   <p class="help">To back up the config, give patchbay a read-only login on the device. patchbay encrypts the
     password and never shows it again. The engine trusts the first SSH host key that it sees, so do this from a
     network that you trust, with an account that can do nothing else
-    (<a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#ssh-host-keys">SSH host keys</a>).</p>
+    (<a href="https://github.com/dsmorgan/patchbay/blob/main/docs/config-backup.md#ssh-host-keys">SSH host keys</a>).</p>
   {% endif %}
   {# a model that may be wrong, corrected here (#677): the save keeps the login, and takes no password #}
   {% set slow = stands | rejectattr("bad") | selectattr("why") | list %}

@@ -100,7 +100,7 @@ To test against one release, add `@v` and its version to the address, such as
 ## Install it with Docker
 
 You need patchbay [installed with
-Compose](https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md), with
+Compose](https://github.com/dsmorgan/patchbay/blob/main/docs/install.md), with
 sign-in on, at 0.53.0 or later. Run the `docker compose` commands below in the
 folder with `compose.yaml`.
 
@@ -118,7 +118,7 @@ folder with `compose.yaml`.
    the wheel of any dependency that patchbay doesn't ship). For the made-up
    controller, copy `made_up_server.py` there too.
 1. Add the `compose.override.yaml` lines from [Install a
-   plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md#install-a-plugin).
+   plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/plugins.md#install-it).
 1. Start it; the image installs the wheels offline at startup:
 
    ```sh

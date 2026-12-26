@@ -27,7 +27,7 @@ name: Stack test
 #   - a manual run: `gh workflow run stack-test.yml --ref <branch>`.
 #
 # A release tag doesn't run it (#740): the tag names a commit that the push to
-# main already tested. AGENTS.md's release steps say how to check that run.
+# main already tested. docs/dev/releasing.md says how to check that run.
 on:
   pull_request:
     branches: [main]

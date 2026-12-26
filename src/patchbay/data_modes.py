@@ -160,5 +160,4 @@ def tighten_at_start(env) -> None:
         path, why = failed[0]
         more = f" and {len(failed) - 1} more" if len(failed) > 1 else ""
         print(f"[warn] couldn't set owner-only modes on {path}{more}: {why}. "
-              "patchbay starts anyway; see \"Container user and upgrading\" in "
-              "docs/deployment.md", file=sys.stderr, flush=True)
+              "patchbay starts anyway; see \"Fix a permission error\" in docs/files.md", file=sys.stderr, flush=True)

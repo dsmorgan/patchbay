@@ -1,6 +1,6 @@
 # ADR-0007 — Managed engines, and what patchbay may write to
 
-*Status: accepted (2026-12-12) · Issue: [#349](https://github.com/dsmorgan/patchbay/issues/349) · Plan: [install and lifecycle](../plan/install-lifecycle.md), decision 1*
+*Status: accepted (2026-12-12) · Issue: [#349](https://github.com/dsmorgan/patchbay/issues/349) · Plan: [install and lifecycle](https://github.com/dsmorgan/patchbay/blob/v0.52.0/docs/plan/install-lifecycle.md), decision 1*
 
 ## Context
 

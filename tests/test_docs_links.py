@@ -1,8 +1,9 @@
-"""Links into the docs: a moved or renamed heading must not leave one behind.
+"""Links into the docs: a moved or renamed heading must not leave one behind,
+and no page grows too long (#776).
 
 Offline. Checks relative links in the Markdown files, the links to main's files
 that the code and the stack files carry, and the anchors that released images
-link to."""
+link to, and the sections that a message names."""
 
 import posixpath
 import re
@@ -17,12 +18,17 @@ ROOT = Path(__file__).parent.parent
 # heading with one line that links to the new place. Never remove one. A test
 # fails when src/ links to an anchor that is not here.
 REQUIRED = {
+    # OLD: only these two files' headings are left, for 0.52.0 and earlier
     "docs/deployment.md": (
         "back-up-and-restore", "container-user-and-upgrading",
         "keep-monitoring-through-a-dns-outage", "quick-start", "restore",
         "restore-on-a-new-host-from-the-setup-page",
         # the starter plugin, which people copy
         "install-a-plugin",
+        # ADR-0006, and what .env.example, the config backup engine's log, and
+        # Ops tell people to look up
+        "what-the-engines-share-with-patchbay", "patchbays-env-file-dataenv",
+        "write-oxidizeds-files-by-hand", "upgrade",
     ),
     "docs/configuration.md": (
         "config-history", "devices", "librenms-discard-rates",
@@ -30,7 +36,22 @@ REQUIRED = {
         "poll-interval",
         "scheduled-backups", "sign-in-lifetime", "snapshot-retention",
         "snapshots", "ssh-host-keys", "the-settings-file", "update-check",
+        "rename-a-device",      # an import's error names it
     ),
+    "docs/backup.md": ("change-the-daily-backup", "move-to-a-new-host"),
+    "docs/config-backup.md": ("config-history", "ssh-host-keys"),
+    "docs/dns-outage.md": ("pin-modes",),
+    "docs/install.md": ("install-with-docker-compose",),
+    "docs/opnsense.md": ("dhcp-leases", "privileges"),
+    "docs/pfsense.md": ("before-you-start",),
+    "docs/plugins.md": ("install-it",),     # the starter plugin
+    "docs/settings.md": ("choose-how-often-patchbay-polls", "other-polling-options"),
+    "docs/sign-in.md": ("set-how-long-a-sign-in-lasts",),
+    "docs/snapshots.md": (
+        "copy-snapshots-off-the-host", "retention", "take-a-snapshot",
+        "take-a-snapshot-on-a-critical-alert",
+    ),
+    "docs/upgrade.md": ("know-when-a-new-release-is-out", "upgrade-patchbay"),
     "docs/podman.md": ("upgrade", "install-a-plugin"),
     "docs/collectors.md": (  # the starter plugin
         "declare-your-settings", "names-you-cant-use",
@@ -38,11 +59,12 @@ REQUIRED = {
     ),
 }
 
-# Released changelog sections are frozen, and what these linked to is gone since.
-CHANGELOG_GONE = {
-    "docs/migration.md",
-    "docs/deployment.md#7-verify-snapshot-delivery",
-    "docs/deployment.md#8-notifications",
+# The guides that the short pages replaced: a list of links, and nothing new
+# links to them.
+OLD = ("docs/configuration.md", "docs/deployment.md")
+MAX_WORDS = 1800        # a page, as `wc -w` counts
+LONG = {
+    "docs/changelog-archive.md": "the notes of old releases, which don't change",
 }
 
 SOURCE_DIRS = ("src/", "examples/", "scripts/", "quadlet/", "images/", "stack/")
@@ -61,6 +83,9 @@ MAIN_LINK = re.compile(re.escape(MAIN) + r"([\w./-]*)(#[\w-]+|\{\{[^}]*\}\}|[#{$
 SET_BASE = re.compile(r'{%-?\s*set\s+(\w+)\s*=\s*"https://' + re.escape(MAIN) + r'([\w./-]+)"')
 USE_BASE = re.compile(r"{{\s*(\w+)\s*}}#([\w-]+)")
 SETTING_DOCS = re.compile(r"""\bdocs=(["'])(.+?)\1""")  # "More in the docs"
+# "Heading" in docs/page.md, or docs/page.md ("Heading"), in a comment or message
+NAMED = re.compile(r'''\\?"([^"\\]+)\\?"\s+in\s+(docs/[\w./-]+\.md)'''
+                   r'''|(docs/[\w./-]+\.md)\s+\("([^"]+)"\)''')
 BARE = re.compile(r"(?<![\w/])(docs/[\w./-]+\.md#[\w-]+)")  # in a comment or message
 
 
@@ -159,6 +184,13 @@ def app_links(repo, name):
             yield number, m[0], "docs/" + path, anchor
 
 
+def named(text):
+    """(path, heading) for each section that a comment or a message names,
+    also over a line break in a comment."""
+    for m in NAMED.finditer(re.sub(r"\n[ \t]*#?[ \t]*", " ", text)):
+        yield (m[2], m[1]) if m[2] else (m[3], m[4])
+
+
 def scanned(name):
     return name.endswith(".md") or (
         (name.startswith(SOURCE_DIRS) or name in SOURCE_FILES)
@@ -207,17 +239,11 @@ def repo():
 
 
 def test_links_resolve(repo):
-    released = next(n for n, line in prose(repo["CHANGELOG.md"])
-                    if re.match(r"## \[?\d", line))
-    bad, used = [], set()
-    for name, number, target, why in broken(repo):
-        if name == "CHANGELOG.md" and number > released \
-                and target in CHANGELOG_GONE:
-            used.add(target)
-        else:
-            bad.append(f"{name}:{number}: {target}: {why}")
+    """docs/changelog-archive.md links to the docs at each release's own tag, so
+    a later move breaks nothing there."""
+    bad = [f"{name}:{number}: {target}: {why}"
+           for name, number, target, why in broken(repo)]
     assert not bad, "\n".join(bad)
-    assert used == CHANGELOG_GONE, "remove from CHANGELOG_GONE, no longer needed"
 
 
 def test_anchors_that_released_images_link_to(repo):
@@ -232,13 +258,60 @@ def test_every_app_anchor_is_required(repo):
                      "links to it\n" + "\n".join(new))
 
 
+def test_a_section_that_a_message_names_exists(repo):
+    sections = [(name, path, heading) for name in sorted(repo)
+                if scanned(name) and not name.endswith(".md")
+                for path, heading in named(repo[name])]
+    assert {"src/patchbay/settings_store.py", "src/patchbay/data_modes.py", "docker-entrypoint.sh",
+            "images/monitor/setup.sh"} <= {name for name, _, _ in sections}
+    bad = [f'{name}: "{heading}" in {path}: {why}' for name, path, heading in sections
+           if (why := wrong(repo, path, slug(heading)))]
+    assert not bad, "\n".join(bad)
+
+
+def test_nothing_new_links_to_the_old_guides(repo):
+    """The changelog, the ADRs, and the archive are records, and keep theirs."""
+    bad = [f"{name}:{number}: {target}: link to the page that has it now"
+           for name in sorted(repo) if scanned(name)
+           and not name.startswith(("CHANGELOG", "docs/adr/", "docs/changelog-archive"))
+           for number, target, path, _ in links(repo, name) if path in OLD]
+    bad += [f"{name}:{number}: {path}: name the page that has it now"     # without a link
+            for name in sorted(repo) if name.startswith(SOURCE_DIRS) or name in SOURCE_FILES
+            for number, line in enumerate(repo[name].split("\n"), 1)
+            for path in OLD if path in line]
+    assert not bad, "\n".join(bad)
+
+
+@pytest.mark.parametrize("path", OLD)
+def test_the_old_guides_are_only_links(repo, path):
+    """Each heading that a release links to, with the way to its new place."""
+    intro, *sections = re.split(r"^## ", repo[path], flags=re.M)
+    assert {slug(s.split("\n")[0]) for s in sections} == set(REQUIRED[path])
+    for s in sections:
+        text = s.split("\n", 1)[1]
+        assert LINKS.search(text) and len(text.split()) < 40, s
+
+
+def test_no_user_page_is_too_long(repo):
+    """A page answers one question. Split a longer one, or shorten it (#776)."""
+    long = {name: n for name in repo if re.fullmatch(r"docs/[^/]+\.md", name)
+            and name not in LONG and (n := len(repo[name].split())) > MAX_WORDS}
+    assert not long, f"longer than {MAX_WORDS} words: {long}"
+
+
+def test_the_index_has_every_user_page(repo):
+    index = {path for _, _, path, _ in links(repo, "docs/README.md")}
+    pages = {name for name in repo if re.fullmatch(r"docs/[^/]+\.md", name)}
+    assert not pages - index - {"docs/README.md", *OLD}
+
+
 def test_the_app_links_are_found(repo):
     """Each way the app builds a link is still one this test reads."""
     found = {f"{path}#{a}" for name in repo if scanned(name)
              for _, _, path, a in links(repo, name)}
-    for link in ("docs/configuration.md#devices",      # written out
-                 "docs/deployment.md#restore",         # {{ docs }}#...
-                 "docs/configuration.md#poll-interval",  # docs="..."
+    for link in ("docs/config-backup.md#ssh-host-keys",  # written out
+                 "docs/backup.md#move-to-a-new-host",    # {{ docs }}#...
+                 "docs/settings.md#choose-how-often-patchbay-polls",  # docs="..."
                  "docs/podman.md#upgrade"):            # a constant
         assert link in found
 
@@ -277,3 +350,11 @@ def test_a_removed_required_anchor_is_caught():
     assert missing(repo, {"docs/guide.md": ("restore",)}) == []
     assert missing(repo, {"docs/guide.md": ("upgrade",), "docs/x.md": ("a",)}) == [
         "docs/guide.md#upgrade: no such heading", "docs/x.md#a: no such file"]
+
+
+def test_a_named_section_is_read():
+    text = ('print("see \\"Fix it\\" in docs/a.md")\n'
+            '# the formats are in docs/b.md ("Request and\n#   state files").\n'
+            'See "Run it" in docs/c.md.\n')
+    assert list(named(text)) == [("docs/a.md", "Fix it"), ("docs/b.md", "Request and state files"),
+                                 ("docs/c.md", "Run it")]

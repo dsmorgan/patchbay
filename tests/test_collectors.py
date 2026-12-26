@@ -36,9 +36,9 @@ _DOCS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _docs_privilege_rows() -> dict[str, str]:
-    """Privilege → need, from the table in docs/configuration.md."""
-    text = open(os.path.join(_DOCS, "configuration.md"), encoding="utf-8").read()
-    section = text.split("### OPNsense API user privileges", 1)[1].split("\n### ", 1)[0]
+    """Privilege → need, from the table in docs/opnsense.md."""
+    text = open(os.path.join(_DOCS, "opnsense.md"), encoding="utf-8").read()
+    section = text.split("\n## Privileges", 1)[1].split("\n## ", 1)[0]
     rows = re.findall(r"^\| ([^|]+?) \| (Required|Optional|Recommended) \|", section, re.M)
     return dict(rows)
 
@@ -60,13 +60,13 @@ def test_opnsense_403_notes_name_the_privilege():
 
 
 def test_opnsense_privilege_docs_table_matches_the_hints():
-    """docs/configuration.md lists exactly the privileges the 403 hints
-    name, with the same need, so the two can't drift (#188)."""
+    """The docs list exactly the privileges the 403 hints name, with the
+    same need, so the two can't drift (#188)."""
     from patchbay.collectors.opnsense import PRIVILEGES, _forbidden_note, privilege_table
 
     docs = _docs_privilege_rows()
     assert docs == {p.name: p.need for p in PRIVILEGES}
-    text = open(os.path.join(_DOCS, "configuration.md"), encoding="utf-8").read()
+    text = open(os.path.join(_DOCS, "opnsense.md"), encoding="utf-8").read()
     assert privilege_table() in text, "regenerate the table with privilege_table()"
     for p in PRIVILEGES:
         for path in p.paths:

@@ -1,36 +1,34 @@
 # Run patchbay with Podman
 
-Each release attaches `patchbay-quadlet.tar.gz`: the whole stack (patchbay,
-its poller, and the monitoring and config backup engines) as Podman
-[Quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html)
-units. One unit, `patchbay`, starts, stops, and restarts the stack. If you run
-Docker, use the [quick start](deployment.md#quick-start) instead.
+Each release has a bundle of systemd units, `patchbay-quadlet.tar.gz`, that runs patchbay, LibreNMS, and
+Oxidized with Podman. One unit, `patchbay`, starts and stops all of them. With Docker, follow
+[Install patchbay](install.md) instead.
 
-CI (`podman-boot`) runs these commands rootless on Podman 4.9, except the
-drop-ins and the rootful install.
+The commands are for a rootless install, which runs as your own user. For one that runs as root, see
+[Rootful install](#rootful-install).
 
 ## Requirements
 
-- Podman 4.9 or later, with the netavark network backend (the units use
-  network aliases that the CNI backend lacks):
+- Podman 4.9 or later, with the netavark network backend:
 
   ```sh
   podman --version
   podman info --format '{{.Host.NetworkBackend}}'   # prints netavark
   ```
 
-- systemd, and (rootless) a subordinate ID range for your user:
-  `grep "^$USER:" /etc/subuid /etc/subgid`.
-- Keep Podman's default user namespace. Never set `UserNS=auto` in a unit or
-  drop-in: the units share volumes, and uid 10001 has to be the same user in
-  each.
+- systemd, and a range of subordinate IDs for your user: `grep "^$USER:" /etc/subuid /etc/subgid` prints
+  two lines.
+- Podman's default user namespace. Never set `UserNS=auto` in a unit, because the units share volumes.
 
 ## Install
 
-1. Keep your user's systemd manager running after you log out:
-   `loginctl enable-linger`.
+1. Keep the units running after you log out:
 
-1. Download the bundle, and extract it where Quadlet reads a user's units:
+   ```sh
+   loginctl enable-linger
+   ```
+
+1. Download the bundle, and extract it where Podman reads your units:
 
    ```sh
    mkdir -p ~/.config/containers/systemd
@@ -39,100 +37,69 @@ drop-ins and the rootful install.
    tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz
    ```
 
-1. Start the stack. The first start pulls the images, which can take several
-   minutes. A unit can restart a few times while the monitoring database
-   starts; that is expected.
+1. Start it. The first start downloads the images, which can take several minutes. A unit can restart a few
+   times while LibreNMS's database starts.
 
    ```sh
    systemctl --user daemon-reload
    systemctl --user start patchbay
    ```
 
-1. Read the setup code, then open `http://<this host>:8113/setup`, enter it,
-   and choose a password:
+1. Read the setup code in the log. Open `http://<this host>:8113/setup`, enter the code, and choose a
+   password:
 
    ```sh
    podman logs patchbay
    ```
 
-   After a restart, use `journalctl --user -u patchbay`. To set the password
-   from the host, or to reset a forgotten one, run:
+   After a restart, use `journalctl --user -u patchbay`.
 
-   ```sh
-   podman exec -it patchbay patchbay access set-password
-   ```
-
-1. The setup wizard ends with the key file. Copy it off the host (add `sudo`
-   for a rootful install), store it apart from your backups, and delete the
-   local copy:
-
-   ```sh
-   podman cp patchbay:/data/patchbay.key ./patchbay.key
-   chmod 600 patchbay.key
-   ```
-
-   `patchbay backup` leaves the key out, so without it a restore asks for
-   every credential again. See
-   [Back up the key file](deployment.md#back-up-the-key-file).
-
-1. If the page doesn't open from another machine, the host firewall blocks the
-   port (firewalld is on by default on Fedora and RHEL):
+1. If the page doesn't open from another machine, open the port in the firewall. With `ufw`, run
+   `sudo ufw allow 8113/tcp`. With firewalld, the default on Fedora and RHEL:
 
    ```sh
    sudo firewall-cmd --add-port=8113/tcp
    sudo firewall-cmd --runtime-to-permanent
    ```
 
-   With `ufw`, run `sudo ufw allow 8113/tcp`.
-
-Only the `patchbay` unit publishes a port. Unlike Compose, a crash of the
-`patchbay` container restarts the whole stack (every other unit is
-`PartOf=patchbay.service`). systemd stops each unit normally first, and the
-stack comes back by itself in about half a minute.
+1. [Finish the setup](setup.md). At the end, [copy the key file](backup.md#copy-the-key-file) off the host.
 
 ### Check health
 
+**Ops** shows the health of each engine. On the host:
+
 ```sh
 systemctl --user list-units 'patchbay*'
-podman ps
-podman healthcheck run patchbay    # prints nothing and exits 0 when healthy
-```
-
-**Ops** shows each engine's health. To read an engine's log:
-
-```sh
+podman healthcheck run patchbay    # prints nothing when healthy
+journalctl --user -u patchbay -u patchbay-poller -e
 journalctl --user -u patchbay-monitor -u patchbay-monitor-poller -e
 journalctl --user -u patchbay-config-backup -e
 ```
 
-To rotate the monitoring engine's database password, ask on **Ops**, then
-restart the engine with the command that it shows:
-
-```sh
-systemctl --user restart patchbay-monitor patchbay-monitor-poller
-```
+If the `patchbay` container crashes, systemd restarts every unit. They come back in about half a minute.
 
 ## Local changes
 
-A release replaces the units, so don't edit the extracted files, except the
-`Image=` line that [Go back](#go-back) sets. Override a unit instead:
+To set a variable, such as `TZ=America/New_York`, put it in `~/.config/patchbay/.env`, and run
+`systemctl --user restart patchbay`. The engines read that file too, so don't put a secret in it. Secrets go in `/data/.env`: see
+[Put a file in](files.md#put-a-file-in). Keys that belong to Compose, such as `PATCHBAY_PORT`, do nothing here.
 
-- **Podman 5.0 and later: a drop-in.** Create `patchbay.container.d/local.conf`
-  beside the unit, with only the keys you change:
+To change a unit, don't edit the extracted file, because an upgrade replaces it. Override it, and compare your
+override with the new unit after each upgrade:
+
+- **With Podman 5.0 or later, use a drop-in.** Create `patchbay.container.d/local.conf` beside the unit, with
+  only the keys that you change:
 
   ```ini
   [Service]
   TimeoutStartSec=900
   ```
 
-  An upgrade keeps the drop-in, so a drop-in that sets `Image=` pins that unit
-  to a release: update or remove it at each upgrade. A list key such as
-  `PublishPort=` adds to the unit's list, so change the port with a full copy.
+  A list key, such as `PublishPort=`, adds to the unit's list. So to change the port, use a full copy. If you
+  set `Image=`, the unit stays on that release: change or remove it at each upgrade.
 
-- **Podman 4.9: a full copy.** Quadlet uses the first file of a name that it
-  finds, and reads the user's directory before the system's directory for
-  users. Extract the bundle into the system's directory, and copy only the
-  units you change into the user's:
+- **With Podman 4.9, or to change a list key, use a full copy.** Extract the bundle into the system's folder,
+  and copy only the unit that you change into yours, which wins:
 
   ```sh
   uid=$(id -u)
@@ -144,30 +111,18 @@ A release replaces the units, so don't edit the extracted files, except the
   cp /etc/containers/systemd/users/$uid/patchbay.container ~/.config/containers/systemd/
   ```
 
-  Edit the copy, then `systemctl --user daemon-reload` and
-  `systemctl --user restart patchbay`. An upgrade leaves the copy alone, so
-  `diff` it against the new unit in the system's directory.
+  Edit the copy.
 
-A unit that you override stops following the release: check it after each
-upgrade.
+Then run `systemctl --user daemon-reload` and `systemctl --user restart patchbay`.
 
-`~/.config/patchbay/.env` is optional, and every unit except `patchbay-init`
-reads all of it (for example, `TZ=Europe/Berlin`). Set `TZ` here, not in a
-drop-in, so that `patchbay` and the poller use the same zone. Don't put a secret in it.
-The Compose file's other keys, such as `PATCHBAY_PORT`, do nothing here. The
-units create an empty `.env` and `init.env` on first start.
+## Install a plugin
 
-### Install a plugin
+> **A plugin is trusted code.** It can read everything that patchbay can, including every credential. Install only
+> a plugin whose author you trust.
 
-A plugin adds a data source that patchbay doesn't have. Read what it can
-access first: a plugin is trusted code, which can read everything that patchbay
-can, including every source's credential
-([Install a plugin](deployment.md#install-a-plugin)). The image installs a
-folder of wheels offline at startup, so no image of your own is needed.
+[Install a plugin](plugins.md) has the details. With Podman:
 
-1. Build the plugin's wheel with patchbay's image, into `~/patchbay-plugins`.
-   Run this with `my-plugin` replaced by the path to your plugin's folder or an
-   extracted GitHub archive:
+1. Build the plugin's wheel into `~/patchbay-plugins`. Replace `my-plugin` with the path to the plugin's folder:
 
    ```sh
    mkdir -p ~/patchbay-plugins
@@ -177,15 +132,8 @@ folder of wheels offline at startup, so no image of your own is needed.
      -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
    ```
 
-   Put any dependency wheels that patchbay doesn't ship in the same folder:
-   the install is offline, with no package index, no builds, and no `git`. A
-   plugin may depend on patchbay's own libraries, and on `patchbay` itself:
-   those packages are excluded and stay at the versions the image shipped
-   with. The folder may hold two versions of a wheel or wheels for more than
-   one architecture; uv picks the compatible one.
-
-1. Mount the folder read-only in `patchbay` and `patchbay-poller`; the other
-   units keep theirs. With Podman 5.0 and later, use a drop-in for each:
+1. Mount the folder in both patchbay units. With Podman 4.9, add the same `Volume=` line to full copies of the
+   units instead:
 
    ```sh
    for unit in patchbay patchbay-poller; do
@@ -196,104 +144,65 @@ folder of wheels offline at startup, so no image of your own is needed.
    done
    ```
 
-   With Podman 4.9, add the same `Volume=` lines to full copies of both
-   units.
-
-1. Restart, and open **Settings > Sources** to see whether the plugin loaded, and
-   to set it up:
+1. Restart, and open **Settings > Sources** to see whether the plugin loaded, and to set it up:
 
    ```sh
    systemctl --user daemon-reload
    systemctl --user restart patchbay
    ```
 
-On restart, each service removes the previous plugins and installs the wheels
-before starting; `journalctl --user -u patchbay` logs each installed version.
-If a wheel fails, it is skipped and the others still install. If none install,
-or a file is unreadable, patchbay logs the error and still starts without the
-plugins that didn't install. When the time limit passes, the remaining wheels
-are skipped. A command run directly in the container, such as `podman exec
-patchbay patchbay poll --source starter`, sees the installed plugins too. A
-[read-only root filesystem](deployment.md#install-a-plugin) needs a tmpfs at
-`/tmp` and one at `/var/lib/patchbay`.
+After you add, change, or delete a wheel, run the last command again. An upgrade needs no other step.
 
-At an [upgrade](#upgrade), no plugin image rebuild is needed: replace the
-units, reload, and restart as usual. After changing the wheels, restart both
-services. To remove a plugin, delete its wheel or empty the folder and restart.
-
-If you prefer an image with the plugin baked in, follow [Build a plugin image
-instead](deployment.md#build-a-plugin-image-instead) for the Dockerfile. Build it
-with the `podman build` command under [Upgrade](#upgrade), with `$VERSION` set to
-your release, and set `Image=` on the `patchbay` and `patchbay-poller` units to
-that image.
-
-### Keep a volume in a host folder
-
-To put a volume in a host folder, make its unit a bind mount. This moves
-`patchbay-data` to `~/patchbay/data` (rootless, Podman 5.0 and later; on 4.9,
-put the `[Volume]` keys in a full copy of the unit). CI doesn't test it.
+If you prefer an image with the plugin in it, make the Dockerfile from [Install a plugin](plugins.md). Replace
+`plugins` below with the folder that holds it, and set `VERSION` to the release that you run. Then set `Image=` to
+your image in the `patchbay` and `patchbay-poller` units:
 
 ```sh
-systemctl --user stop patchbay && \
-mkdir -p ~/patchbay/data && \
-podman volume export -o ~/patchbay/data.tar patchbay-data && \
-podman unshare tar -x -C ~/patchbay/data -f ~/patchbay/data.tar && \
-podman unshare chown 10001:10001 ~/patchbay/data && \
-podman unshare chmod 700 ~/patchbay/data && \
-podman volume rm patchbay-data && \
-mkdir -p ~/.config/containers/systemd/patchbay-data.volume.d && \
-printf '[Volume]\nDevice=%s\nType=none\nOptions=bind\n' "$HOME/patchbay/data" > ~/.config/containers/systemd/patchbay-data.volume.d/local.conf && \
-systemctl --user daemon-reload && \
-systemctl --user stop patchbay-data-volume.service && \
-systemctl --user start patchbay
+VERSION=X.Y.Z
+podman build --pull=always --build-arg PATCHBAY_VERSION=$VERSION \
+  -t localhost/patchbay-plugins:$VERSION plugins
 ```
 
-If a step fails, the ones after it don't run, so the volume goes only after its
-copy is in the folder. When patchbay works again, delete `~/patchbay/data.tar`.
-It holds everything in the volume, including the key file.
+## Keep a volume in a host folder
 
-`Device=` takes an absolute path. The `stop` of the volume's service makes
-systemd create the volume again with your options. With SELinux enforcing,
-first run `chcon -R -t container_file_t ~/patchbay/data`. If `/ops` then
-offers a setup code, the folder has no database: undo the change and restore
-a backup. For a new install, skip the export and the `volume rm`.
+This moves patchbay's data from its volume to `~/patchbay/data`, with Podman 5.0 or later. It isn't tested in
+CI, so [make a backup](backup.md), and copy it and the key file off the host first.
 
-| Volume unit | Service to stop | Folder owner |
-| --- | --- | --- |
-| `patchbay-data.volume` | `patchbay-data-volume.service` | `10001:10001` |
-| `patchbay-share.volume` | `patchbay-share-volume.service` | `10001:10001` |
-| `patchbay-configs.volume` | `patchbay-configs-volume.service` | `30000:30000` |
+1. With SELinux enforcing, run `mkdir -p ~/patchbay/data && chcon -R -t container_file_t ~/patchbay/data`.
 
-A rootful install uses `sudo chown`, no `podman unshare`, and
-`/etc/containers/systemd/`. The Docker steps are in
-[Move a volume to a folder on the host](deployment.md#move-a-volume-to-a-folder-on-the-host).
+1. Move the data. If a step fails, the ones after it don't run, so the volume goes only after its copy is in
+   the folder:
 
-## Give init the monitoring database's password
+   ```sh
+   systemctl --user stop patchbay && \
+   mkdir -p ~/patchbay/data && \
+   (umask 077; podman volume export -o ~/patchbay/data.tar patchbay-data) && \
+   podman unshare tar -x -C ~/patchbay/data -f ~/patchbay/data.tar && \
+   podman unshare chown 10001:10001 ~/patchbay/data && \
+   podman unshare chmod 700 ~/patchbay/data && \
+   podman volume rm patchbay-data && \
+   mkdir -p ~/.config/containers/systemd/patchbay-data.volume.d && \
+   printf '[Volume]\nDevice=%s\nType=none\nOptions=bind\n' "$HOME/patchbay/data" > ~/.config/containers/systemd/patchbay-data.volume.d/local.conf && \
+   systemctl --user daemon-reload && \
+   systemctl --user stop patchbay-data-volume.service && \
+   systemctl --user start patchbay
+   ```
 
-Skip this on a new install. If you remove the `patchbay-engine-secrets`
-volume while the monitoring database keeps its data, the next start writes a
-password that the database doesn't take. If you know the password, put it in
-`init.env` before that start:
+1. Open patchbay. If your sources and devices are there, delete `~/patchbay/data.tar`, which holds the key file
+   and everything else. If patchbay asks for a setup code, the folder has no database. Don't set a password, and
+   keep `data.tar`: [restore your backup and key file](backup.md#move-to-a-new-host) on that page.
 
-```sh
-mkdir -p ~/.config/patchbay
-(umask 077; printf 'MYSQL_PASSWORD=%s\n' 'the-password' > ~/.config/patchbay/init.env)
-```
-
-Don't put it in `.env`. Once the engine is back, remove the line and rotate
-the password on **Ops**. If nobody knows it, use the reset that **Ops** shows;
-see [Rotate the engine's credentials](stack-internals.md#rotate-the-engines-credentials).
+To move `patchbay-share` or `patchbay-configs`, replace every `data` in the commands with `share` or `configs`.
+For `share`, use `chmod 755`, so that a sync client can read it. For `configs`, the owner is `30000:30000`.
 
 ## Upgrade
 
-**Ops** shows these steps for the running release when the bundle is behind.
+**Ops** shows these commands when a new release is out.
 
-1. Read the **Upgrade notes** in the [CHANGELOG](../CHANGELOG.md) for each
-   release between yours and the new one. If yours is older than 0.49.0,
-   [upgrade to 0.49.x first](deployment.md#a-database-from-before-0490).
+1. Read the **Upgrade notes** in the [changelog](../CHANGELOG.md) for each release between yours and the new
+   one. If yours is older than 0.49.0, [upgrade to 0.49 first](upgrade.md#upgrade-from-a-release-before-0490).
 
-1. Download the new bundle, and check that it unpacks. Set `VERSION` to the
-   release to install, such as `VERSION=1.2.3`:
+1. Download the new bundle. Set `VERSION` to the release to install, such as `1.2.3`:
 
    ```sh
    VERSION=X.Y.Z
@@ -302,22 +211,9 @@ see [Rotate the engine's credentials](stack-internals.md#rotate-the-engines-cred
    tar -tzf patchbay-quadlet.tar.gz > /dev/null
    ```
 
-1. If you built a [plugin image](deployment.md#build-a-plugin-image-instead),
-   build it on the new release now, while the stack still runs. Run this in the
-   same shell, which keeps `VERSION`, with `plugins` replaced by the folder that
-   holds your Dockerfile:
+1. If you built a [plugin image](#install-a-plugin), build it for the new release now, and set `Image=` to it.
 
-   ```sh
-   podman build --pull=always --build-arg PATCHBAY_VERSION=$VERSION \
-     -t localhost/patchbay-plugins:$VERSION plugins
-   ```
-
-   Then set `Image=` to that tag where you set it for the `patchbay` and
-   `patchbay-poller` units. A wheel folder needs no build step.
-
-1. Stop the stack, replace the units, and start it. Stop it before you remove
-   the old files: a unit that the new release dropped would otherwise keep
-   running. If a step fails, the ones after it don't run.
+1. Stop patchbay, replace the units, and start it. If a step fails, the ones after it don't run:
 
    ```sh
    tar -tzf patchbay-quadlet.tar.gz > /dev/null && \
@@ -328,54 +224,45 @@ see [Rotate the engine's credentials](stack-internals.md#rotate-the-engines-cred
    systemctl --user start patchbay
    ```
 
-   patchbay backs up its database before it migrates it
-   ([The automatic backup](deployment.md#the-automatic-backup)). With full
-   copies for Podman 4.9, run the `rm` and `tar` on the system's directory for
-   users instead, as in [Local changes](#local-changes).
+   If you use [full copies](#local-changes), run the `rm` and `tar` on the system's folder instead, with `sudo`.
+   Before the `daemon-reload`, set the new release in the `Image=` line of each of your copies, or the services
+   run different releases.
 
-1. Open `/ops`: the header shows the running version.
+1. Open **Ops**. The header shows the new release, and **To review** lists what the upgrade needs from you.
 
-Don't use `AutoUpdate=registry`: it would update one image without the
-others, the notes, or the backup.
+patchbay [backs up its database](upgrade.md#the-automatic-backup) before it changes it. Don't use
+`AutoUpdate=registry`, which would update one image without the others.
 
 ## Go back
 
-An earlier release doesn't run on a database that a newer one has migrated,
-except an earlier patch release of the same minor from 1.0
-([ADR-0006](adr/0006-upgrades.md)). So restore the upgrade's backup first, and
-lose what changed since the upgrade. Then run the earlier release of patchbay
-with the newer release's engines: only `patchbay`, `patchbay-poller`, and
-`patchbay-init` change their image. Don't put the earlier bundle back.
+An earlier release doesn't open a database that a later one has changed. To go back, you restore the backup from
+before the upgrade, and **lose what changed since then**. Only patchbay's own three units go back. The engines
+stay on the newer release, so don't put the earlier bundle back.
 
-1. Stop the stack, and find the newer image:
+1. Stop patchbay, and find the image that it runs now:
 
    ```sh
    systemctl --user stop patchbay
    systemctl --user cat patchbay | grep -o 'ghcr.io/dsmorgan/patchbay:[^ ]*' | sort -u
    ```
 
-1. List the backups, with the image that the last command printed:
+1. List the backups, with that image:
 
    ```sh
    podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:X.Y.Z ls /data/backups
    ```
 
-1. Restore the backup from before the upgrade: the newest
-   `pre-upgrade-<from>-to-<to>-<time>.db` whose `<from>` is the release that you
-   go back to. Don't use `--pre-upgrade` here: after patch upgrades, it restores a
-   state that the earlier release refuses. To restore a backup of your own, name
-   its path the same way. See [Restore](deployment.md#restore). In the command,
-   `X.Y.Z` is the newer image's release, and `NAME.db` is the file that you chose.
+1. Restore the newest `pre-upgrade-<from>-to-<to>-<time>.db` whose `<from>` is the release that you go back to.
+   Don't use the `--pre-upgrade` option: after several upgrades, it can restore a database that the earlier
+   release refuses. `X.Y.Z` is still the newer release:
 
    ```sh
    podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:X.Y.Z patchbay restore /data/backups/NAME.db
    ```
 
-1. Set the three units' image to the earlier release, and check it. Set
-   `VERSION` to the `<from>` of the backup that you restored. A drop-in that sets `Image=` wins over this edit, so set the
-   image there. With full copies for Podman 4.9, run the `sed` with `sudo` on
-   `/etc/containers/systemd/users/$(id -u)/$unit.container` too, and on your
-   own copies. The next upgrade ends the go back.
+1. Set the three units to the earlier release, with `VERSION` set to the `<from>` of that backup. If a drop-in sets
+   `Image=`, change it there. With [full copies](#local-changes), also run the `sed` with `sudo` on
+   `/etc/containers/systemd/users/$(id -u)/$unit.container`:
 
    ```sh
    VERSION=X.Y.Z
@@ -388,38 +275,35 @@ with the newer release's engines: only `patchbay`, `patchbay-poller`, and
    done
    ```
 
-   Each line must name the earlier release, once. If not, a copy or a drop-in
-   still sets that image. Fix it before you start: a unit on the newer image
-   migrates the restored database forward again.
+   Each line must name the earlier release, once. **Don't start until it does:** a unit on the newer image upgrades
+   the restored database again.
 
-1. Start the stack, and open `/ops` to see the earlier release. If it refuses
-   the database, `journalctl --user -u patchbay` gives the commands, with the backup
-   to restore:
+1. Start patchbay, and open **Ops** to see the earlier release:
 
    ```sh
    systemctl --user start patchbay
    ```
 
+   If it refuses the database, `journalctl --user -u patchbay` says which backup to restore.
+
+The next upgrade puts all units on the same release again, except where a drop-in or a full copy sets `Image=`.
+
 ## Rootful install
 
-A rootful install runs the units as root. CI doesn't test it. Prefix every
-command that runs `podman` or `systemctl` or writes under `/etc` with `sudo`
-(for a redirect, use `sudo sh -c` or `sudo tee`), drop `--user` and
-`loginctl enable-linger`, and use these paths:
+A rootful install runs the units as root. It isn't tested in CI. Open a root shell with `sudo -i`, and run
+the commands there. Leave out `--user`, `sudo`, `loginctl enable-linger`, and the words `podman unshare`, and use
+these paths:
 
 | Rootless | Rootful |
-| --- | --- |
+|---|---|
 | `~/.config/containers/systemd` | `/etc/containers/systemd` |
-| `~/.config/patchbay/.env`, `init.env` | `/etc/patchbay/.env`, `init.env` |
-| `systemctl --user ...`, `journalctl --user -u` | `sudo systemctl ...`, `sudo journalctl -u` |
-| a 4.9 copy in `~/.config/containers/systemd` over `/etc/containers/systemd/users/UID` | a copy in `/etc/containers/systemd` over `/usr/share/containers/systemd` |
+| `/etc/containers/systemd/users/UID`, for full copies | `/usr/share/containers/systemd` |
+| `~/.config/patchbay/.env` | `/etc/patchbay/.env` |
 
 ## Remove
 
-This stops the stack and deletes the containers, the volumes (the database,
-the key file, and the config history), and the networks. Back up first
-([Back up](deployment.md#back-up)). For a rootful install, use `sudo` and the
-paths in [Rootful install](#rootful-install).
+> **This deletes the volumes, and nothing brings them back:** the database, the key file, the backups, your switches'
+> config history, and LibreNMS's graphs. First, [copy what you want to keep](backup.md) off the host.
 
 ```sh
 systemctl --user stop patchbay
@@ -432,41 +316,15 @@ podman network rm patchbay-default patchbay-engines
 rm -r ~/.config/patchbay
 ```
 
-Stop the network and volume units first: they stay active after the
-containers stop, so systemd doesn't run them again in the same session. With a
-bundle from 0.50.0 or earlier, a reinstall then fails, because nothing creates
-the deleted networks again. With full copies for Podman 4.9,
-also run `sudo rm -f /etc/containers/systemd/users/$(id -u)/patchbay*`.
+With full copies, also run `sudo rm -f /etc/containers/systemd/users/$(id -u)/patchbay*`. A
+[host folder](#keep-a-volume-in-a-host-folder) stays until you delete it.
 
 ## Troubleshoot
 
-- **`patchbay.service` doesn't exist after `daemon-reload`.** Read the
-  generator's errors in `journalctl --user`: a unit with a key that your
-  Podman doesn't know fails there.
-- **`unable to find network with name or ID patchbay-default`.** Your units are
-  from 0.50.0 or earlier, and a network unit is still active although its
-  network is gone, for example after a remove and a reinstall. Later units
-  create a missing network at each start, so [upgrade](#upgrade). To fix it on
-  the older units, restart both network units, then start patchbay (a reboot
-  also clears it):
-
-  ```sh
-  systemctl --user restart patchbay-default-network.service patchbay-engines-network.service
-  systemctl --user start patchbay
-  ```
-
-- **A network lost the options from your drop-in or copy of its unit.** If a
-  network is deleted while its unit is active, the next start of a container
-  creates it with the release's options only (`patchbay-engines` stays
-  internal). To create it with yours:
-
-  ```sh
-  systemctl --user stop patchbay
-  podman network rm patchbay-default patchbay-engines
-  systemctl --user restart patchbay-default-network.service patchbay-engines-network.service
-  systemctl --user start patchbay
-  ```
-
-- **The stack stops when you log out.** Run `loginctl enable-linger`.
-- **A network or alias error at the first start.** The backend isn't
-  netavark. See [Requirements](#requirements).
+- **`patchbay.service` doesn't exist after `daemon-reload`.** Podman doesn't accept a unit. `journalctl --user` says
+  why.
+- **patchbay stops when you log out.** Run `loginctl enable-linger`.
+- **A network or alias error at the first start.** The network backend isn't netavark. See
+  [Requirements](#requirements).
+- **`unable to find network with name or ID patchbay-default`.** Your units are from 0.50.0 or earlier. Reboot the
+  host, and then [upgrade](#upgrade).

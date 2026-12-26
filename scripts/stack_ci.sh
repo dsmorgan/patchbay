@@ -338,7 +338,7 @@ modes=$(dc exec -T config-backup stat -c '%a %u %g' /home/oxidized/.config/oxidi
 dc exec -T poller sh -c 'touch /run/patchbay/configs/.ci && rm /run/patchbay/configs/.ci' \
     || fail "the poller can't write the config backup volume as group 30000"
 started=$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")
-# then a device list, the way docs/deployment.md writes one
+# then a device list, the way docs/own-engines.md writes one
 dc exec -T config-backup sh -c 'd=/home/oxidized/.config/oxidized
 cat > $d/config <<EOF
 username: ci
