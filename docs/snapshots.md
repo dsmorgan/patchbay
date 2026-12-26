@@ -40,12 +40,16 @@ each one to a share that a sync client or another machine reads.
    sudo chown 10001:10001 /mnt/offsite/patchbay
    ```
 
+   With rootless Docker, or if delivery fails on a Synology NAS, see
+   [Fix a permission error](files.md#fix-a-permission-error).
+
 3. Run `docker compose up -d`.
 4. On **Settings**, under **Backups and snapshots**, turn on **Deliver snapshot
    copies to the share**. If **Settings** says "There is no share", your compose
    file doesn't mount `/share`.
 
-For Podman, see [Podman](podman.md). Backups never go to the share.
+For Podman, see
+[Keep a volume in a host folder](podman.md#keep-a-volume-in-a-host-folder). Backups never go to the share.
 
 If you run your own compose file, mount a folder in both patchbay services and
 set `PATCHBAY_SNAPSHOT_DELIVER_DIR` in [patchbay's env file](stack.md#edit-patchbays-env-file) to the

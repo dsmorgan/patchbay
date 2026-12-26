@@ -43,7 +43,10 @@ New here? [Install patchbay](install.md), and then [finish the setup](setup.md).
 - [Contributing](../CONTRIBUTING.md): what to know before you send a change.
 - [Architecture](architecture.md): the parts, and how patchbay works out the network.
 - [Writing a collector](collectors.md): the plugin contract. Its details are in `dev/plugin-*.md`.
+- [Add support in patchbay's own code](dev/in-tree.md): a vendor quirk, a parser, or a source.
+- [Where hosts are placed](dev/host-placement.md) on the maps.
 - Inside the stack: the [database](dev/database.md), the [engines](dev/engines.md), and their
   [credentials](dev/credentials.md).
+- [Releasing](dev/releasing.md): the steps of a release.
 - [Decisions](adr/), one file for each.
 - The [changelog](../CHANGELOG.md), and [older releases](changelog-archive.md).
