@@ -838,8 +838,8 @@ def test_the_menu_lists_every_type_and_marks_the_ones_set_up(librenms, client):
 
 def test_the_firewall_forms_link_to_what_they_need(librenms, client):
     page = client.get("/settings/sources").text
-    for anchor in ("opnsense-api-user-privileges", "pfsense-rest-api-package"):
-        assert f'docs/configuration.md#{anchor}">' in page
+    for anchor in ("opnsense.md#privileges", "pfsense.md#before-you-start"):
+        assert f'blob/main/docs/{anchor}">' in page
 
 
 @pytest.mark.parametrize("url", ["/settings/source", "/settings/source/test"])
