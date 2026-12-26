@@ -863,3 +863,47 @@ def test_omada_an_answer_without_a_result_is_a_failed_read(
     monkeypatch.setattr(_FakeClient, "answers", {path: _ok(None)})
     _collect(conn, clean_env, monkeypatch)
     assert device not in {d for d, _ in _revisions(conn)}
+
+
+UNREAD = {
+    "500": lambda: httpx.Response(500, text="error"),
+    "not JSON": lambda: httpx.Response(200, text="<html>"),
+    "unsupported": lambda: httpx.Response(200, json={"errorCode": -1600, "msg": "x"}),
+    "null": lambda: _ok(None),
+    "no nodes": lambda: _ok({"topologyNodes": None, "topologyEdges": None}),
+}
+BRIDGE = "0123456789abcdef0123456789abcdef"
+BRIDGE_TOPOLOGY = {
+    "topologyNodes": [{"type": "other", "name": BRIDGE, "mac": BRIDGE},
+                      {"type": "ap", "name": "ap-office", "mac": "02-00-00-00-00-01"}],
+    "topologyEdges": [{"upLinkMac": BRIDGE, "downLinkMac": "02-00-00-00-00-01"}]}
+# the AP hangs off the bridge, so nothing says that it's on a switch port
+NO_NEIGHBORS = {"/wired-uplink": -1600, "/lldp-neighbors": -1600}
+
+
+@pytest.mark.parametrize("how", UNREAD)
+def test_omada_a_topology_that_wasnt_read_keeps_the_unmanaged_switches(
+        how, conn, clean_env, monkeypatch):
+    monkeypatch.setattr(_FakeClient, "site_topology", BRIDGE_TOPOLOGY)
+    monkeypatch.setattr(_FakeClient, "error_codes", NO_NEIGHBORS)
+    _cycle(conn, clean_env, monkeypatch)
+    was = conn.execute("SELECT id FROM devices WHERE name = ?", (BRIDGE,)).fetchone()[0]
+    cable = {(BRIDGE, "?", "ap-office", "eth0.1")}
+    assert _cables(conn, BRIDGE) == cable
+    monkeypatch.setattr(_FakeClient, "answers", {"/sites/site-1/topology": UNREAD[how]()})
+    _cycle(conn, clean_env, monkeypatch)
+    assert conn.execute("SELECT id FROM devices WHERE name = ?", (BRIDGE,)).fetchone()[0] == was
+    assert _cables(conn, BRIDGE) == cable
+
+
+def test_omada_a_good_topology_without_the_unmanaged_switch_removes_it(
+        conn, clean_env, monkeypatch):
+    monkeypatch.setattr(_FakeClient, "site_topology", BRIDGE_TOPOLOGY)
+    monkeypatch.setattr(_FakeClient, "error_codes", NO_NEIGHBORS)
+    _cycle(conn, clean_env, monkeypatch)
+    monkeypatch.setattr(_FakeClient, "site_topology",
+                        {"topologyNodes": BRIDGE_TOPOLOGY["topologyNodes"][1:],
+                         "topologyEdges": []})
+    _cycle(conn, clean_env, monkeypatch)
+    assert not conn.execute("SELECT 1 FROM devices WHERE name = ?", (BRIDGE,)).fetchone()
+    assert not _cables(conn, BRIDGE)

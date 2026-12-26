@@ -1544,8 +1544,15 @@ class OmadaCollector:
         # site topology: materialize opaque STP bridge nodes as unmanaged
         # switches (so an operator can alias them), and link known devices
         topology_edge_links: list[tuple[str, str, str, str]] = []
-        if isinstance(site_topology, dict):
-            topology_nodes = [n for n in _rows(site_topology.get("topologyNodes"))
+        if not isinstance(site_topology, dict) \
+                or not isinstance(site_topology.get("topologyNodes"), list):
+            # not read, which doesn't say that a bridge is gone
+            for (bridge_name,) in conn.execute(
+                    "SELECT name FROM devices WHERE source = ? "
+                    "AND role = 'unmanaged-switch'", (NAME,)).fetchall():
+                seen_name(bridge_name)
+        else:
+            topology_nodes = [n for n in site_topology["topologyNodes"]
                               if isinstance(n, dict)]
             for node in topology_nodes:
                 nmac = _mac(node.get("mac") or node.get("name"))
