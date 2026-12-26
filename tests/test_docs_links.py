@@ -37,13 +37,6 @@ REQUIRED = {
     ),
 }
 
-# Released changelog sections are frozen, and what these linked to is gone since.
-CHANGELOG_GONE = {
-    "docs/migration.md",
-    "docs/deployment.md#7-verify-snapshot-delivery",
-    "docs/deployment.md#8-notifications",
-}
-
 SOURCE_DIRS = ("src/", "examples/", "scripts/", "quadlet/", "images/", "stack/")
 SOURCE_FILES = ("compose.yaml", "compose.app.yaml", "docker-entrypoint.sh",
                 ".env.example")
@@ -206,17 +199,11 @@ def repo():
 
 
 def test_links_resolve(repo):
-    released = next(n for n, line in prose(repo["CHANGELOG.md"])
-                    if re.match(r"## \[?\d", line))
-    bad, used = [], set()
-    for name, number, target, why in broken(repo):
-        if name == "CHANGELOG.md" and number > released \
-                and target in CHANGELOG_GONE:
-            used.add(target)
-        else:
-            bad.append(f"{name}:{number}: {target}: {why}")
+    """docs/changelog-archive.md links to the docs at each release's own tag, so
+    a later move breaks nothing there."""
+    bad = [f"{name}:{number}: {target}: {why}"
+           for name, number, target, why in broken(repo)]
     assert not bad, "\n".join(bad)
-    assert used == CHANGELOG_GONE, "remove from CHANGELOG_GONE, no longer needed"
 
 
 def test_anchors_that_released_images_link_to(repo):
