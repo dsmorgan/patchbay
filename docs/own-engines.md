@@ -75,6 +75,14 @@ edge-switch:192.0.2.3:ios
   a device that it can use.
 - Back up the git repository. It's your config history, and nothing can make it again.
 
+The stack's Oxidized can use your files too, in place of the logins on **Settings**. Copy both in, and it
+starts by itself once the list has a device:
+
+```sh
+docker compose cp config config-backup:/home/oxidized/.config/oxidized/config
+docker compose cp router.db config-backup:/home/oxidized/.config/oxidized/router.db
+```
+
 ## Move to the engines in the stack
 
 You can change to `compose.yaml` later, and let patchbay run both engines. Your graphs and

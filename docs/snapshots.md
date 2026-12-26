@@ -48,7 +48,7 @@ each one to a share that a sync client or another machine reads.
 For Podman, see [Podman](podman.md). Backups never go to the share.
 
 If you run your own compose file, mount a folder in both patchbay services and
-set `PATCHBAY_SNAPSHOT_DELIVER_DIR` in [patchbay's env file](stack.md) to the
+set `PATCHBAY_SNAPSHOT_DELIVER_DIR` in [patchbay's env file](stack.md#edit-patchbays-env-file) to the
 path inside the container. The variable wins over the switch on **Settings**.
 Then run
 `docker compose up -d`, or `docker compose restart patchbay poller` if you changed

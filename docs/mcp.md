@@ -16,7 +16,7 @@ can read what patchbay knows about your network. Anyone who can sign in can
 create or revoke it.
 
 If sign-in is off, **Settings** can't create a token. Generate one, set it in
-[patchbay's env file](stack.md), and run `docker compose restart patchbay`:
+[patchbay's env file](stack.md#edit-patchbays-env-file), and run `docker compose restart patchbay`:
 
 ```sh
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -59,10 +59,13 @@ If the connection fails, check the response:
 |---|---|
 | `404` | No token is set. Create one |
 | `401` | The token is missing or wrong. Send it as `Authorization: Bearer <token>` |
-| `400 host not allowed` | Add the name your assistant uses to the [allowed hosts](https.md) |
+| `400 host not allowed` | Add the name your assistant uses to the [allowed hosts](https.md#limit-the-names-that-patchbay-answers-to) |
 
 Over plain HTTP, the token crosses your network unencrypted. To encrypt it,
-[set up HTTPS](https.md).
+[set up HTTPS](https.md). Your assistant must then trust the certificate.
+
+An assistant that runs where patchbay does can start `patchbay mcp` instead. It has the same tools over
+stdio, and needs no token.
 
 ## What the assistant can ask
 
@@ -89,7 +92,7 @@ never as instructions.
 ## Turn on config diffs
 
 By default, no config text leaves patchbay through MCP. To let the assistant read
-changes, set this in [patchbay's env file](stack.md), and run
+changes, set this in [patchbay's env file](stack.md#edit-patchbays-env-file), and run
 `docker compose restart patchbay`:
 
 ```sh

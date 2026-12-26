@@ -4,7 +4,7 @@ This page lists every variable that patchbay reads. A new install from the stack
 needs none of them: you set up the rest on [Settings](settings.md).
 
 Put them in patchbay's env file, one `NAME=value` on each line. In the container, the file is
-`/data/.env`: see [The stack file](stack.md) for how to edit it. Then run:
+`/data/.env`: see [The stack file](stack.md#edit-patchbays-env-file) for how to edit it. Then run:
 
 ```sh
 docker compose restart patchbay poller
@@ -40,7 +40,7 @@ warn you.
 | `PATCHBAY_TLS` | `off` | `direct` makes patchbay serve [HTTPS](https.md) itself |
 | `PATCHBAY_TLS_CERT` | None | The PEM certificate chain. Needed for `direct` |
 | `PATCHBAY_TLS_KEY` | None | The PEM private key. Needed for `direct` |
-| `PATCHBAY_ALLOWED_HOSTS` | Any | The host names that patchbay answers to, separated by commas, each with an optional port. Set it if sign-in is off: see [HTTPS](https.md) |
+| `PATCHBAY_ALLOWED_HOSTS` | Any | The host names that patchbay answers to, separated by commas, each with an optional port. Set it if sign-in is off: see [HTTPS](https.md#limit-the-names-that-patchbay-answers-to) |
 
 ## Sign-in
 
@@ -80,7 +80,7 @@ For `PATCHBAY_AUTH=oidc`:
 
 patchbay uses these only until its database takes over your sources, which happens when
 sign-in is on. After that, only `patchbay settings import` reads them, for the
-credentials. See [Data sources](sources.md).
+credentials. See [Data sources](sources.md#move-sources-out-of-the-env-file).
 
 | Source | Variables |
 |---|---|

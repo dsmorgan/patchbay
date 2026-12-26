@@ -17,7 +17,7 @@ Compose. With Podman, follow [its own steps](podman.md#upgrade).
    docker compose pull && docker compose up -d
    ```
 
-   If you built [your own plugin image](plugins.md), run `docker compose build --pull` between the two.
+   If you built [your own plugin image](plugins.md#build-an-image-instead), run `docker compose build --pull` between the two.
    A folder of plugin wheels needs nothing.
 
 1. Open **Ops**. The header shows the new release, and each source reports `[ok]` on the **Collect** tab after

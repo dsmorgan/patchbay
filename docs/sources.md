@@ -87,9 +87,9 @@ as `https://` instead of `http://`.
 
 Use `PATCHBAY_OPEN_SOURCE_EDITING` only if you trust everyone on the network, or if a proxy
 handles sign-in. Also set `PATCHBAY_ALLOWED_HOSTS`: without it, a web page that you visit can edit
-the sources through your browser. See [HTTPS and proxies](https.md).
+the sources through your browser. See [HTTPS and proxies](https.md#limit-the-names-that-patchbay-answers-to).
 
-Both go in [patchbay's env file](stack.md). Then run `docker compose restart patchbay poller`. If
+Both go in [patchbay's env file](stack.md#edit-patchbays-env-file). Then run `docker compose restart patchbay poller`. If
 **Settings** still shows the sources as read-only, the variable is in the wrong file.
 
 Devices, SNMP credentials, and config backup logins always need sign-in.
@@ -112,7 +112,7 @@ If **Settings** says that the sources are **still in your env file**, it also sa
 - **A value can't be moved,** such as an address with a `?` in it. Correct the line.
 - **You removed a source.** Run `docker compose restart patchbay poller`. If it's still named,
   select the button to go on without it.
-- **The key file is missing.** See [Back up and restore](backup.md).
+- **The key file is missing.** See [Back up and restore](backup.md#if-the-key-file-is-missing-or-wrong).
 
 **Give both services the same environment before you turn on sign-in.** A source that only the
 poller has can be left behind. The poller's log then names its variables, and you add the source on
