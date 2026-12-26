@@ -1,7 +1,7 @@
 """Stack health (#352): what **Ops** shows of the engines that the stack file
 runs, and the support bundle that collects it.
 
-The first of the plan's four levels of troubleshooting (docs/plan/install-lifecycle.md):
+The first place to look when something is wrong, before the containers' logs:
 one row for each engine, with its version, when it last did its work, and its
 last error. patchbay has no Docker socket and doesn't join the engines'
 internal network, so every fact here comes from an engine's own API (the
@@ -41,8 +41,8 @@ BUSY_KEY = "devices_busy"
 # a poll reads the engine's list some time before patchbay stores it
 LIST_LAG_S = 120
 
-# the next level of troubleshooting, by role: what to run where the stack
-# file is, and the Podman unit's equivalent (docs/plan/install-lifecycle.md#troubleshoot)
+# where to look next, by role: what to run where the stack file is, and the
+# Podman unit's equivalent
 NEXT = {
     "monitor": ("docker compose ps\ndocker compose logs monitor monitor-poller",
                 "journalctl --user -u patchbay-monitor -u patchbay-monitor-poller -e"),
