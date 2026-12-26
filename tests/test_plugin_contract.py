@@ -901,13 +901,20 @@ def test_the_link_sets_of_the_built_in_sources(conn):
 
 # --- the guards -----------------------------------------------------------------------
 
+def contract_docs() -> str:
+    """docs/collectors.md and the pages that it links to."""
+    docs = ROOT.parent.parent / "docs"
+    return "\n".join(p.read_text() for p in (
+        docs / "collectors.md", *sorted(docs.glob("dev/plugin-*.md"))))
+
+
 def test_the_examples_use_only_the_documented_contract():
     tree = ast.parse(Path(ex.__file__).read_text())
     used = {f"{n.module}.{a.name}" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
             for a in n.names if n.module != "__future__"}
     used |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     assert used == {"sqlite3", "patchbay.db"}
-    docs = (ROOT.parent.parent / "docs" / "collectors.md").read_text()
+    docs = contract_docs()
     calls = {n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call)
              and isinstance(n.func, ast.Attribute) and getattr(n.func.value, "id", "") == "db"}
     for name in calls - {"now"}:
@@ -934,7 +941,7 @@ STARTER = ROOT.parent.parent / "examples" / "starter-plugin"
 def test_the_starter_plugin_uses_only_the_documented_contract():
     """examples/starter-plugin is what authors copy (#653), so it keeps to what
     docs/collectors.md says, and holds no SQL."""
-    docs = (ROOT.parent.parent / "docs" / "collectors.md").read_text()
+    docs = contract_docs()
     files = [STARTER / "made_up_server.py", *STARTER.glob("src/**/*.py"),
              *STARTER.glob("tests/**/*.py")]
     assert len(files) >= 3
@@ -1048,13 +1055,13 @@ def test_the_install_guard_allows(line):
 def test_no_message_says_to_install_patchbay_from_pypi():
     """The package named patchbay on PyPI is another project's."""
     root = ROOT.parent.parent
-    files = [*ROOT.rglob("*.py"), *ROOT.rglob("*.html"), *root.glob("docs/*.md"),
+    files = [*ROOT.rglob("*.py"), *ROOT.rglob("*.html"), *root.glob("docs/**/*.md"),
              root / "README.md", *STARTER.glob("*.md")]
     assert [str(f) for f in files if installs_from_pypi(f.read_text())] == []
 
 
 def test_every_helper_in_the_docs_exists():
-    docs = (ROOT.parent.parent / "docs" / "collectors.md").read_text()
+    docs = contract_docs()
     assert [n for n in set(re.findall(r"\bdb\.([a-z_]+)\(", docs))
             if not callable(getattr(pdb, n, None))] == []
 

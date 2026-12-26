@@ -186,7 +186,7 @@ def test_the_names_around_a_secret_stay_readable(document, readable):
     {"proxy": f"bob:{S}@h.example.net"}, {"argv": ["mysql", "-p", S]},
 ])
 def test_what_nothing_names_stays_readable(document):
-    """docs/collectors.md says so. A case that a rule covers now moves to SECRET."""
+    """docs/dev/plugin-config-history.md says so. A case that a rule covers now moves to SECRET."""
     assert S in prepared(document)
 
 

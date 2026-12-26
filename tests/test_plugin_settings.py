@@ -863,7 +863,7 @@ def test_mcp_never_has_the_secret(opened, client, use, stub):
 
 
 def test_the_example_uses_only_the_documented_contract():
-    docs = (Path(__file__).parent.parent / "docs" / "collectors.md").read_text()
+    docs = "".join(p.read_text() for p in (Path(__file__).parent.parent / "docs" / "dev").glob("plugin-*.md"))
     code = Path(sys.modules[ExampleIpam.__module__].__file__).read_text()
     imports = re.findall(r"^from (patchbay\S*) import (.*)$", code, re.M)
     assert dict(imports) == {"patchbay": "db", "patchbay.limits": "poll_client",
