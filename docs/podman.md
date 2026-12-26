@@ -80,7 +80,7 @@ If the `patchbay` container crashes, systemd restarts every unit. They come back
 
 ## Local changes
 
-To set a variable, such as `TZ=Europe/Berlin`, put it in `~/.config/patchbay/.env`, and run
+To set a variable, such as `TZ=America/New_York`, put it in `~/.config/patchbay/.env`, and run
 `systemctl --user restart patchbay`. The engines read that file too, so don't put a secret in it. Secrets go in `/data/.env`: see
 [Put a file in](files.md#put-a-file-in). Keys that belong to Compose, such as `PATCHBAY_PORT`, do nothing here.
 

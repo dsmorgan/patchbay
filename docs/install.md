@@ -46,7 +46,7 @@ the map most when that network is down.
 
    ```sh
    PATCHBAY_PORT=8113
-   TZ=Europe/Berlin
+   TZ=America/New_York
    ```
 
    [The stack file](stack.md) lists the other keys.
