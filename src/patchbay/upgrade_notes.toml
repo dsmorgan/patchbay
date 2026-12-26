@@ -53,3 +53,13 @@ configuration guide lists each one and what it is for. Without them, patchbay re
 before, and the poll names what it couldn't read. patchbay now also counts pfSense's VPN \
 gateways, so one that is already down raises an alert after the upgrade. Without pfSense, there \
 is nothing to do (#765, #255)."""
+
+[[note]]
+id = "opnsense-both-lease-servers-0-53"
+release = "0.53.0"
+kind = "outside"
+title = "Using OPNsense? patchbay now asks both DHCP servers for leases"
+body = """If patchbay reads OPNsense, it now asks both DHCP servers, ISC and Dnsmasq, for leases \
+at each poll. If Ops then names the privilege Services: Dnsmasq DNS/DHCP: Settings, grant it, or \
+turn off Query Dnsmasq leases on Settings, under Sources, if Dnsmasq doesn't give out addresses. \
+Without OPNsense, there is nothing to do (#609)."""
