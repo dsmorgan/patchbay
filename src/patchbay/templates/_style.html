@@ -292,6 +292,25 @@
   main.onemap { display: flex; flex-direction: column; padding-bottom: 1.2rem; }
   main.onemap > * { flex: none; }
   main.onemap > .mapwrap { flex: 1 0 300px; height: auto; min-height: 300px; }
+  /* ---- a map's legend, between its toolbar and its frame, and the tips on
+     using the map, under the frame: the same on Topology and Routed (#792).
+     align-content: holdHeights() can make the legend taller than what it
+     shows, and its rows stay at the top. ---- */
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1.1rem;
+            align-content: flex-start; margin: 0 0 0.55rem 0.15rem; color: var(--muted);
+            font-size: 0.76rem; line-height: 1.4; }
+  .legend .mono { font-size: inherit; }
+  .legend .item { display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
+  .legend .note { white-space: normal; }   /* a sentence, not a key */
+  .legend .item svg { flex: none; display: block; }
+  .legend svg.licon { width: 16px; height: 16px; vertical-align: -3px; }
+  .legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+  @media (max-width: 760px) {   /* a long entry wraps instead of widening the page (#495) */
+    .legend .item { display: block; white-space: normal; }
+    .legend .item svg { display: inline-block; vertical-align: middle; margin-right: 0.3rem; }
+  }
+  .maphint { margin: 0.5rem 0 0 0.15rem; color: var(--muted); font-size: 0.72rem;
+             line-height: 1.4; opacity: 0.75; }
   /* filter chips: /alerts and the aggregate views (#26,#28). Filtered state
      always lives in the URL, so a chip is a link, not a control. */
   .filters { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center;
