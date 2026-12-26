@@ -26,7 +26,7 @@ New here? [Install patchbay](install.md), and then [finish the setup](setup.md).
 - [Set up SNMP and SSH on your devices](device-setup.md): ICX, Netgear, Cisco, VyOS, and others.
 - [Config backup](config-backup.md): logins, models, SSH host keys, and failed backups.
 - [Data sources](sources.md): add a system that patchbay reads, and the account that it needs.
-- [OPNsense](opnsense.md), [pfSense](pfsense.md), and [UniFi](unifi.md): how to connect each one.
+- [OPNsense](opnsense.md), [pfSense](pfsense.md), [UniFi](unifi.md), and [Omada](omada.md): how to connect each one.
 - [Cables and other facts you add](declarations.md): what nothing on your network reports.
 - [Install a plugin](plugins.md) for a source that patchbay doesn't have.
 - [The settings file](settings-file.md): import, export, and the name of every setting.

@@ -65,6 +65,7 @@ HINTS = {
 }
 # the words of a hint that link to the docs, and where to
 HINT_LINKS = {
+    "omada": ("Open API application", "https://github.com/dsmorgan/patchbay/blob/main/docs/omada.md#connect-it"),
     "opnsense": ("the privileges that patchbay reads with",
                  "https://github.com/dsmorgan/patchbay/blob/main/docs/opnsense.md#privileges"),
     "pfsense": ("pfSense REST API package",

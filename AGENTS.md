@@ -163,8 +163,8 @@ Upgrades and backups:
 - **Read-only, permanently.** Nothing patchbay runs may change a network device.
   [ADR-0007](docs/adr/0007-managed-engines.md) sets the boundary for writes to the engines that the
   stack runs.
-  - Collectors and the pages that fetch from sources send GETs only. The one POST is UniFi's session
-    login. Read OPNsense's `search*` endpoints with GET, even though they accept POST.
+  - Collectors and the pages that fetch from sources send GETs only. The only POSTs are UniFi's session
+    login and Omada's token request. Read OPNsense's `search*` endpoints with GET, even though they accept POST.
   - `tests/test_read_only.py` enforces it. Each collector's requests must be GETs to paths on its
     list. Every call of a write verb, and every import of a raw network or process module (`socket`,
     `subprocess`, `urllib.request`, ...), must be on a list with its reason. No `getattr` may compute
@@ -268,7 +268,7 @@ Upgrades and backups:
   - The device and interface fold lists must name every column. A forgotten one silently drops data.
   - When port rows collide, identity fields (ip, ip6, mac, description, ifindex) fill the primary's
     gaps whatever their age. Liveness fields do so only when the duplicate is fresher.
-- **Links say who reported them.** Per port, one cable: `lldp` > a controller (`unifi`) > a cable source
+- **Links say who reported them.** Per port, one cable: `lldp` > a controller (`unifi`, `omada`) > a cable source
   > a hypervisor's hint (`vsphere-hint`) > `fdb-uplink`. `declared` comes from the `cables` setting.
   `fdb-inference` leads to inferred unmanaged switches, whose device rows have `source = 'inference'`.
   - Nothing reports an unmanaged switch, so its stored status is always up. Show a device's status and

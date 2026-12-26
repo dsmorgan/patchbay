@@ -42,6 +42,7 @@ REQUIRED = {
     "docs/config-backup.md": ("config-history", "ssh-host-keys"),
     "docs/dns-outage.md": ("pin-modes",),
     "docs/install.md": ("install-with-docker-compose",),
+    "docs/omada.md": ("connect-it",),
     "docs/opnsense.md": ("dhcp-leases", "privileges"),
     "docs/pfsense.md": ("before-you-start",),
     "docs/plugins.md": ("install-it",),     # the starter plugin

@@ -7,7 +7,7 @@ prefix, not ``Bearer``). Every grid endpoint requires ``page`` and
 ``pageSize``; a non-zero ``errorCode`` envelope raises rather than reading as
 an empty listing.
 
-Devices (EAPs, switches, gateways) land as patchbay devices; switch ports
+Devices (EAPs and switches; gateways are skipped) land as patchbay devices; switch ports
 and AP wired uplinks as interfaces with rates from cumulative counters;
 LLDP neighbors and controller topology as links; clients as endpoints,
 address sightings, and (wired) fdb rows; LAN networks/profiles and the ES
@@ -16,10 +16,9 @@ topology client lists are authoritative for host placement (switch port,
 AP/SSID); /clients supplies identity, IP and wired-AP port labels. Wired
 switch clients are written as identity + fdb only so normalize places
 them; the site topology materializes opaque 32-hex STP bridge nodes as
-unmanaged-switch devices (aliasable by the operator). Read-only:
-the only POSTs are the token exchange and, when used, read-only query
-endpoints. Config history is composed from controller intent GETs into
-normalized, redacted JSON documents in ``config_revisions``.
+unmanaged-switch devices. Read-only: the only POST is the token exchange.
+Config history is composed from controller intent GETs into normalized,
+redacted JSON documents in ``config_revisions``.
 
 Link source tier: links relayed by the controller (LLDP neighbors, AP
 wired-uplink, and topology) all use ``omada``, the same trust tier as UniFi's
@@ -36,10 +35,19 @@ port is ``eth0``. Unknown models map ``ETHn`` to ``eth0.(n+1)`` when the AP
 already has ``eth0.x`` interfaces, else match the base MAC to an existing
 physical ``ethN`` (prefer ``eth0``, then ``br0``) and alias all labels there
 rather than invent ``ETHn`` rows. ``wired-uplink.port`` is unreliable and
-never names an interface; ``uplinkMac`` is the remote end. Switch ports
-whose SNMP name differs only by case (``port1`` vs ``Port1``) use the
-existing SNMP spelling. AP uplink speed takes the linked switch port's
-negotiated speed over the AP's cached ``wired-uplink.linkSpeed``.
+never names an interface; ``uplinkMac`` is the remote end. AP uplink speed
+takes the linked switch port's negotiated speed over the AP's cached
+``wired-uplink.linkSpeed``.
+
+Switch port naming: LibreNMS's name for the port number wins, whatever its
+spelling (``port1``, ``gigabitEthernet 1/0/1``), then Omada's label, or
+``Port{n}`` for a label that two ports of the switch share. A label that
+isn't the name goes in the description. The far end that LLDP or the topology
+gives (``3``, ``gigabitEthernet 1/0/3``) becomes the far switch's own name.
+
+Only a port that LibreNMS has seen counts as its name. A name that this
+collector wrote itself, before LibreNMS knew the device or before a new
+label, is retired once a full read writes the port under another one.
 """
 
 from __future__ import annotations
@@ -719,7 +727,7 @@ def _port_name(port: dict) -> str:
 # The AP models whose internal switch exposes each physical Ethernet port as a
 # VLAN subinterface on the CPU trunk (MT7530-style). Omada's hardware labels
 # ETH0..ETH3 (ETH0 = PoE-in/uplink) map to eth0.1..eth0.4; the SNMP names stay
-# authoritative (docs/collectors.md). EAP615's unused eth1 netdev is ignored.
+# authoritative (see the module docstring). EAP615's unused eth1 netdev is ignored.
 AP_PORT_MAPS: dict[str, dict[str, str]] = {
     "EAP235-Wall": {"ETH0": "eth0.1", "ETH1": "eth0.2",
                    "ETH2": "eth0.3", "ETH3": "eth0.4"},
@@ -1379,7 +1387,7 @@ class OmadaCollector:
                                 device_vlan_rows.append((dev_name, vid))
                                 seen_vids.add(vid)
 
-                # LLDP neighbors on the standard lldp tier
+                # LLDP neighbors, which the controller relays
                 for neighbor in _rows(fetched.get("lldp")):
                     if not isinstance(neighbor, dict):
                         continue
@@ -1431,7 +1439,7 @@ class OmadaCollector:
                 if isinstance(uplink_result, dict) else {}
             if not isinstance(uplink, dict):
                 uplink = {}
-            # the SNMP name for the physical uplink (docs/collectors.md); Omada's
+            # the SNMP name for the physical uplink (see the module docstring); Omada's
             # wired-uplink port label is unreliable and never names an interface
             up_iface = ap_ctx["uplink"]
             up_existing = up_iface in ap_existing
@@ -1594,7 +1602,7 @@ class OmadaCollector:
             }, "omada api snapshot (ap)"))
 
         # site topology: materialize opaque STP bridge nodes as unmanaged
-        # switches (so an operator can alias them), and link known devices
+        # switches, and link known devices
         topology_edge_links: list[tuple[str, str, str, str]] = []
         if not isinstance(site_topology, dict) \
                 or not isinstance(site_topology.get("topologyNodes"), list):

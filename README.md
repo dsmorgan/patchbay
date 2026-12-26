@@ -89,7 +89,7 @@ connect. patchbay puts them in one picture:
 ## What it reads and what's tested
 
 LibreNMS and Oxidized do the SNMP polling and config backup. patchbay reads
-both, and the APIs of UniFi, OPNsense, pfSense, vSphere, and phpIPAM, and
+both, and the APIs of UniFi, Omada, OPNsense, pfSense, vSphere, and phpIPAM, and
 correlates them. [The architecture](docs/architecture.md) describes how.
 
 Any switch, router, firewall, or access point that LibreNMS monitors shows on
@@ -104,7 +104,7 @@ The table lists what the reference deployment runs, and has been tested on:
 | Brocade/Ruckus ICX (FastIron) | SNMPv3 + LLDP (LibreNMS) | Oxidized (SSH, legacy KEX) |
 | OPNsense | SNMP + REST API | `config.xml` over the API, secrets redacted |
 | UniFi switches, APs, and gateways | Network app API: self-hosted, or on a UniFi OS console ([not tested on a real console or gateway yet](docs/unifi.md)) | controller autobackup |
-| Omada APs and switches | Omada SDN controller Open API | controller API snapshot |
+| Omada APs and switches | Omada SDN controller Open API ([tested by its contributor](docs/omada.md)) | controller API snapshot |
 | VMware vSphere / ESXi 7 | pyVmomi | n/a |
 | Unmanaged switches | inferred from MAC tables | n/a |
 | phpIPAM | REST API | n/a |
