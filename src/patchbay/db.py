@@ -2466,7 +2466,7 @@ ADDRESS_KINDS = ("guest", "client", "ndp", "lease")
 
 # The scope of each listed address: RFC 1918 (private), RFC 6598 (shared:
 # carrier-grade NAT, and overlay networks that borrow it), RFC 4193 (unique
-# local); every other address is public or global.
+# local); every other address is public or global. The lists group in this order.
 ADDRESS_SCOPES: dict[str, str] = {
     "ipv4-private": "IPv4 private",
     "ipv4-shared": "IPv4 shared",

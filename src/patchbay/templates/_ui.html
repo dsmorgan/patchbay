@@ -55,10 +55,10 @@ elif b %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q a
 <div class="addrs"><button type="button" class="addrs-n" aria-expanded="false"
   aria-label="+{{ more | length }}, {{ label }}">+{{ more | length }}</button><div
   class="addrs-pop" popover="manual" role="dialog" aria-label="Every address"><table>
-  <tr><th>Address</th><th>Source</th><th>NIC</th><th>Seen</th></tr>
-  {% for scope, items in addrs | groupby('scope') %}<tr class="addrs-scope"><th colspan="4" scope="rowgroup">{{ scope | scope_label }} ({{ items | length }})</th></tr>
+  <thead><tr><th>Address</th><th>Source</th><th>NIC</th><th>Seen</th></tr></thead>
+  {% for scope, label in ADDRESS_SCOPES.items() %}{% set items = addrs | selectattr('scope', 'equalto', scope) | list %}{% if items %}<tbody><tr class="addrs-scope"><th colspan="4" scope="rowgroup">{{ label }} ({{ items | length }})</th></tr>
   {% for a in items %}<tr{% if a.shown %} class="addrs-shown"{% endif %}><td class="mono">{{ a.ip }}</td><td>{{ a.sources | join(', ') or '-' }}</td><td>{{ a.nic or '-' }}</td><td>{% if a.last_seen %}{{ a.last_seen | ago }} ago{% else %}-{% endif %}</td></tr>
-  {% endfor %}{% endfor %}</table>
+  {% endfor %}</tbody>{% endif %}{% endfor %}</table>
   <p class="addrs-note">Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed.</p></div></div>
 {%- endif %}
 {%- endmacro %}

@@ -1258,10 +1258,12 @@ def test_the_address_list_groups_by_scope_ipv4_first(clean_env, tmp_path, client
                 "fd00::5", "2001:db8::51", "2001:db8::50", "100.64.0.5", "10.0.0.5", "fe80::5")])
         c.commit()
     popup = _popup(client.get("/clients").text)
-    assert _scopes(popup) == ["IPv4 private (1)", "IPv4 public (1)", "IPv4 shared (1)",
-                              "IPv6 global (2)", "IPv6 unique local (1)"]
+    assert _scopes(popup) == ["IPv4 private (1)", "IPv4 shared (1)", "IPv4 public (1)",
+                              "IPv6 unique local (1)", "IPv6 global (2)"]
+    # a row group of its own for each, so a heading covers only its rows
+    assert popup.count("<tbody>") == popup.count("</tbody>") == 5
     assert _re.findall(r'<td class="mono">([^<]+)</td>', popup) == [
-        "10.0.0.5", "192.0.2.50", "100.64.0.5", "2001:db8::50", "2001:db8::51", "fd00::5"]
+        "10.0.0.5", "100.64.0.5", "192.0.2.50", "fd00::5", "2001:db8::50", "2001:db8::51"]
 
 
 def test_guest_lists_show_every_address_of_each_nic(clean_env, tmp_path, client):
