@@ -56,8 +56,8 @@ WHEEL_NAME = re.compile(
     r"[\w.]+-[vV]?\d[\w.+!]*(?:-\d[\w.]*)?-[\w.]+-[\w.]+-[\w.]+\.whl")
 BAD_NAME = ('The file name isn\'t a wheel file name, such as one with " (1)" added or ending in '
             '.WHL. Delete the file if it\'s a copy. If not, give it the name that it was built with.')
-OTHER_MACHINE = ("This file isn't for this machine or its Python version. You can ignore it if "
-                 "your plugin loaded.")
+OTHER_MACHINE = ("Not for this machine or its Python version. You can ignore this if your "
+                 "plugin loaded. If it didn't, build a wheel for this machine.")
 UV_PROGRESS = re.compile(
     r"(Resolved|Prepared|Installed|Uninstalled|Audited|Downloaded|Built) \d+ packages? in ")
 TIMED_OUT = "The time limit for installing plugins passed."
@@ -117,7 +117,10 @@ def _uv_reason(result: subprocess.CompletedProcess[str]) -> str:
 
 
 def _for_another_machine(project: str, reason: str) -> bool:
-    """Whether uv says that no wheel of this project itself fits, not one that it needs."""
+    """Whether uv says that no wheel of this project itself fits, not one that it needs.
+    If another version fits and fails for what it needs, uv names both: keep its text."""
+    if re.search(r"\bdepends? on\b", reason):
+        return False
     return re.search(rf"(?<![\w-]){re.escape(project)}(==\S+)? (has|have) no wheels with a "
                      r"matching (platform|Python)", reason) is not None
 
@@ -339,6 +342,7 @@ def _install(plugins_dir: Path, target: Path, excludes_path: Path, timeout: floa
     deadline = time.monotonic() + timeout
     installed: list[str] = []
     failed: dict[str, str] = {}
+    present: dict[str, str] = {}
 
     names = list(wheels)
     for index, project in enumerate(names):
@@ -363,6 +367,9 @@ def _install(plugins_dir: Path, target: Path, excludes_path: Path, timeout: floa
             continue
         if result.returncode == 0:
             installed.append(project)
+            # a library can be there through the plugin that needs it. Read only after
+            # a success: an install that broke off leaves a part of the plugin behind.
+            present = _installed_versions(target)
         else:
             print(_describe_failure(f"skipping plugin {project}", result),
                   file=sys.stderr)
@@ -370,8 +377,6 @@ def _install(plugins_dir: Path, target: Path, excludes_path: Path, timeout: floa
             failed[project] = (OTHER_MACHINE if _for_another_machine(project, reason)
                                else reason)
 
-    # a library can be in the folder through the plugin that needs it
-    present = _installed_versions(target)
     for project, why in failed.items():
         # a project with only badly named files is listed already, with a better reason
         files = [name for name in wheels[project] if WHEEL_NAME.fullmatch(name)]
