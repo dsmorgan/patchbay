@@ -134,13 +134,15 @@ def _commit(conn: sqlite3.Connection, report: Report, what: str) -> bool:
 
 def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, object],
               report: Report, *, configured: list[str], full: bool,
-              service: str = settings_store.COMMAND, limit: float | None = None) -> Cycle:
+              service: str = settings_store.COMMAND, limit: float | None = None,
+              asked: bool = False) -> Cycle:
     """Collect from each of `collectors`, normalize, and run alerting, all on
     `conn`, which the caller has leased. `configured` names every configured
     source, whichever ran (db.CONFIGURED_SOURCES). `full` is a poll of every
     configured source; only a full, failure-free cycle records its start.
     `limit` ends the whole process when a collect() runs for longer, so only a
-    process that does nothing but this poll may pass one.
+    process that does nothing but this poll may pass one. `asked` says that a
+    person started the poll (devices.restore_step).
     Commits its own work and raises only on a non-database error outside a
     collector, as before. Runs nothing when the settings couldn't be read:
     normalizing without them would retire aliases and draw a map without
@@ -156,7 +158,7 @@ def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, objec
     conn.execute(f"PRAGMA busy_timeout = {int(POLL_BUSY_TIMEOUT * 1000)}")
     try:
         return _run(conn, settings, collectors, report, configured, full, normalize, service,
-                    limit)
+                    limit, asked)
     finally:
         with contextlib.suppress(sqlite3.Error):
             conn.execute(f"PRAGMA busy_timeout = {int(prior)}")
@@ -187,7 +189,8 @@ def _pin(conn: sqlite3.Connection, settings, report: Report,
     return step.state
 
 
-def _restore(conn: sqlite3.Connection, settings, report: Report, since: float) -> None:
+def _restore(conn: sqlite3.Connection, settings, report: Report, since: float,
+             asked: bool) -> None:
     """The restore step (#354): add again each device on Settings that the
     managed monitoring engine lacks, as on a new host after a restore. Runs
     after the pin step, with no transaction open, only when LibreNMS's
@@ -196,7 +199,7 @@ def _restore(conn: sqlite3.Connection, settings, report: Report, since: float) -
     from .config import environment
 
     try:
-        lines = devices.restore_step(conn, settings, environment(), since)
+        lines = devices.restore_step(conn, settings, environment(), since, asked)
     except sqlite3.Error as e:
         _rollback(conn)
         report.say(f"[warn] devices: {e}", err=True)
@@ -496,7 +499,7 @@ def _text(value: object) -> str:
 
 
 def _run(conn, settings, collectors, report, configured, full, normalize, service,
-         limit) -> Cycle:
+         limit, asked) -> Cycle:
     ok = True
     landed: set[str] = set()
     # every row this poll refreshes has a last_seen at or after this, so a
@@ -641,7 +644,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
 
     # a device that patchbay has and the managed engine lacks goes back (#354)
     if "librenms" in landed:
-        _restore(conn, settings, report, poll_started)
+        _restore(conn, settings, report, poll_started, asked)
 
     # the engine revokes a token it replaced only once a poll has used the
     # new one (#353)
