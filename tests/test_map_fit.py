@@ -47,6 +47,25 @@ def test_both_maps_sit_in_the_shared_frame(client, tmp_path):
     assert re.search(r"\.mapwrap \{[^}]*height: \d+vh; min-height: \d+px", snap)
 
 
+def test_the_legend_is_above_each_map_and_the_tips_are_under_it(client, tmp_path):
+    """#792: both maps put them in the same place, on the pages and in a
+    snapshot."""
+    from patchbay.config import load_settings
+    from patchbay.snapshot import write_snapshot
+    snap = write_snapshot(load_settings(), str(tmp_path / "s.html")).read_text()
+    for body, maps in ((client.get("/topology").text, (("toolbar", "legend", "topo"),)),
+                       (client.get("/routed").text, (("rtool", "rlegend", "routed"),)),
+                       (snap, (("toolbar", "legend", "topo"), ("rtool", "rlegend", "routed")))):
+        at = []
+        for toolbar, legend, svg in maps:
+            at += [body.index(f'id="{toolbar}"'), body.index(f'id="{legend}"'),
+                   body.index(f'<svg id="{svg}"')]
+            at.append(body.index('<p class="maphint">', at[-1]))
+        assert at == sorted(at)
+        assert body.count('<p class="maphint">') == len(maps)
+        assert body.count("  .legend {") == 1       # one rule for both
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node to run the script")
 def test_every_view_gets_the_tallest_views_height():
     """Each element keeps its own tallest view's height, measured without the

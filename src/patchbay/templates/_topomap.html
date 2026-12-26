@@ -1,4 +1,4 @@
-{# The interactive topology map: toolbar + svg + legend + all its JS.
+{# The interactive topology map: toolbar + legend + svg + all its JS.
    Shared verbatim by the live /topology page and the offline snapshot —
    set `snapshot = true` before including to inline d3, stub persistence,
    and turn device clicks into in-page anchors.
@@ -140,7 +140,6 @@
   .node.hypervisor .ricon { stroke: var(--r-hyp); }
   .node.ap .ricon { stroke: var(--r-ap); }
   .node.tunnel .ricon { stroke: var(--r-firewall); }
-  .legend svg.licon { width: 16px; height: 16px; vertical-align: -3px; }
   .sdot.up { fill: var(--ok); } .sdot.down { fill: var(--crit); }
   .sdot.stale, .sdot.unknown, .sdot.disabled, .sdot.idle { fill: var(--warn); }
   .sdot.unmonitored, .sdot.off { fill: var(--muted); }
@@ -194,18 +193,6 @@
   .toolbar .chip-x { background: none; border: 0; color: var(--muted); font-size: 0.85rem;
                       line-height: 1; cursor: pointer; padding: 0 0.15rem; }
   .toolbar .chip-x:hover { color: var(--ink); }
-  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1.1rem;
-            align-content: flex-start; margin: 0.6rem 0 0; color: var(--muted);
-            font-size: 0.76rem; line-height: 1.4; }
-  .legend .mono { font-size: inherit; }
-  .legend .item { display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
-  .legend .item svg { flex: none; display: block; }
-  @media (max-width: 760px) {   /* a long entry wraps instead of widening the page (#495) */
-    .legend .item { display: block; white-space: normal; }
-    .legend .item svg { display: inline-block; vertical-align: middle; margin-right: 0.3rem; }
-  }
-  .legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
-  .legend .hint { flex-basis: 100%; font-size: 0.72rem; opacity: 0.75; }
   /* four labelled swimlanes drawn behind the graph, one per rank — alternating
      faint fill reads quieter here than a grid rule would against the node
      boxes and edge labels already filling the frame. Never intercepts a click
@@ -275,17 +262,7 @@
   </span>
 </div>
 
-<div class="mapwrap">
-<svg id="topo"></svg>
-<p class="mapempty" id="topoempty" hidden>{% if unplaced %}<span>No network devices yet. patchbay read {{ unplaced | counted("device") }} that it can't place on the map: see <a href="/#other">Overview</a>.</span>{% else %}No devices yet. The map fills in after patchbay reads a data source.{% endif %}</p>
-{# node detail panel (#45): what the graph already knows about a node,
-   without leaving the map — name, role, status and age, addresses, links
-   with their ports. Read-only; the device page is one link away. Works
-   from the embedded JSON, so the snapshot has it too. #}
-<aside id="npanel" hidden aria-label="Node detail"></aside>
-</div>
-
-<p class="legend" id="legend">
+<div class="legend" id="legend">
   <span class="item" data-modes="wiring load vlan evidence"><svg width="30" height="10"><line x1="0" y1="7" x2="12" y2="7" stroke="var(--muted)" stroke-width="1.4"/><line x1="16" y1="5" x2="30" y2="5" stroke="var(--muted)" stroke-width="5"/></svg> thicker = faster</span>
   <span class="item" data-modes="wiring load vlan evidence">chips: <span class="mono" style="border: 1px solid var(--line); border-radius: 999px; padding: 0 0.4em; color: var(--ink2)">10G</span> speed · <span class="mono" style="border: 1px solid var(--line); border-radius: 999px; padding: 0 0.4em; color: var(--ink2)">down</span> a port is down · <span class="mono" style="border: 1px solid var(--line); border-radius: 999px; padding: 0 0.4em">VLAN 20</span> the link's VLANs when three or fewer</span>
   <span class="item" data-modes="wiring"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="var(--muted)" stroke-width="2"/></svg> confirmed cable</span>
@@ -324,8 +301,19 @@
     <span class="swatch" style="background: var(--crit)"></span>60%+
     <span id="leg-peak">· pk = 24h peak</span></span>
   <span class="item" id="leg-vlan" data-modes="wiring load vlan evidence" style="color: var(--ink)"></span>
-  <span class="hint">the map opens locked: unlock to scroll-zoom, drag-pan, and move nodes · drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
-</p>
+</div>
+
+<div class="mapwrap">
+<svg id="topo"></svg>
+<p class="mapempty" id="topoempty" hidden>{% if unplaced %}<span>No network devices yet. patchbay read {{ unplaced | counted("device") }} that it can't place on the map: see <a href="/#other">Overview</a>.</span>{% else %}No devices yet. The map fills in after patchbay reads a data source.{% endif %}</p>
+{# node detail panel (#45): what the graph already knows about a node,
+   without leaving the map — name, role, status and age, addresses, links
+   with their ports. Read-only; the device page is one link away. Works
+   from the embedded JSON, so the snapshot has it too. #}
+<aside id="npanel" hidden aria-label="Node detail"></aside>
+</div>
+
+<p class="maphint">the map opens locked: unlock to scroll-zoom, drag-pan, and move nodes · drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</p>
 
 {% if snapshot %}<script>{{ d3_js | safe }}</script>
 {% else %}<script src="/static/d3.v7.min.js"></script>
