@@ -3123,8 +3123,8 @@ def ops(request: Request):
         if last_poll:
             try:
                 last_poll["ago"] = round((db.now() - last_poll["ts"]) / 60)
-                last_poll["failed"] = any(l.startswith(("[fail]", "[warn]"))
-                                          for l in last_poll["lines"])
+                last_poll["failed"] = any(l.startswith("[fail]") for l in last_poll["lines"])
+                last_poll["warned"] = any(l.startswith("[warn]") for l in last_poll["lines"])
             except (ValueError, KeyError, TypeError, AttributeError):
                 last_poll = None
         header = _header(conn, settings)

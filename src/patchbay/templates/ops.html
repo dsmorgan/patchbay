@@ -109,7 +109,8 @@ new MutationObserver(() => {
 <details style="max-width: 900px">
   <summary class="muted" style="cursor: pointer; font-size: 0.8rem">
     Last poll: {{ last_poll.ago | age }} ago{% if last_poll.failed %}
-    · <span style="color: var(--crit)">some sources failed</span>{% endif %}</summary>
+    · <span style="color: var(--crit)">some sources failed</span>{% elif last_poll.warned %}
+    · <span style="color: var(--warn)">the poll has warnings</span>{% endif %}</summary>
   <pre class="mono muted" style="background: var(--card); border: 1px solid var(--line);
     border-radius: 8px; padding: 0.8rem 1rem; white-space: pre-wrap; font-size: 0.78rem"
   >{{ last_poll.lines | join("\n") | settings_link("sources") }}</pre>
