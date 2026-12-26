@@ -190,7 +190,7 @@ work. After 1.0, the plan is for native config backup and native SNMP collection
 to replace the engines.
 
 For the earlier phases and their status, see the
-[phased roadmap](docs/architecture.md#phased-roadmap).
+[phased roadmap](https://github.com/dsmorgan/patchbay/blob/v0.52.0/docs/architecture.md#phased-roadmap).
 
 ## License and credits
 
