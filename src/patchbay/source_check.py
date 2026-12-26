@@ -139,10 +139,20 @@ def _pfsense(client: httpx.Client, s: Settings) -> None:
     _need(isinstance(body, dict) and "data" in body)
 
 
-PROBES: dict[str, Callable[[httpx.Client, Settings], None]] = {
-    "librenms": _librenms, "oxidized": _oxidized, "phpipam": _phpipam,
-    "unifi": _unifi, "opnsense": _opnsense, "pfsense": _pfsense,
-}
+def _probes() -> dict[str, Callable[[httpx.Client, Settings], None]]:
+    from . import stats
+
+    out: dict[str, Callable[[httpx.Client, Settings], None]] = {
+        "librenms": _librenms, "oxidized": _oxidized, "phpipam": _phpipam,
+        "unifi": _unifi, "opnsense": _opnsense, "pfsense": _pfsense,
+    }
+    for backend in stats.BACKENDS.values():
+        if backend.source is not None and backend.probe is not None:
+            out[backend.name] = backend.probe
+    return out
+
+
+PROBES = _probes()
 
 
 def _vsphere(s: Settings) -> None:

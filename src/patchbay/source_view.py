@@ -15,7 +15,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from typing import Any, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -68,6 +69,15 @@ HINT_LINKS = {
 }
 URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
 SETUP_SOURCE = "unifi"     # the source that setup has a screen for (#687)
+for _name, _spec in SOURCES.items():
+    if _spec.part_labels:
+        PARTS[_name] = _spec.part_labels
+    if _spec.example:
+        EXAMPLES[_name] = _spec.example
+    if _spec.hint:
+        HINTS[_name] = _spec.hint
+    if _spec.url:
+        URLS = (*URLS, _name) if _name not in URLS else URLS
 OWN, DROP = "own.", "drop."      # a plugin's input, and the one that deletes a saved secret
 AGAIN = "Enter this again. patchbay doesn't send a saved one to a new address, or without " \
         "the certificate check it was saved with."
@@ -298,11 +308,11 @@ def needs_again(name: str) -> Refused:
         return Refused(
             "Enter the credential again. You changed a setting that it was saved with, or how "
             "patchbay checks the server, or patchbay can't read the saved one.",
-            {OWN + p: AGAIN_PLUGIN for p in src.plugin_secrets(name)})
+            dict.fromkeys((OWN + p for p in src.plugin_secrets(name)), AGAIN_PLUGIN))
     return Refused(
         "Enter the credential again. You changed where patchbay sends it or how it checks the "
         "server, or patchbay can't read the saved one.",
-        {p: AGAIN for p in PARTS[name]})
+        dict.fromkeys(PARTS[name], AGAIN))
 
 
 def with_the_rest(doc: Mapping[str, Any], name: str, typed: Mapping[str, str]) -> dict[str, str]:

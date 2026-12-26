@@ -2013,6 +2013,40 @@ statistics calls the last poll made and the median poll time with discards
 on and with them off, kept separately, so you can compare the cost of the
 setting directly.
 
+### Statistics backend
+
+The **Statistics** section on **Settings** chooses where device graphs and
+optional port rates come from. **LibreNMS** is the default and keeps the
+current behavior. Choose **Grafana** to query a Prometheus-compatible
+datasource (for example VictoriaMetrics) through Grafana.
+
+- Add a **Grafana** data source with its address and a read-only service-account
+  token, then set **Grafana datasource UID** to the datasource's UID (such as
+  `mimir`).
+- Graphs are rendered by Grafana's `/render/d-solo/<uid>/...` image endpoint
+  (served by the standalone `grafana-image-renderer` service that Grafana
+  reaches through `[rendering] server_url`). The dashboard named by **Grafana
+  dashboard UID** (default `patchbay`) needs four timeseries panels, each with
+  a textbox variable `expr` as its target expression and `title` as its title
+  (`{{series}}` as the legend): `panelId=1` for bits/s (`Bps`, port traffic),
+  `panelId=2` for packets/s (`pps`, unicast packets, errors, and discards),
+  `panelId=3` for percent (CPU, memory, storage), and `panelId=4` for Celsius
+  (temperature). Import [grafana-dashboard.json](grafana-dashboard.json) for
+  this dashboard; its UID is `patchbay`. Patchbay passes the full PromQL in `var-expr` and the
+  device/interface name in `var-title`; TX/Out traffic is negated in the query
+  so it draws below the axis. If the backend is unreachable or has no data for
+  a device/interface, the graph or section is omitted; snapshots embed rendered
+  images as data URIs.
+- **Poll port rates from the statistics backend** is off by default. When on,
+  the poll writes per-port bit rates, errors, and discards from the `snmp` job
+  into `rate_history` and the ports' current rates (only interfaces already in
+  patchbay; container/virtual interfaces are ignored). Existing collectors keep
+  writing their rates either way. The poll shows as source `grafana` on `/ops`.
+- The backend is extensible: adapters register in `src/patchbay/stats/` and
+  can declare their own settings, data source, connection test, graphs, and
+  optional rate polling, so a direct Prometheus/VictoriaMetrics adapter can be
+  added without core changes.
+
 ### Certificate checks
 
 By default, each source uses the check that `PATCHBAY_TLS_VERIFY` sets. To give a source

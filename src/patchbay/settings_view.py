@@ -22,20 +22,24 @@ import os
 import re
 import sqlite3
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
-from typing import Any, Mapping
+from typing import Any, ClassVar
 
 from . import chosen_roles, settings_store as store
 from .attention import human_speed
+from .config import (
+    ALERT_SNAPSHOT_COOLDOWN_DEFAULT,
+    ALERT_SNAPSHOT_KEEP_DEFAULT,
+    CONFIG_KEEP_DEFAULT,
+    POLL_INTERVAL_DEFAULT,
+)
 from .device_view import seen_stale
-from .link_sources import marks
-from .source_kinds import port_group_sources
-from .config import (ALERT_SNAPSHOT_COOLDOWN_DEFAULT, ALERT_SNAPSHOT_KEEP_DEFAULT,
-                     CONFIG_KEEP_DEFAULT, POLL_INTERVAL_DEFAULT)
 from .normalize import canonical_name, declared_name_resolver
-from .stack import under_podman
 from .ports import natural, port_kind
 from .retention import DEFAULT_SPEC, parse_keep_spec
+from .source_kinds import port_group_sources
+from .stack import under_podman
 from .words import ROLE_NAME
 
 TEXT_MAX = 10_000       # characters in one input
@@ -227,7 +231,7 @@ class Clock(Text):
 
 class Keep(Text):
     """Snapshot retention: how many days, weeks, months, and years."""
-    TIERS = {"daily": "d", "weekly": "w", "monthly": "m", "yearly": "y"}
+    TIERS: ClassVar[dict[str, str]] = {"daily": "d", "weekly": "w", "monthly": "m", "yearly": "y"}
     parts = ("all", *TIERS, "first")
 
     def fill(self, v):
@@ -367,6 +371,25 @@ TABLES: dict[str, Table] = {
         order="The first one is leftmost, or at the top, depending on the layout."),
 }
 
+def _backend_names():
+    from . import stats
+
+    default = stats.DEFAULT_BACKEND
+    return [default, *sorted(n for n in stats.BACKENDS if n != default)]
+
+
+def _default_backend():
+    from . import stats
+
+    return stats.DEFAULT_BACKEND
+
+
+def _backend_choices():
+    from . import stats
+
+    return tuple((n, stats.BACKENDS[n].title) for n in _backend_names())
+
+
 SINGLES: dict[str, Single] = {
     "poll_interval": Single(
         "Time between polls",
@@ -379,6 +402,18 @@ SINGLES: dict[str, Single] = {
         "stores the rates, and no page or alert uses them yet.",
         Flag(), "off", label="Collect discard rates",
         docs="configuration.md#librenms-discard-rates"),
+    "stats_backend": Single(
+        "Statistics backend",
+        "Where device graphs and, when opted in, port rates come from. LibreNMS keeps the "
+        "current behavior; Grafana queries its datasource proxy and renders graphs.",
+        Choice(_backend_choices(), _default_backend()), "LibreNMS",
+        docs="configuration.md#statistics-backend"),
+    "stats_rate_poll": Single(
+        "Poll port rates from the statistics backend",
+        "Opt-in: in each poll, write per-port bit rates, errors and discards from the "
+        "statistics backend into the load view and port canaries. Off keeps the existing "
+        "collectors' rates.", Flag(), "off", label="Poll port rates from the backend",
+        docs="configuration.md#statistics-backend"),
     "librenms_pin_ips": Single(
         "Pin LibreNMS devices to their DNS addresses",
         "So a DNS outage doesn't mark every device down. Once sets each missing pin one time. "
@@ -459,9 +494,41 @@ SINGLES: dict[str, Single] = {
         docs="configuration.md#config-history"),
 }
 
+def _backend_singles() -> dict[str, Single]:
+    """The one-value settings that each statistics backend declares."""
+    from . import stats
+
+    out: dict[str, Single] = {}
+    for backend in stats.BACKENDS.values():
+        for spec in backend.settings:
+            if spec.name in SINGLES or spec.name in out:
+                raise ValueError(f"duplicate settings name from a statistics backend: {spec.name}")
+            if spec.kind == "flag":
+                inp: Text = Flag(default=bool(spec.default))
+                default = "on" if spec.default else "off"
+            else:
+                inp = Text()
+                default = "" if spec.default is None else str(spec.default)
+            out[spec.name] = Single(spec.title, spec.help, inp, default,
+                                    label=spec.label, docs=spec.docs)
+    return out
+
+
+SINGLES.update(_backend_singles())
+
+
+def _statistics_names() -> tuple[str, ...]:
+    from . import stats
+
+    return ("stats_backend",
+            *(spec.name for backend in stats.BACKENDS.values() for spec in backend.settings),
+            "stats_rate_poll")
+
+
 # the anchor and heading of each block of one-value settings
 GROUPS = (
     ("polling", "Polling", ("poll_interval", "librenms_discards", "librenms_pin_ips")),
+    ("statistics", "Statistics", _statistics_names()),
     ("updates", "Updates", ("update_check",)),
     ("backups", "Backups", ("backup_schedule", "backup_at", "backup_keep")),
     ("snapshots", "Snapshots", ("snapshot_at", "snapshot_keep", "snapshot_share")),
@@ -704,7 +771,8 @@ class Known:
         made = port_group_sources()
         return {r[0] for r in self._conn.execute(
             "SELECT vid FROM port_vlans WHERE device = ? AND interface = ? "
-            f"AND source NOT IN ({marks(made)})", (device, port, *made))}
+            "AND source NOT IN (SELECT value FROM json_each(?))",
+            (device, port, json.dumps(list(made))))}
 
     def own_name(self, name: str, *, role: bool = False) -> str | None:
         """The name patchbay has for what someone calls `name`, or None. `role`:
@@ -877,7 +945,7 @@ def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
     for name, t in TABLES.items():
         ordered, entries = store.SETTINGS[name].ordered, doc.get(name, [])
         rows = []
-        for rid, e in zip(row_ids(name, entries), entries):
+        for rid, e in zip(row_ids(name, entries), entries, strict=True):
             cells = [_cell(f.input, e.get(k), known, networks, t.own_name,
                            role=name == "device_roles")
                      for k, f in t.fields.items()]

@@ -29,7 +29,8 @@ REQUIRED = {
         "opnsense-api-user-privileges", "pfsense-rest-api-package",
         "poll-interval",
         "scheduled-backups", "sign-in-lifetime", "snapshot-retention",
-        "snapshots", "ssh-host-keys", "the-settings-file", "update-check",
+        "snapshots", "ssh-host-keys", "statistics-backend", "the-settings-file",
+        "update-check",
     ),
     "docs/podman.md": ("upgrade", "install-a-plugin"),
     "docs/collectors.md": (  # the starter plugin

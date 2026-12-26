@@ -75,7 +75,7 @@
       im.onerror = () => {
         im.dataset.dead = "1"; im.remove();
         if (--alive === 0) {
-          bar.textContent = "no utilization data in LibreNMS for this device";
+          bar.textContent = "no utilization data for this device";
           bar.className = "muted";
         }
       };
@@ -299,6 +299,7 @@ document.querySelectorAll("a.pg").forEach(a => a.addEventListener("click", e => 
   // scaling — so each graph gets an HTML caption naming the series with the
   // exact colors the image uses, and spelling out rrdtool's unit suffixes
   // (m = milli: 58.18m pps is a fraction of a packet/s, not mega). Issue #5.
+  const graphCaptions = {{ graph_captions | tojson }};
   const caption = (pairs, unit) => {
     const p = document.createElement("p");
     p.className = "muted";
@@ -340,18 +341,18 @@ document.querySelectorAll("a.pg").forEach(a => a.addEventListener("click", e => 
     bar.appendChild(b);
   });
   // colors are ground truth: In/Out/95th are what the /graph proxy paints
-  // (GRAPH_RECOLOR in web.py); the errors palette is what LibreNMS's
+  // (GRAPH_RECOLOR in stats/librenms.py); the errors palette is what LibreNMS's
   // port_errors graph emits, verified against a live SVG
-  const trafficCol = col(traffic, caption(
+  const trafficCol = col(traffic, graphCaptions ? caption(
     [["#58b9c3", "In"], ["#6d83c4", "Out"], ["#cfa049", "95th pct"]],
-    "bits/s — k = thousand, M = million, G = billion"));
-  const errorsCol = col(errors, caption(
+    "bits/s — k = thousand, M = million, G = billion") : document.createElement("div"));
+  const errorsCol = col(errors, graphCaptions ? caption(
     [["#ff3300", "Errors In"], ["#ff6633", "Errors Out"],
      ["#805080", "Discards In"], ["#c0a060", "Discards Out"]],
-    "packets/s — m = milli (thousandths), k = thousand"));
+    "packets/s — m = milli (thousandths), k = thousand") : document.createElement("div"));
   traffic.onerror = () => {
     bar.remove();
-    flex.replaceChildren("no graph in LibreNMS for this port");
+    flex.replaceChildren("no graph for this port");
     flex.className = "muted";
   };
   errors.onerror = () => { errors.dataset.dead = "1"; errorsCol.remove(); };
