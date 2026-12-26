@@ -32,9 +32,8 @@ import re
 # fingerprint of the rules to this number, so a rule change without a bump
 # fails there. 2: case-insensitive names, pw/otp/tls, attributes, CDATA and
 # comments, PEM by shape, keyed stamps. 3: more secret names, attributes
-# scanned in one pass (#182). 4: broad JSON key names and name/value pairs
-# (#605).
-REDACTION_VERSION = 4
+# scanned in one pass (#182).
+REDACTION_VERSION = 3
 
 # matched as substrings of the tag NAME, without regard to case, not exact
 # tags: plugins invent names like <rocommunity>, <sharedsecret>,
@@ -55,15 +54,6 @@ SECRET_TAG_NAMES = ("api",)
 _SECRET_NAME_RE = re.compile(
     "|".join(SECRET_TAG_WORDS)
     + "|(?:^|[-_])(?:" + "|".join(SECRET_TAG_NAMES) + ")(?:$|[-_])", re.I)
-
-# JSON config keys use the same words, plus camelCase names such as
-# bindPw/authorization and voucherCode/accessCode/pinCode (#605). `author`
-# stays text; authorization is a secret.
-_SECRET_KEY_WORDS = tuple(dict.fromkeys((*SECRET_TAG_WORDS, "wep", "wpa", "encrypted")))
-SECRET_KEY_RE = re.compile(
-    "|".join("auth(?!or$)" if w == "auth" else w for w in _SECRET_KEY_WORDS)
-    + "|(?:^|[-_])(?:" + "|".join(SECRET_TAG_NAMES) + ")(?:$|[-_])"
-    + "|(?:voucher|access|pin)code", re.I)
 # a leaf element: optional attributes (kept), and content that is any mix of
 # text, whitespace, CDATA sections, and comments (either may hold '<'). Their
 # bodies are tempered: they cannot run past their own terminator, so a match
