@@ -64,6 +64,8 @@ def test_the_legend_is_above_each_map_and_the_tips_are_under_it(client, tmp_path
         assert at == sorted(at)
         assert body.count('<p class="maphint">') == len(maps)
         assert body.count("  .legend {") == 1       # one rule for both
+    # and Topology keeps room for the note that a picked VLAN adds
+    assert "applyLegend(true);\n  });\n  applyLegend();" in snap
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node to run the script")

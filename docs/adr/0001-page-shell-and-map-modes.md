@@ -83,7 +83,7 @@ always wins over the mode's opacity).
 shows an item iff `data-modes` contains `state.view`; `#leg-vlan` additionally requires
 `state.vlan != null`, `#leg-peak` requires `state.load === "peak"`. Assignments:
 
-- thickness, ports key, nodes key, hint → all modes.
+- thickness, ports key, nodes key → all modes. The hint is under the map, not in the legend (#792).
 - **new** "confirmed cable" (solid grey) and "inferred cable" (dashed grey) → `wiring`.
 - LLDP/CDP, switch MAC-table, hypervisor-reported, declared, unmanaged feed → `evidence`.
 - VM on host, WAN, BMC/out-of-band → `wiring vlan evidence` (structural, still coloured there).
