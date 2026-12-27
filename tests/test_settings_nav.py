@@ -298,9 +298,9 @@ def test_search_snippets_follow_how_patchbay_runs(monkeypatch):
         return next(e.text for e in nav._index() if e.anchor == "live-snapshot_share")
 
     monkeypatch.setenv("container", "oci")
-    assert "compose.yaml" in share_text() and "drop-in" not in share_text()
+    assert "compose.yaml" in share_text() and "Send snapshots to a host folder" not in share_text()
     monkeypatch.setenv("container", "podman")
-    assert "drop-in" in share_text() and "compose.yaml" not in share_text()
+    assert "Send snapshots to a host folder" in share_text() and "compose.yaml" not in share_text()
 
 
 # --- badges count problems only (#541) -----------------------------------------
