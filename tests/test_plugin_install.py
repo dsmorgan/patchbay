@@ -64,7 +64,7 @@ def _runner(calls, code=0, marker="plugin"):
 
 
 def _check(code=0, stderr=""):
-    def check(project, plugins_dir, timeout):
+    def check(project, plugins_dir, image, timeout):
         return _result(code, "", stderr)
     return check
 
@@ -110,6 +110,27 @@ def test_library_warning_names_plugin_and_library_and_repeats(tmp_path, capsys):
     assert pi.install(plugins, target, excludes) is True
     error = capsys.readouterr().err
     assert "needs-newer" in error and "httpx" in error
+
+
+def test_the_images_library_wins_over_a_wheel_in_the_folder_and_still_warns(tmp_path, capsys):
+    """#803: with the newer library in the folder, the check resolved to it, so
+    nothing said that the plugin runs with the image's version."""
+    _need_uv()
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    excludes = tmp_path / "excludes.txt"
+    excludes.write_text("patchbay\nhttpx\n", encoding="utf-8")
+    _wheel(plugins, "needs-newer", "1.0.0", deps=("httpx>=999",))
+    _wheel(plugins, "fits", "1.0.0", deps=("httpx",))
+    _wheel(plugins, "httpx", "999.0")
+    target = tmp_path / "state" / "plugins"
+    assert pi.install(plugins, target, excludes) is True
+    error = capsys.readouterr().err
+    assert "plugin needs-newer needs a different version of a library" in error
+    assert "plugin fits needs" not in error
+    assert "installed httpx" not in error and "not installing httpx" in error
+    assert not any(path.name.startswith("httpx") for path in target.iterdir())
+    assert pi.skipped(target) == []
 
 
 def test_missing_folder_logs_info_without_touching_a_read_only_parent(tmp_path, capsys):
