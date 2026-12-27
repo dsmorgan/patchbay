@@ -3721,9 +3721,13 @@ def settings_entry(request: Request, body: dict = Depends(_settings_body)):
     """Add an entry, or with an `id`, change it."""
     name, saved = _edited_setting(body, settings_view.TABLES), []
 
+    def holder(switch: str) -> str | None:
+        with contextlib.closing(_conn()) as conn:
+            return settings_view.name_holder(conn, switch)
+
     def edit(doc: dict) -> dict:
         doc, rid = settings_view.save_row(doc, name, str(body.get("id") or "") or None,
-                                          body.get("inputs"))
+                                          body.get("inputs"), holder)
         saved.append(rid)
         return doc
 
