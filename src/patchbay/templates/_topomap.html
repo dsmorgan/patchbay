@@ -1075,19 +1075,24 @@ function applyVlan() {
 // --- legend: every .item carries data-modes; shown iff it names the
 // current view. #leg-vlan additionally needs a VLAN picked, #leg-peak needs
 // the peak sample ------------------------------------------------------------
-function applyLegend() {
+const vlanNote = o => {
+  const name = o.text.includes("·") ? " (" + o.text.split("·")[1].trim() + ")" : "";
+  return `dimmed = not carrying VLAN ${o.value}${name}`;
+};
+// the longest that a pick can show: applyChrome() keeps room for it, so that
+// picking a VLAN doesn't move the map under the legend (#792)
+const LONGEST_NOTE = Array.from(vlansel.options).filter(o => o.value).map(vlanNote)
+  .reduce((a, b) => b.length > a.length ? b : a, "");
+function applyLegend(measuring = false) {
   document.querySelectorAll("#legend > .item[data-modes]").forEach(el => {
     el.style.display = el.dataset.modes.split(" ").includes(state.view) ? "" : "none";
   });
   document.getElementById("leg-peak").style.display = state.load === "peak" ? "" : "none";
   const lv = document.getElementById("leg-vlan");
-  if (state.vlan == null) {
-    lv.style.display = "none";
-  } else {
-    const opt = Array.from(vlansel.options).find(o => o.value === String(state.vlan));
-    const name = opt && opt.text.includes("·") ? " (" + opt.text.split("·")[1].trim() + ")" : "";
-    lv.textContent = `dimmed = not carrying VLAN ${state.vlan}${name}`;
-  }
+  const opt = Array.from(vlansel.options).find(o => o.value === String(state.vlan));
+  lv.textContent = measuring ? LONGEST_NOTE : state.vlan == null ? "" :
+    opt ? vlanNote(opt) : `dimmed = not carrying VLAN ${state.vlan}`;
+  if (!lv.textContent) lv.style.display = "none";
 }
 
 // --- toolbar: DOM <- state, and the chip strip for state whose control is
@@ -1269,8 +1274,9 @@ function applyChrome() {
               VIEWS, state.view, v => {
     state.view = v;
     applyControls();
-    applyLegend();
+    applyLegend(true);
   });
+  applyLegend();
 }
 // read #topo's size after anything that may have changed it; under tiers a
 // new height moves every lane, and the nodes with them

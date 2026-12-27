@@ -59,8 +59,8 @@ What it does share:
   (Internet · Routing · Networks), same status-dot vocabulary, the same
   bordered frame with scroll-zoom, background-pan, and a fit button.
 - **The toolbar grammar**: a segmented control for view modes, filter
-  chips for boolean display toggles (#36), a horizontal legend below the
-  frame whose items show per-mode.
+  chips for boolean display toggles (#36), a horizontal legend above the
+  frame whose items show per-mode (above since #792).
 - **The server-side builder pattern**: `build_routed_graph(conn, settings)`
   beside `build_topology_graph()`, so the snapshot can embed the routed view
   later without a reimplementation. v1 ships live-only; wiring it into the
