@@ -1518,6 +1518,16 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     started = db.now()
     inferred = 0
     declared_names: dict[tuple[str, str], str] = {}
+    # a source can report a device under the name of a switch that someone
+    # added, and write to the switch's row (#795). What only the switch had
+    # goes: its model, and its cables, whose '?' end is the switch
+    conn.execute("UPDATE devices SET model = NULL WHERE model LIKE 'declared · %' "
+                 "AND role IS NOT 'unmanaged-switch'")
+    conn.execute(
+        "DELETE FROM links WHERE source = 'fdb-inference' AND EXISTS ("
+        "SELECT 1 FROM devices d WHERE d.role IS NOT 'unmanaged-switch' AND ("
+        "(links.a_interface = '?' AND links.b_interface != '?' AND d.name = links.a_device) OR "
+        "(links.b_interface = '?' AND links.a_interface != '?' AND d.name = links.b_device)))")
     for label, ddev, diface in (declared or []):
         if label and holds_name(conn, label):
             label = None        # Settings says so beside the entry (#795)

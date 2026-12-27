@@ -418,6 +418,25 @@ def test_what_is_no_second_record_keeps_the_guess(net, own_first, ours, theirs, 
     assert (net.role("edge1"), net.role("other1")) == ("firewall", role)
 
 
+@pytest.mark.parametrize("reported", ["office", "office.example.net"])
+@pytest.mark.parametrize("os_, type_, role", [("linux", "server", None), ("ios", "network", "switch")])
+def test_a_device_under_the_name_of_an_unmanaged_switch(net, reported, os_, type_, role):
+    """#795: a server has no role, so it kept the switch's, and its cable."""
+    net.add("sw1", "ios", "network", ip="192.0.2.1")
+    net.collect()
+    declared = [("office", "sw1", "1/0/5")]
+    normalize.normalize(net.conn, declared_unmanaged=declared)
+    assert net.role("office") == "unmanaged-switch"
+    net.add(reported, os_, type_, ip="192.0.2.7")
+    for _ in range(3):
+        net.collect()
+        normalize.normalize(net.conn, declared_unmanaged=declared)
+        assert net.role("office") == role
+        assert net.role("unmanaged@sw1:1/0/5") == "unmanaged-switch"
+        assert {frozenset((r["a_device"], r["b_device"])) for r in net.conn.execute(
+            "SELECT a_device, b_device FROM links")} == {frozenset(("sw1", "unmanaged@sw1:1/0/5"))}
+
+
 def test_two_devices_that_only_librenms_knows_at_one_address(net):
     """Both guesses stand: neither is a source's word."""
     net.add("sw1", "ios", "network", ip="192.0.2.1")

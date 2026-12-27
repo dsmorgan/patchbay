@@ -1443,6 +1443,29 @@ def test_declared_unmanaged_label_collision_falls_back_to_auto_name(conn):
     assert get_dev(conn, "unmanaged@sw1:1/0/5") is not None
 
 
+def test_a_device_that_turns_up_under_an_unmanaged_switchs_name_keeps_it(conn):
+    # #795: the switch's cable stayed, on the device
+    dev(conn, "sw1", "librenms", last_seen=NOW, role="switch")
+    declared = [("office", "sw1", "1/0/5")]
+    normalize(conn, declared_unmanaged=declared)
+    pdb.upsert_device(conn, name="office", source="unifi", status="down",
+                      mgmt_ip="192.0.2.7", role="ap")
+    for _ in range(2):
+        normalize(conn, declared_unmanaged=declared)
+        office = get_dev(conn, "office")
+        assert (office["role"], office["mgmt_ip"], office["source"]) == (
+            "ap", "192.0.2.7", "unifi")
+        assert "declared" not in (office["model"] or "")
+        assert get_dev(conn, "unmanaged@sw1:1/0/5")["role"] == "unmanaged-switch"
+        ends = {frozenset((r["a_device"], r["b_device"])) for r in conn.execute(
+            "SELECT a_device, b_device FROM links")}
+        assert ends == {frozenset(("sw1", "unmanaged@sw1:1/0/5"))}
+    # a free name is used, and the device keeps its own row
+    normalize(conn, declared_unmanaged=[("attic", "sw1", "1/0/5")])
+    assert get_dev(conn, "attic") and get_dev(conn, "office")
+    assert get_dev(conn, "unmanaged@sw1:1/0/5") is None
+
+
 def test_lldp_supersedes_unifi_link_on_same_port(conn):
     # the controller and LibreNMS LLDP report the same cable — one cable per
     # port: the device-level protocol wins, the controller relay is dropped
