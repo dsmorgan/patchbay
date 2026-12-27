@@ -88,8 +88,9 @@ SNMPv2c sends the community in plain text, so use it only on a network that you 
 1. In patchbay, [give the device the login](config-backup.md#set-up-backups-for-a-device), with the
    model `pfsense` and no enable password.
 
-> **This account can read every secret in the config,** such as VPN keys and password hashes.
-> pfSense has no read-only shell account. Use a password that you use nowhere else.
+> **pfSense treats this account as an administrator.** It can read every secret in the config, such as
+> VPN keys and password hashes, and may be able to change the firewall. pfSense has no read-only shell
+> account, so use a password that you use nowhere else.
 
 ## Watch WireGuard tunnels
 
