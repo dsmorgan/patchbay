@@ -10,6 +10,10 @@ engine updates. An engine's security update ships as a patch release, even when 
 didn't change. MariaDB and Redis are pinned by digest in the stack file's template, and
 `.github/dependabot.yml` says how to take an update of one.
 
+From 1.0, only the newest minor gets patch releases. After 1.5.0, don't tag 1.4.3: the image tags `1`
+and `latest` follow the last tag pushed, so they would go back to a version that can't open a 1.5
+database.
+
 ## Make the release commit
 
 A release is one commit, `Release X.Y.Z`. It does the following:

@@ -113,7 +113,7 @@ mounted at `/plugins` or in a small image of your own. [Install a plugin](../plu
 steps. **Settings > Sources** lists a wheel that didn't install, with the reason.
 
 - List what your package needs, but don't pin a library that patchbay uses to one version, or the
-  two can't be installed together.
+  two can't be installed together. See [Python and libraries](#python-and-libraries).
 - Don't list `patchbay` itself. The package of that name on PyPI is another project's, and pip could
   install it. A plugin always runs where patchbay is installed already.
 - If your module calls `register()` for more collectors than the one that the entry point names,
@@ -122,6 +122,18 @@ steps. **Settings > Sources** lists a wheel that didn't install, with the reason
 **A plugin is trusted code.** It runs inside patchbay, with everything that patchbay can read: the
 database, the key file, and every other source's address and credential. Say in your README what it
 connects to.
+
+### Python and libraries
+
+Your plugin runs on the Python and the libraries in patchbay's image. From patchbay 1.0:
+
+- **`httpx` stays for all of 1.x,** with the calls that 1.0's version has.
+- **No other library in the image is part of the contract.** Any release can update or remove one. If
+  you import one, list it as a dependency, and tell people to put its wheel in the plugin folder too.
+  patchbay uses that wheel only when the image doesn't have the library.
+- **Python can move up in a minor release,** never in a patch release, and the upgrade notes say so. A
+  wheel for any Python, such as `py3-none-any`, keeps working if your code does. A compiled wheel is
+  for one version, so build it again.
 
 ## When a plugin fails
 
