@@ -1443,13 +1443,16 @@ def test_declared_unmanaged_label_collision_falls_back_to_auto_name(conn):
     assert get_dev(conn, "unmanaged@sw1:1/0/5") is not None
 
 
-def test_a_device_that_turns_up_under_an_unmanaged_switchs_name_keeps_it(conn):
+@pytest.mark.parametrize("ports", [(), ("eth0",), ("eth0", "eth1")])
+def test_a_device_that_turns_up_under_an_unmanaged_switchs_name_keeps_it(conn, ports):
     # #795: the switch's cable stayed, on the device
     dev(conn, "sw1", "librenms", last_seen=NOW, role="switch")
     declared = [("office", "sw1", "1/0/5")]
     normalize(conn, declared_unmanaged=declared)
-    pdb.upsert_device(conn, name="office", source="unifi", status="down",
-                      mgmt_ip="192.0.2.7", role="ap")
+    i = pdb.upsert_device(conn, name="office", source="unifi", status="down",
+                          mgmt_ip="192.0.2.7", role="ap")
+    for p in ports:         # a device's only port would take the cable's "?" end
+        pdb.upsert_interface(conn, device_id=i, name=p)
     for _ in range(2):
         normalize(conn, declared_unmanaged=declared)
         office = get_dev(conn, "office")

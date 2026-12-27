@@ -418,16 +418,17 @@ def test_what_is_no_second_record_keeps_the_guess(net, own_first, ours, theirs, 
     assert (net.role("edge1"), net.role("other1")) == ("firewall", role)
 
 
+@pytest.mark.parametrize("ports", [("eth0",), ("eth0", "eth1")])
 @pytest.mark.parametrize("reported", ["office", "office.example.net"])
 @pytest.mark.parametrize("os_, type_, role", [("linux", "server", None), ("ios", "network", "switch")])
-def test_a_device_under_the_name_of_an_unmanaged_switch(net, reported, os_, type_, role):
+def test_a_device_under_the_name_of_an_unmanaged_switch(net, reported, os_, type_, role, ports):
     """#795: a server has no role, so it kept the switch's, and its cable."""
     net.add("sw1", "ios", "network", ip="192.0.2.1")
     net.collect()
     declared = [("office", "sw1", "1/0/5")]
     normalize.normalize(net.conn, declared_unmanaged=declared)
     assert net.role("office") == "unmanaged-switch"
-    net.add(reported, os_, type_, ip="192.0.2.7")
+    net.add(reported, os_, type_, ip="192.0.2.7", ports=ports)
     for _ in range(3):
         net.collect()
         normalize.normalize(net.conn, declared_unmanaged=declared)

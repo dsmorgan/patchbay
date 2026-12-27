@@ -1518,16 +1518,6 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     started = db.now()
     inferred = 0
     declared_names: dict[tuple[str, str], str] = {}
-    # a source can report a device under the name of a switch that someone
-    # added, and write to the switch's row (#795). What only the switch had
-    # goes: its model, and its cables, whose '?' end is the switch
-    conn.execute("UPDATE devices SET model = NULL WHERE model LIKE 'declared · %' "
-                 "AND role IS NOT 'unmanaged-switch'")
-    conn.execute(
-        "DELETE FROM links WHERE source = 'fdb-inference' AND EXISTS ("
-        "SELECT 1 FROM devices d WHERE d.role IS NOT 'unmanaged-switch' AND ("
-        "(links.a_interface = '?' AND links.b_interface != '?' AND d.name = links.a_device) OR "
-        "(links.b_interface = '?' AND links.a_interface != '?' AND d.name = links.b_device)))")
     for label, ddev, diface in (declared or []):
         if label and holds_name(conn, label):
             label = None        # Settings says so beside the entry (#795)
@@ -2689,6 +2679,15 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
         _merge_group(conn, rows, key, kinds)
     _rename_refs(conn)
     chosen_roles.apply(conn)        # before anything below reads a role
+    # a source can report a device under the name of a switch that someone
+    # added, and write to the switch's row (#795). What only the switch had
+    # goes: its model, and its cables. It goes before the next steps, which would give
+    # such a cable the port of a device that has only one
+    conn.execute("UPDATE devices SET model = NULL WHERE model LIKE 'declared · %' "
+                 "AND role IS NOT 'unmanaged-switch'")
+    conn.execute("DELETE FROM links WHERE source = 'fdb-inference' AND NOT EXISTS ("
+                 "SELECT 1 FROM devices d WHERE d.role = 'unmanaged-switch' "
+                 "AND d.name IN (links.a_device, links.b_device))")
     _demote_kernel_link_ends(conn)
     _fuse_links(conn)
     _fill_single_port_links(conn)
