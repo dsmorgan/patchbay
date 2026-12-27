@@ -15,8 +15,9 @@ than an installed plugin does, is skipped and the others keep working. The
 image's own packages (including patchbay itself) are passed to uv's
 ``--excludes``, so a plugin may depend on them and still stays at the versions
 the image shipped with. A dry-run uv install without the excludes then checks
-those dependency requirements against the image's versions and logs a warning
-naming the plugin and the library when one needs another version.
+those dependency requirements against the image's versions, whatever versions
+the folder holds, and logs a warning naming the plugin and the library when one
+needs another version.
 
 Installation is fail-open: an unreadable wheel, a failed dependency, or a time
 limit logs the error and starts patchbay without the plugins that didn't
@@ -35,9 +36,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from collections.abc import Callable
+from importlib import metadata
 from pathlib import Path
 
 DEFAULT_PLUGINS_DIR = Path("/plugins")
@@ -63,7 +66,7 @@ UV_PROGRESS = re.compile(
 TIMED_OUT = "The time limit for installing plugins passed."
 
 Runner = Callable[[list[str], Path, Path, Path, float], subprocess.CompletedProcess[str]]
-Checker = Callable[[str, Path, float], subprocess.CompletedProcess[str]]
+Checker = Callable[[str, Path, dict[str, str], float], subprocess.CompletedProcess[str]]
 
 
 def _normalize(name: str) -> str:
@@ -211,14 +214,31 @@ def _run_uv(projects: list[str], target: Path, plugins_dir: Path,
         capture_output=True, text=True, check=False, timeout=timeout)
 
 
-def _check_uv(project: str, plugins_dir: Path,
+def _check_uv(project: str, plugins_dir: Path, image: dict[str, str],
               timeout: float) -> subprocess.CompletedProcess[str]:
-    """Resolve one plugin against the image's installed libraries, without changes."""
-    return subprocess.run(
-        [DEFAULT_UV, "pip", "install", "--python", sys.executable, "--dry-run",
-         "--no-index", "--find-links", str(plugins_dir), "--offline", "--no-build",
-         "--no-cache", "--no-progress", "--no-python-downloads", project],
-        capture_output=True, text=True, check=False, timeout=timeout)
+    """Resolve one plugin against the image's installed libraries, without changes.
+    The constraints keep uv from taking another version of one from the folder,
+    which the real install never does (#803)."""
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8") as constraints:
+        constraints.writelines(f"{name}=={version}\n" for name, version in image.items())
+        constraints.flush()
+        return subprocess.run(
+            [DEFAULT_UV, "pip", "install", "--python", sys.executable, "--dry-run",
+             "--no-index", "--find-links", str(plugins_dir), "--offline", "--no-build",
+             "--no-cache", "--no-progress", "--no-python-downloads",
+             "--constraints", constraints.name, project],
+            capture_output=True, text=True, check=False, timeout=timeout)
+
+
+def _image_versions(excludes: str) -> dict[str, str]:
+    """The version of each library in the image that a plugin can't replace."""
+    versions = {}
+    for name in excludes.split():
+        try:
+            versions[_normalize(name)] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            continue
+    return versions
 
 
 def _remove(path: Path) -> None:
@@ -262,12 +282,12 @@ def _installed_versions(target: Path) -> dict[str, str]:
     return versions
 
 
-def _warn_library_versions(projects: list[str], plugins_dir: Path,
+def _warn_library_versions(projects: list[str], plugins_dir: Path, image: dict[str, str],
                            check: Checker, timeout: float) -> None:
     """Warn when a plugin needs a library at a different version than the image ships."""
     for project in sorted(projects):
         try:
-            result = check(project, plugins_dir, timeout)
+            result = check(project, plugins_dir, image, timeout)
         except subprocess.TimeoutExpired:
             print(f"patchbay: dependency check timed out for plugin {project}",
                   file=sys.stderr)
@@ -321,8 +341,8 @@ def _install(plugins_dir: Path, target: Path, excludes_path: Path, timeout: floa
               file=sys.stderr)
         return False
     try:
-        excludes_path.read_bytes()
-    except OSError as error:
+        image = _image_versions(excludes_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as error:
         print(f"patchbay: cannot read {excludes_path}; starting without plugins: "
               f"{error}", file=sys.stderr)
         skips.append(_entry(plugins_dir, f"Nothing was installed. patchbay can't read "
@@ -340,6 +360,11 @@ def _install(plugins_dir: Path, target: Path, excludes_path: Path, timeout: floa
 
     print(f"patchbay: installing plugins from {plugins_dir}", file=sys.stderr)
     deadline = time.monotonic() + timeout
+    for project in [name for name in wheels if name in image]:
+        # uv would skip it, and call that a success
+        print(f"patchbay: not installing {project} from {plugins_dir}: patchbay uses its "
+              f"own version, {image[project]}", file=sys.stderr)
+        del wheels[project]
     installed: list[str] = []
     failed: dict[str, str] = {}
     present: dict[str, str] = {}
@@ -396,7 +421,7 @@ def _install(plugins_dir: Path, target: Path, excludes_path: Path, timeout: floa
         else:
             print(f"patchbay: installed {project}", file=sys.stderr)
     print(f"patchbay: installed plugins from {plugins_dir}", file=sys.stderr)
-    _warn_library_versions(installed, plugins_dir, check, timeout)
+    _warn_library_versions(installed, plugins_dir, image, check, timeout)
     return True
 
 
