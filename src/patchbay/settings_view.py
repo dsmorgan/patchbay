@@ -23,7 +23,7 @@ import re
 import sqlite3
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from . import chosen_roles, settings_store as store
 from .attention import human_speed
@@ -32,11 +32,11 @@ from .link_sources import marks
 from .source_kinds import port_group_sources
 from .config import (ALERT_SNAPSHOT_COOLDOWN_DEFAULT, ALERT_SNAPSHOT_KEEP_DEFAULT,
                      CONFIG_KEEP_DEFAULT, POLL_INTERVAL_DEFAULT)
-from .normalize import canonical_name, declared_name_resolver
+from .normalize import canonical_name, declared_name_resolver, holds_name
 from .stack import under_podman
 from .ports import natural, port_kind
 from .retention import DEFAULT_SPEC, parse_keep_spec
-from .words import ROLE_NAME
+from .words import ROLE_NAME, role_label
 
 TEXT_MAX = 10_000       # characters in one input
 
@@ -609,8 +609,10 @@ def read_entry(name: str, typed: Mapping[str, str]) -> dict:
 
 
 def save_row(doc: Mapping[str, Any], name: str, rid: str | None,
-             typed: Mapping[str, str]) -> tuple[dict[str, Any], str]:
-    """The doc with one entry added (no `rid`) or replaced, and its new id."""
+             typed: Mapping[str, str], holder: Callable[[str], str | None] = lambda _: None,
+             ) -> tuple[dict[str, Any], str]:
+    """The doc with one entry added (no `rid`) or replaced, and its new id.
+    `holder` is name_holder: an unmanaged switch can't take a device's name."""
     spec = store.SETTINGS[name]
     new = read_entry(name, typed)
     entries, at = _find(doc, name, rid) if rid else (list(doc.get(name, ())), None)
@@ -619,6 +621,11 @@ def save_row(doc: Mapping[str, Any], name: str, rid: str | None,
         return (spec.key(a) == spec.key(b) if spec.unique
                 else all(a.get(f) == b.get(f) for f in spec.fields))
 
+    # one saved before its name was taken can still change its port or note
+    if name == "unmanaged_switches" and "name" in new and (
+            at is None or entries[at].get("name") != new["name"]) and (
+            who := holder(new["name"])):
+        raise Refused(FIX, {"name": f"This is the name of {who}. Enter a different one."})
     if at is None or not same(entries[at], new):
         for i, e in enumerate(entries):
             if i != at and same(e, new):
@@ -680,6 +687,15 @@ def save_value(doc: Mapping[str, Any], name: str, was: str,
 ROLE_ORDER = ("switch", "router", "firewall", "hypervisor", "ap", "host")
 
 
+def name_holder(conn: sqlite3.Connection, name: str) -> str | None:
+    """What keeps an unmanaged switch you add from using `name`,
+    or None when the name is free."""
+    held = holds_name(conn, name)
+    if held is None:
+        return None
+    return f"another device ({role_label(held['role'])})" if held["role"] else "another device"
+
+
 class Known:
     """The devices, ports, and networks that patchbay has discovered: what
     the pickers offer, and what an entry's names are checked against."""
@@ -714,6 +730,9 @@ class Known:
             return own
         return next((n for n in (own, canonical_name(own), canonical_name(name))
                      if n in self._hosts), None)
+
+    def holder(self, name: str) -> str | None:
+        return name_holder(self._conn, name)
 
     def ports(self, device: str) -> set[str]:
         """Every port of a device, by its own name."""
@@ -883,6 +902,8 @@ def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
                      for k, f in t.fields.items()]
             if name == "internet" and "port" not in e and (landed or e is not entries[0]):
                 cells[1] = {"text": "", "tag": "not on the map: add its port", "warn": True}
+            if name == "unmanaged_switches" and "name" in e and (who := known.holder(e["name"])):
+                cells[1] |= {"tag": f"not used: {who} has this name", "warn": True}
             inputs = {input_name(k, p): text for k, f in t.fields.items()
                       for p, text in f.input.fill(e.get(k)).items()}
             rows.append({"id": rid, "cells": cells, "note": e.get("note", ""),

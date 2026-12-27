@@ -417,6 +417,49 @@ def test_unknown_names_save_and_are_marked(path, client):
     assert tags(client, "aliases") == [[], ["patchbay calls it core1"]]
 
 
+def test_an_unmanaged_switch_cannot_take_a_devices_name(path, client):
+    # #795: the maps don't use such a name, and nothing said why
+    network(path)
+    with pdb.connect(path) as c:
+        pdb.upsert_device(c, name="office", source="test", role="ap", status="down")
+        pdb.upsert_device(c, name="box1", source="test")       # no role
+        pdb.upsert_device(c, name="desk", source="declared", role="unmanaged-switch")
+        c.commit()
+
+    def refused(r):
+        assert r.status_code == 400
+        return r.json()["detail"]["errors"]
+
+    def switch(port, name):
+        return add(client, "unmanaged_switches", port__device="core1", port__port=port, name=name)
+
+    assert refused(switch("1/0/1", "office")) == {
+        "name": "This is the name of another device (access point). Enter a different one."}
+    assert refused(switch("1/0/1", "box1")) == {
+        "name": "This is the name of another device. Enter a different one."}
+    assert stored(path).doc.get("unmanaged_switches", []) == []
+    # another unmanaged switch's name is fine: one switch, plugged in twice
+    for port, name in (("1/0/1", "desk"), ("1/0/2", "desk"), ("1/0/10", "")):
+        assert switch(port, name).status_code == 200
+    row = shown(client, "unmanaged_switches")[0]
+    assert refused(save(client, "unmanaged_switches", row, name="office")).keys() == {"name"}
+    assert tags(client, "unmanaged_switches") == [[], [], []]
+
+
+def test_an_unmanaged_switch_whose_name_is_taken_later_says_so(path, client):
+    network(path)
+    put(path, {"unmanaged_switches": [{"port": "core1:1/0/1", "name": "hyp1"},
+                                      {"port": "core1:1/0/2", "name": "desk"}]})
+    assert tags(client, "unmanaged_switches") == [["not used"], []]
+    row = shown(client, "unmanaged_switches")[0]
+    assert "another device (hypervisor) has this name" in row["row"]
+    # its other fields can still change, and a free name clears the warning
+    assert save(client, "unmanaged_switches", row, note="in the attic").status_code == 200
+    row = shown(client, "unmanaged_switches")[0]
+    assert save(client, "unmanaged_switches", row, name="attic").status_code == 200
+    assert tags(client, "unmanaged_switches") == [[], []]
+
+
 def test_a_name_without_the_domain_of_its_alias_is_known(path, client):
     network(path)
     with pdb.connect(path) as c:

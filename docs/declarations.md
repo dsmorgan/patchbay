@@ -30,6 +30,10 @@ This doesn't merge two devices that your sources both report.
 Under **Unmanaged switches**, pick the port that the switch is plugged into, and give it a name if you
 like. patchbay draws the switch, with the devices that it sees on that port behind it.
 
+The name can't be one that another device has, even an access point that's offline. If a device turns
+up later with the same name, the entry says **not used**, and the maps show the switch as unmanaged
+until you change its name. If one switch is plugged into two ports, add both ports with the same name.
+
 ## Tie a management controller to its server
 
 Under **Management controllers**, pick the BMC, iDRAC, or CIMC, and the server that it manages.

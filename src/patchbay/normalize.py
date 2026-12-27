@@ -1240,6 +1240,15 @@ def feeding_ports(conn: sqlite3.Connection) -> dict[str, list[tuple[str, str]]]:
     return out
 
 
+def holds_name(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
+    """The device that keeps an unmanaged switch you add from using `name`: its
+    `role`, or None when the name is free. Devices are known by name, so a
+    switch called "hyp1" would rewrite the hypervisor's row. Another unmanaged
+    switch doesn't count: one name on two ports is one switch with two cables."""
+    row = conn.execute("SELECT role FROM devices WHERE name = ?", (name,)).fetchone()
+    return row if row and row["role"] != "unmanaged-switch" else None
+
+
 def unmanaged_feeds(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
     """One feeding port for each unmanaged switch (see feeding_ports)."""
     return {node: ports[-1] for node, ports in feeding_ports(conn).items()}
@@ -1510,14 +1519,8 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     inferred = 0
     declared_names: dict[tuple[str, str], str] = {}
     for label, ddev, diface in (declared or []):
-        if label:
-            # a label naming a real device would hijack it — upsert_device
-            # merges by name, so "hyp1=sw1:1/0/5" would rewrite the
-            # hypervisor's role. Fall back to the auto name instead.
-            row = conn.execute("SELECT role FROM devices WHERE name = ?",
-                               (label,)).fetchone()
-            if row and row["role"] != "unmanaged-switch":
-                label = None
+        if label and holds_name(conn, label):
+            label = None        # Settings says so beside the entry (#795)
         declared_names[(ddev, diface)] = label or f"unmanaged@{ddev}:{diface}"
     # Prune stale unmanaged nodes. upsert_link sorts ends, so '?' may be on
     # either side. Two cases:
