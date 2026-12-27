@@ -845,6 +845,10 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # evidence even when the vlans row itself came from IPAM
     sw_vids = {f"v{r['vid']}" for r in conn.execute(
         "SELECT vid FROM port_vlans UNION SELECT vid FROM device_vlans")}
+    exits: dict[str, list[str]] = {}
+    for d in defaults:
+        if d["rail"]:
+            exits.setdefault(d["rail"], []).extend(_exit_addresses(conn, d))
     out_rails = []
     for k in order:
         r = live[k]
@@ -858,8 +862,11 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         if k in pg_vids:
             classes.add("hypervisor")
         # address families the network carries, from its subnets — what
-        # the protocol view paints (a VLAN with no subnet has none)
-        fams = sorted({6 if ":" in c else 4 for c in r["subnets"]})
+        # the protocol view paints (a VLAN with no subnet has none). A
+        # carrier's also come from the addresses on the exit interface: an
+        # IPv6 /128 there names no subnet (#800)
+        fams = sorted({6 if ":" in c else 4
+                       for c in [*r["subnets"], *exits.get(k, ())]})
         out_rails.append({**r, "sources": sorted(r["sources"]),
                           "gateway6": r.get("gateway6"), "families": fams,
                           "evidence": [c for c in _EVIDENCE_ORDER if c in classes],

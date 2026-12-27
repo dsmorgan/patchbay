@@ -481,8 +481,9 @@ function nameList(names) {
        + ((names || []).length > cap ? `\n…and ${names.length - cap} more` : "");
 }
 const clip = (s, n) => s.length > n ? s.slice(0, Math.max(1, n - 1)) + "…" : s;
-// address-family classes for the protocol view: a rail's from its subnets,
-// an attachment's from the addresses it holds there
+// address-family classes for the protocol view: a rail's from its subnets
+// (a carrier's also from the firewall's addresses there), an attachment's
+// from the addresses it holds there
 const famCls = r => (r.families || []).map(f => ` fam-${f}`).join("");
 const legCls = ips => [...new Set((ips || []).filter(Boolean)
   .map(a => a.includes(":") ? " l6" : " l4"))].join("");

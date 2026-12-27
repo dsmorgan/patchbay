@@ -1475,7 +1475,9 @@ class Network(BaseModel):
     gateway: str | None = Field(description="The first router's address in it")
     gateway6: str | None
     routers: list[str]
-    families: list[int] = Field(description="IP versions its subnets carry")
+    families: list[int] = Field(description="IP versions its subnets carry; for a "
+                                "network that a default route leaves through, also "
+                                "those of the router's addresses there")
     evidence: list[str] = Field(description="Who reports the network, strongest "
                                 "first: firewall, switch, controller, hypervisor, "
                                 "ipam, route, other")
