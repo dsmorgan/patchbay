@@ -12,8 +12,8 @@ controller, through its Open API. The devices need no SNMP credential and no con
 1. On the controller, add an Open API application for patchbay:
    - Choose client credentials as its mode.
    - Give it read permission only.
-   - Turn on the controller's websocket, which the Open API needs.
    - Copy the client ID and the client secret.
+
 1. In patchbay, go to **Settings** > **Sources**, select **Add a source**, and choose **Omada**.
 1. Enter the controller's address, such as `https://omada.example.net`, with its port if it has one.
    Then enter the client ID and the client secret.
