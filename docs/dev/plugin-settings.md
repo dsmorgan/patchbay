@@ -132,8 +132,8 @@ Your plugin runs on the Python and the libraries in patchbay's image. From patch
   you import one, list it as a dependency, and tell people to put its wheel in the plugin folder too.
   patchbay uses that wheel only when the image doesn't have the library.
 - **Python can move up in a minor release,** never in a patch release, and the upgrade notes say so. A
-  wheel for any Python, such as `py3-none-any`, keeps working if your code does. A compiled wheel is
-  for one version, so build it again.
+  wheel for any Python, such as `py3-none-any`, keeps working if your code does. Build a
+  compiled wheel again, unless it uses Python's stable ABI (`abi3`).
 
 ## When a plugin fails
 

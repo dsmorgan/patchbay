@@ -63,8 +63,8 @@ Open **Settings** > **Sources**. The plugin has a row that says whether it loade
 - **loaded (not set up):** select **Add a source**, and choose the plugin. While sign-in is off,
   [import its settings](settings-file.md#plugins) instead.
 - **loaded and polled:** there's nothing to do. A plugin that needs no settings starts by itself.
-- **loaded (not configured, so not polled):** the plugin has no settings in patchbay, and says that
-  something it needs is missing. Its README says what.
+- **loaded (not configured, so not polled):** the plugin's own check says that something it
+  needs is missing. Its README says what.
 
 If you later change any setting of the plugin, enter its credential again.
 
