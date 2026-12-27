@@ -217,6 +217,13 @@ class _Roles:
 
     def before(self, name: str) -> None:
         """Call before the device is written."""
+        from ..normalize import canonical_name
+
+        # a switch that someone added under this name (#795): the device isn't
+        # one, and LibreNMS may have no role to put in its place
+        self.conn.execute("UPDATE devices SET role = NULL WHERE name IN (?, ?) "
+                          "AND role = 'unmanaged-switch' AND source = 'declared'",
+                          (name, canonical_name(name)))
         row = self._role(name)
         if row is not None:
             stored = self.stored(name)
