@@ -8,8 +8,8 @@ What to configure on each type of device, so that patchbay can
 | [Ruckus or Brocade ICX](#ruckus-or-brocade-icx) | Tried on an ICX 6450 | From the manual | `ironware` |
 | [Netgear M4300](#netgear-m4300) | Tried | Tried | `netgear` |
 | [Cisco IOS and IOS XE](#cisco-ios-and-ios-xe) | From the manual | From the manual | `ios` or `iosxe` |
-| [VyOS](#vyos) | SNMPv2c tried | From the manual | `vyos` |
-| [pfSense](pfsense.md#monitor-it-over-snmp) | Tried | Tried | `pfsense` |
+| [VyOS](#vyos) | SNMPv2c tried, with `network` in place of `client` | From the manual | `vyos` |
+| [pfSense](pfsense.md#monitor-it-over-snmp) | From the manual | Tried | `pfsense` |
 | [OPNsense](opnsense.md#monitor-it-over-snmp) | Tried | Comes with the API | None |
 | [UniFi](unifi.md) | Not needed | Not needed | None |
 | [Anything else](#other-devices) | See the maker's guide | See the maker's guide | |
@@ -60,9 +60,16 @@ user and community on the switch.
 
 ### Config backup
 
+1. If the switch signs you in through RADIUS or TACACS+, stop here. Add a read-only account on that
+   server instead, because the steps below replace it with local accounts.
 1. Run `show users`. You need an account of your own with privilege 0, and its password: the next
-   steps make the switch ask everyone for a local account. If you use RADIUS or TACACS+, don't run the
-   `default local` line, which replaces it.
+   steps make the switch ask everyone for a local account. If you have none, add one in
+   `configure terminal`:
+
+   ```
+   username YOUR_NAME privilege 0 password YOUR_PASSWORD
+   ```
+
 1. If SSH is off, turn it on by making a key. If SSH works already, skip this, because a new key
    changes the switch's [host key](config-backup.md#ssh-host-keys).
 
@@ -166,7 +173,13 @@ password that you use nowhere else.
 1. Check that you can sign in over SSH. If not, set a host name and a domain name, and then run
    `crypto key generate rsa modulus 2048` in `configure terminal`.
 1. Check that you have a local account of your own with privilege 15. The next step makes the switch
-   ask everyone for a local account, instead of a password that all share.
+   ask everyone for a local account, instead of a password that all share. If you have none, add one
+   in `configure terminal`:
+
+   ```
+   username YOUR_NAME privilege 15 secret YOUR_PASSWORD
+   ```
+
 1. Add the account:
 
    ```
