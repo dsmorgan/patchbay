@@ -52,7 +52,9 @@ file**. Or run:
 docker compose exec -T patchbay patchbay settings export > settings.toml
 ```
 
-An export leaves out credentials, webhook URLs, and the env file. It does describe your
+An export leaves out credentials, webhook URLs, and the env file. It also leaves out what
+you set on **Alerts**, the positions on the maps, and how long a sign-in lasts. To move
+everything to a new install, use a [backup](backup.md) instead. The export does describe your
 network. Notes survive an import and an export, but comments in the file don't.
 
 ## Import on the page

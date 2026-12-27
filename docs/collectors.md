@@ -168,8 +168,8 @@ A version 4 plugin needs no change. Set `contract_version = 5` if your plugin us
 version 5 adds. For an earlier one, see
 [Move from version 3 or earlier to 4](dev/plugin-settings.md#move-from-version-3-or-earlier-to-4).
 
-Until patchbay 1.0, a minor release can change the contract, and the changelog says how. From 1.0, a
-minor release only adds to it.
+Until patchbay 1.0, a minor release can change the contract, as the changelog says. From 1.0, it only
+adds to it. See also [Python and libraries](dev/plugin-settings.md#python-and-libraries).
 
 ## Writing into the model
 

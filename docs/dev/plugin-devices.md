@@ -12,6 +12,10 @@ count, and the device-down alert. If you read the role from the device or its co
 can [choose a device's role](../devices.md), and that wins over every source's. Keep writing the
 role that you know.
 
+Use `unmanaged-switch` for a switch that your source only infers, such as from what a controller sees
+behind a port. It's a node on the map, but it has no card or device count, and never raises the
+device-down alert. Don't use it for a switch that your source polls.
+
 A device without a role is under **Other monitored devices** on **Overview**, and raises no alert
 when it goes down. If it's on a switch port, the map shows it as a wired host.
 
