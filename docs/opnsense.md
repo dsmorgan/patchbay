@@ -71,7 +71,7 @@ the API, so the firewall needs no config backup login.
 
 1. In OPNsense, go to **System** > **Firmware** > **Plugins**, and install `os-net-snmp`.
 1. Go to **Services** > **Net-SNMP**, turn it on, and have it listen only on the address that
-   patchbay reaches. Leave the community empty, because it turns on unencrypted SNMP.
+   patchbay reaches. Leave the community empty. If you enter one, it also turns on unencrypted SNMP.
 1. If a firewall rule is needed, allow UDP 161 and ping from the patchbay host only.
 1. On the **SNMPv3 Users** tab, add a user with a password and an encryption key, and turn the user
    on. Apply.
