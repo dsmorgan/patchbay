@@ -49,7 +49,7 @@ each one to a share that a sync client or another machine reads.
    file doesn't mount `/share`.
 
 For Podman, see
-[Keep a volume in a host folder](podman.md#keep-a-volume-in-a-host-folder). Backups never go to the share.
+[Send snapshots to a host folder](podman.md#send-snapshots-to-a-host-folder). Backups never go to the share.
 
 If you run your own compose file, mount a folder in both patchbay services and
 set `PATCHBAY_SNAPSHOT_DELIVER_DIR` in [patchbay's env file](stack.md#edit-patchbays-env-file) to the

@@ -117,6 +117,8 @@ Then run `systemctl --user daemon-reload` and `systemctl --user restart patchbay
 
 ## Install a plugin
 
+This is optional: patchbay works without plugins.
+
 > **A plugin is trusted code.** It can read everything that patchbay can, including every credential. Install only
 > a plugin whose author you trust.
 
@@ -163,37 +165,35 @@ podman build --pull=always --build-arg PATCHBAY_VERSION=$VERSION \
   -t localhost/patchbay-plugins:$VERSION plugins
 ```
 
-## Keep a volume in a host folder
+## Send snapshots to a host folder
 
-This moves patchbay's data from its volume to `~/patchbay/data`, with Podman 5.0 or later. It isn't tested in
-CI, so [make a backup](backup.md), and copy it and the key file off the host first.
+You need this only if a sync client or another machine should read the [snapshots](snapshots.md) from a folder on
+the host. patchbay's other data stays in its volumes. This needs Podman 5.0 or later.
 
-1. With SELinux enforcing, run `mkdir -p ~/patchbay/data && chcon -R -t container_file_t ~/patchbay/data`.
-
-1. Move the data. If a step fails, the ones after it don't run, so the volume goes only after its copy is in
-   the folder:
+1. Stop patchbay, and make the folder:
 
    ```sh
    systemctl --user stop patchbay && \
-   mkdir -p ~/patchbay/data && \
-   (umask 077; podman volume export -o ~/patchbay/data.tar patchbay-data) && \
-   podman unshare tar -x -C ~/patchbay/data -f ~/patchbay/data.tar && \
-   podman unshare chown 10001:10001 ~/patchbay/data && \
-   podman unshare chmod 700 ~/patchbay/data && \
-   podman volume rm patchbay-data && \
-   mkdir -p ~/.config/containers/systemd/patchbay-data.volume.d && \
-   printf '[Volume]\nDevice=%s\nType=none\nOptions=bind\n' "$HOME/patchbay/data" > ~/.config/containers/systemd/patchbay-data.volume.d/local.conf && \
+   mkdir -p ~/patchbay-share ~/.config/containers/systemd/patchbay-share.volume.d && \
+   podman unshare chown 10001:10001 ~/patchbay-share && \
+   podman unshare chmod 755 ~/patchbay-share && \
+   printf '[Volume]\nDevice=%s\nType=none\nOptions=bind\n' "$HOME/patchbay-share" > ~/.config/containers/systemd/patchbay-share.volume.d/local.conf
+   ```
+
+1. With SELinux enforcing, run `podman unshare chcon -R -t container_file_t ~/patchbay-share`.
+
+1. Replace the `patchbay-share` volume, and start. This deletes the copies already in the volume, but patchbay
+   keeps its own copies:
+
+   ```sh
+   systemctl --user stop patchbay-share-volume.service && \
+   podman volume rm patchbay-share && \
    systemctl --user daemon-reload && \
-   systemctl --user stop patchbay-data-volume.service && \
    systemctl --user start patchbay
    ```
 
-1. Open patchbay. If your sources and devices are there, delete `~/patchbay/data.tar`, which holds the key file
-   and everything else. If patchbay asks for a setup code, the folder has no database. Don't set a password, and
-   keep `data.tar`: [restore your backup and key file](backup.md#move-to-a-new-host) on that page.
-
-To move `patchbay-share` or `patchbay-configs`, replace every `data` in the commands with `share` or `configs`.
-For `share`, use `chmod 755`, so that a sync client can read it. For `configs`, the owner is `30000:30000`.
+1. In **Settings**, under **Backups and snapshots**, turn on **Deliver snapshot copies to the share**. Then take a
+   snapshot, and look for `patchbay-latest.html` in the folder.
 
 ## Upgrade
 
@@ -317,7 +317,7 @@ rm -r ~/.config/patchbay
 ```
 
 With full copies, also run `sudo rm -f /etc/containers/systemd/users/$(id -u)/patchbay*`. A
-[host folder](#keep-a-volume-in-a-host-folder) stays until you delete it.
+[host folder](#send-snapshots-to-a-host-folder) stays until you delete it.
 
 ## Troubleshoot
 
