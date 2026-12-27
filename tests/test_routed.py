@@ -217,7 +217,7 @@ def test_wan_rail_takes_its_subnet_from_the_exit_interface(conn):
     by = {r["key"]: r for r in g["rails"]}
     wan = by["v299"]
     assert wan["wan"] and wan["subnets"] == ["100.64.0.0/20"]   # no /128 network
-    assert wan["families"] == [4] and "firewall" in wan["evidence"]
+    assert wan["families"] == [4, 6] and "firewall" in wan["evidence"]   # #800
     assert not wan["routed"] and wan["routers"] == [] and wan["gateway"] is None
     assert "v299" not in g["routers"][0]["rails"]
     assert wan["host_names"] == ["100.64.0.2"] and wan["unnamed"] == 0
@@ -1606,6 +1606,22 @@ def test_uplink_counts_in_a_routers_span_but_not_its_networks(conn):
 def test_uplink_addresses_fall_back_to_the_next_hop(conn, ip, ip6, ips):
     _wan_site(conn, ip, ip6)
     assert build_routed_graph(conn, _S())["routers"][0]["uplink"]["ips"] == ips
+
+
+@pytest.mark.parametrize("ip, ip6, families", [
+    ("100.64.12.250/20", "2001:db8:ff::1/128", [4, 6]),
+    ("100.64.12.250/20", "fe80::2/64", [4]),            # link-local says nothing
+    ("100.64.12.250/20", None, [4]),
+    (None, "2001:db8:ff::1/128", [6])])
+def test_carrier_network_has_the_families_of_the_exit_addresses(conn, ip, ip6, families):
+    """#800: a carrier often gives the firewall one IPv6 address, a /128,
+    which names no subnet. The lane still carries IPv6, as its dot shows,
+    and no other network changes."""
+    _wan_site(conn, ip, ip6)
+    by = {r["key"]: r for r in build_routed_graph(conn, _S())["rails"]}
+    assert by["v299"]["families"] == families
+    assert not any(":" in c for c in by["v299"]["subnets"])
+    assert by["v1"]["families"] == by["v20"]["families"] == [4]
 
 
 def test_default_route_without_a_lane_gives_no_uplink(conn):
