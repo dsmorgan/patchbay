@@ -17,20 +17,26 @@ What to configure on each type of device, so that patchbay can
 **Tried** means on a real device. If steps **from the manual** work for you, or don't,
 [say so in an issue](https://github.com/dsmorgan/patchbay/issues).
 
+The manuals are for FastIron 08.0.80 and M4300 software 12.0.15. Other versions can differ.
+
 ## Before you start
 
 - In the examples, `192.0.2.50` is the patchbay host, and `192.0.2.1` is the device. Replace them.
 - Replace `AUTH_PASSWORD`, `PRIVACY_PASSWORD`, and `BACKUP_PASSWORD` with passwords of your own. Use
-  different ones, with at least 8 characters.
-- Allow UDP 161, TCP 22, and ping from the patchbay host to the device, and from nowhere else that
-  doesn't need them.
+  a different one for each, with at least 8 letters and digits. Some devices don't take symbols.
+- On a switch, start at the `#` prompt. If yours ends in `>`, run `enable` first.
+- Allow UDP 161, TCP 22, and ping from the patchbay host to the device.
 - **Keep your admin session open** while you change how people sign in, and check in a second window
   that you can still sign in as admin. A mistake can lock you out.
 
-To check a backup account, sign in from the patchbay host with `ssh backup@192.0.2.1`, and run the
-command that shows the config. It must show all of it. On a switch, the prompt must end in `#`
-right after you sign in. If it can't, add an
-[enable password](config-backup.md#add-an-enable-password) to the login in patchbay.
+### Check a backup account
+
+From the patchbay host, sign in as the new user, such as with `ssh patchbay-backup@192.0.2.1`, and run
+the command that shows the config. It must show all of it.
+
+On a switch, the prompt must end in `#` right after you sign in. Only if yours can't do that, use an
+[enable password](config-backup.md#add-an-enable-password), set on the switch and on the login in
+patchbay. On an ICX, the usual enable password gives the account full admin rights.
 
 ## Ruckus or Brocade ICX
 
@@ -38,6 +44,7 @@ right after you sign in. If it can't, add an
 
 ```
 configure terminal
+snmp-server
 snmp-server view patchbay-all 1 included
 snmp-server group patchbay v3 priv read patchbay-all
 snmp-server user patchbay patchbay v3 auth sha AUTH_PASSWORD priv aes PRIVACY_PASSWORD
@@ -53,30 +60,38 @@ user and community on the switch.
 
 ### Config backup
 
-Privilege 5 is read-only. First make sure that you have an admin account with privilege 0, because
-the switch then asks everyone for a local account:
+1. Run `show users`. You need an account of your own with privilege 0, and its password: the next
+   steps make the switch ask everyone for a local account. If you use RADIUS or TACACS+, don't run the
+   `default local` line, which replaces it.
+1. If SSH is off, turn it on by making a key. If SSH works already, skip this, because a new key
+   changes the switch's [host key](config-backup.md#ssh-host-keys).
 
-```
-configure terminal
-crypto key generate rsa modulus 2048
-username backup privilege 5 password BACKUP_PASSWORD
-aaa authentication login default local
-aaa authentication login privilege-mode
-write memory
-```
+   ```
+   configure terminal
+   crypto key generate rsa modulus 2048
+   ```
 
-`crypto key generate` turns SSH on. Skip it if SSH works already, because a new key changes the
-switch's [host key](config-backup.md#ssh-host-keys). `privilege-mode` applies to everyone who signs
-in: they start at the `#` prompt, with the rights of their own account.
+1. Add a read-only account, which is privilege 5:
 
-Check the account with `show running-config`. If the switch refuses the command, allow it for
-read-only accounts:
+   ```
+   configure terminal
+   username patchbay-backup privilege 5 password BACKUP_PASSWORD
+   aaa authentication login default local
+   aaa authentication login privilege-mode
+   write memory
+   ```
 
-```
-configure terminal
-privilege exec level 5 show running-config
-write memory
-```
+   With `privilege-mode`, everyone who signs in starts at the `#` prompt, with the rights of their
+   own account.
+1. [Check the account](#check-a-backup-account) with `skip-page-display`, and then
+   `show running-config`. If the switch refuses one of them, allow it for read-only accounts, for
+   example:
+
+   ```
+   configure terminal
+   privilege exec level 5 show running-config
+   write memory
+   ```
 
 ## Netgear M4300
 
@@ -86,32 +101,40 @@ write memory
    the user `patchbay` with **Read Only** access. Keep this account: the SNMP user belongs to it.
 1. Go to **System** > **SNMP** > **SNMP V3** > **User Configuration**, select the user, and set
    SHA512 authentication and AES128 encryption, each with its own password.
+1. Check that LLDP sends and receives on the ports between your switches. patchbay finds the cables
+   with it.
 1. Save the configuration.
 
-In patchbay, choose the level `authPriv`, with `SHA-512` and `AES`. With `SHA`, the switch doesn't
-answer.
+In patchbay, choose the level `authPriv`, with `SHA-512` and `AES`.
 
 ### Config backup
 
 Only a level 15 account can show the config, and it can also change it. Use a password that you use
 nowhere else.
 
-```
-configure
-username backup level 15 password
-aaa authorization exec sshexec local
-line ssh
-authorization exec sshexec
-exit
-exit
-write memory
-```
+1. Check that SSH is on with `show ip ssh`. To turn it on, run `ip ssh server enable` at the `#`
+   prompt, before `configure`.
+1. Add the account. The switch asks for the password twice:
 
-The switch asks for the password after the second line. The `authorization` lines let level 15
-accounts start at the `#` prompt over SSH. Without them, the backup can look fine and miss most of
-the config. SSH is on by default.
+   ```
+   configure
+   username patchbay-backup level 15 password
+   ```
 
-Leave **Enable password** empty in patchbay.
+1. Let level 15 accounts start at the `#` prompt over SSH. Without this, the backup can look fine and
+   miss most of the config:
+
+   ```
+   aaa authorization exec sshexec local
+   line ssh
+   authorization exec sshexec
+   exit
+   exit
+   ```
+
+1. Run `write memory`, and answer `y`.
+1. [Check the account](#check-a-backup-account) with `show running-config`. Leave **Enable password**
+   empty in patchbay.
 
 ## Cisco IOS and IOS XE
 
@@ -120,7 +143,8 @@ Leave **Enable password** empty in patchbay.
 ```
 configure terminal
 access-list 10 permit host 192.0.2.50
-snmp-server group patchbay v3 priv access 10
+snmp-server view patchbay-all iso included
+snmp-server group patchbay v3 priv read patchbay-all access 10
 snmp-server user patchbay patchbay v3 auth sha AUTH_PASSWORD priv aes 128 PRIVACY_PASSWORD
 lldp run
 end
@@ -130,33 +154,41 @@ write memory
 If you already use access list 10, pick another number. In patchbay, choose the level `authPriv`,
 with `SHA` and `AES`.
 
+If patchbay doesn't learn which port each host is on, the switch may also need a group for its VLAN
+contexts. LibreNMS's
+[Cisco example](https://docs.librenms.org/Support/SNMP-Configuration-Examples/) has it.
+
 ### Config backup
 
 An account below privilege 15 sees only part of the config, so this account can also change it. Use a
 password that you use nowhere else.
 
-```
-configure terminal
-username backup privilege 15 secret BACKUP_PASSWORD
-line vty 0 4
-login local
-transport input ssh
-end
-write memory
-```
+1. Check that you can sign in over SSH. If not, set a host name and a domain name, and then run
+   `crypto key generate rsa modulus 2048` in `configure terminal`.
+1. Check that you have a local account of your own with privilege 15. The next step makes the switch
+   ask everyone for a local account, instead of a password that all share.
+1. Add the account:
 
-- **You need SSH first.** If it's off, set a host name and a domain name, and then run
-  `crypto key generate rsa modulus 2048`.
-- **`transport input ssh` turns Telnet off** on those lines.
-- **If the config has `aaa new-model`,** the switch refuses `login local`. Your AAA setup then has to
-  let the account sign in and start at privilege 15.
+   ```
+   configure terminal
+   username patchbay-backup privilege 15 secret BACKUP_PASSWORD
+   line vty 0 4
+   login local
+   end
+   write memory
+   ```
+
+   If the config has more lines, such as `line vty 5 15`, do the same for those. If it has
+   `aaa new-model`, leave out the two lines from `line vty 0 4`: your AAA setup decides who can sign in,
+   and has to let this account start at privilege 15.
+1. [Check the account](#check-a-backup-account) with `show running-config`.
 
 ## VyOS
 
 ### SNMP
 
-SNMPv2c is what was tried. Its community crosses the network in plain text, so use it only on a
-network that you trust:
+This is SNMPv2c. Its community crosses the network in plain text, so use it only on a network that you
+trust:
 
 ```
 configure
@@ -164,12 +196,15 @@ set service snmp community COMMUNITY authorization ro
 set service snmp community COMMUNITY client 192.0.2.50
 commit
 save
+exit
 ```
 
-SNMPv3 is encrypted. These commands are from the manual:
+SNMPv3 is encrypted. The engine ID is a number that you make up, in hexadecimal. Give each router a
+different one, and don't change it later:
 
 ```
 configure
+set service snmp v3 engineid 000000000000000000000001
 set service snmp v3 view patchbay oid 1
 set service snmp v3 group patchbay view patchbay
 set service snmp v3 group patchbay mode ro
@@ -181,24 +216,28 @@ set service snmp v3 user patchbay privacy type aes
 set service snmp v3 user patchbay privacy plaintext-password PRIVACY_PASSWORD
 commit
 save
+exit
 ```
 
-In patchbay, choose the level `authPriv`, with `SHA` and `AES`.
+In patchbay, choose the level `authPriv`, with `SHA` and `AES`. SNMPv3 here has no list of allowed
+hosts, so limit UDP 161 with a firewall rule.
 
 ### Config backup
 
-Every VyOS account is an administrator, so this one can also change the router. Use a password that
-you use nowhere else.
+This account is an administrator, so it can also change the router. Use a password that you use
+nowhere else. Don't call it `backup`, a name that VyOS keeps for itself.
 
 ```
 configure
 set service ssh
-set system login user backup authentication plaintext-password BACKUP_PASSWORD
+set system login user patchbay-backup authentication plaintext-password BACKUP_PASSWORD
 commit
 save
+exit
 ```
 
-Check the account with `show configuration commands`. The prompt ends in `$`, not `#`.
+[Check the account](#check-a-backup-account) with `show configuration commands`. The prompt ends in
+`$`, not `#`.
 
 ## Other devices
 
