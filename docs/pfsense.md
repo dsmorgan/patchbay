@@ -55,6 +55,42 @@ crosses the network in plain text at every poll.
 If the key can't read something, the poll's note on **Ops** names it, and patchbay reads the rest.
 Don't grant **WebCfg - All pages**: it gives the key every right there is.
 
+## Monitor it over SNMP
+
+SNMP is optional. It adds port traffic and the firewall's health.
+
+1. In pfSense, go to **Services** > **SNMP**, and turn on the service. You don't need the NET-SNMP
+   package.
+1. Replace the community `public` with one of your own, and bind the service to the interface that
+   patchbay reaches. Save.
+1. If patchbay reaches the firewall through its WAN interface, allow UDP 161 and ping from the
+   patchbay host only.
+1. In patchbay, [add the credential and the device](devices.md). It's SNMPv2c.
+
+SNMPv2c sends the community in plain text, so use it only on a network that you trust.
+
+## Back up its config
+
+1. In **System** > **User Manager**, add a user, such as `backup`. Don't use `admin`: it gets a
+   console menu instead of a command line.
+1. Save, and then edit the user. Under **Effective Privileges**, add only **User - System: Shell
+   account access**.
+1. In **System** > **Advanced** > **Admin Access**, turn on **Secure Shell**, and set **SSHd Key
+   Only** to **Password or Public Key**.
+1. If patchbay reaches the firewall through its WAN interface, allow TCP 22 from the patchbay host
+   only.
+1. Check the account from the patchbay host. This prints `1`:
+
+   ```sh
+   ssh backup@192.0.2.1 'grep -c "<pfsense>" /cf/conf/config.xml'
+   ```
+
+1. In patchbay, [give the device the login](config-backup.md#set-up-backups-for-a-device), with the
+   model `pfsense` and no enable password.
+
+> **This account can read every secret in the config,** such as VPN keys and password hashes.
+> pfSense has no read-only shell account. Use a password that you use nowhere else.
+
 ## Watch WireGuard tunnels
 
 pfSense knows whether a WireGuard tunnel is up only from the tunnel's gateway. If patchbay shows a

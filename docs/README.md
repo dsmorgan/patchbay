@@ -23,6 +23,7 @@ New here? [Install patchbay](install.md), and then [finish the setup](setup.md).
 
 - [Settings](settings.md): what each tab is for, how often patchbay polls, and the time zone.
 - [Devices](devices.md): add, change, pause, and delete monitored devices, and choose their roles.
+- [Set up SNMP and SSH on your devices](device-setup.md): ICX, Netgear, Cisco, VyOS, and others.
 - [Config backup](config-backup.md): logins, models, SSH host keys, and failed backups.
 - [Data sources](sources.md): add a system that patchbay reads, and the account that it needs.
 - [OPNsense](opnsense.md), [pfSense](pfsense.md), and [UniFi](unifi.md): how to connect each one.

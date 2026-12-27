@@ -64,6 +64,19 @@ password.
 | System: Configuration: Backups (in 26.1, Diagnostics: Backup / Restore) | It can restore a whole config, and patchbay doesn't need it |
 | Interfaces: Assign network ports | It can reassign the firewall's ports, and patchbay doesn't need it |
 
+## Monitor it over SNMP
+
+SNMP is optional. It adds port traffic and the firewall's health. The config history comes through
+the API, so the firewall needs no config backup login.
+
+1. In OPNsense, go to **System** > **Firmware** > **Plugins**, and install `os-net-snmp`.
+1. Go to **Services** > **Net-SNMP**, turn it on, and have it listen only on the address that
+   patchbay reaches.
+1. On the **SNMPv3 Users** tab, add a user with a password and an encryption key, and turn the user
+   on. Apply.
+1. In patchbay, [add the credential and the device](devices.md). Choose the level `authPriv`, with
+   `SHA` and `AES`.
+
 ## DHCP leases
 
 patchbay asks both ISC DHCPv4 and Dnsmasq for leases, and combines the answers. If your firewall

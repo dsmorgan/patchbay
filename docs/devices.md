@@ -16,7 +16,8 @@ You need:
 
 On each device, turn on SNMP, with a **read-only** community or user, and allow the
 patchbay host in its access list. Then, on the **SNMP** tab, add the credential and give
-it a name. Many devices can share one.
+it a name. Many devices can share one. [Set up SNMP and SSH on your devices](device-setup.md) has the
+steps for common devices.
 
 - **SNMPv2c** needs a community.
 - **SNMPv3** needs a user, a level, and the protocols and passwords for that level. Use
