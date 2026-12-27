@@ -568,8 +568,12 @@ def _plain_error(name: str, text: str) -> str:
     code = re.search(r"(?:error|response) '(\d{3})\b", text)
     if not code:
         return "Select Test connection to see why."
+    try:
+        status = int(code[1])
+    except ValueError:
+        return "Select Test connection to see why."
     e = httpx.HTTPStatusError("", request=httpx.Request("GET", "http://source"),
-                              response=httpx.Response(int(code[1])))
+                              response=httpx.Response(status))
     return source_check.explain(name, e, SOURCES[name].title)
 
 
