@@ -195,6 +195,16 @@ the host. patchbay's other data stays in its volumes. This needs Podman 5.0 or l
 1. In **Settings**, under **Backups and snapshots**, turn on **Deliver snapshot copies to the share**. Then take a
    snapshot, and look for `patchbay-latest.html` in the folder.
 
+To go back to the volume, or if patchbay doesn't start, run this. The folder and its files stay:
+
+```sh
+systemctl --user stop patchbay patchbay-share-volume.service
+rm -r ~/.config/containers/systemd/patchbay-share.volume.d
+podman volume rm patchbay-share
+systemctl --user daemon-reload
+systemctl --user start patchbay
+```
+
 ## Upgrade
 
 **Ops** shows these commands when a new release is out.
@@ -317,7 +327,8 @@ rm -r ~/.config/patchbay
 ```
 
 With full copies, also run `sudo rm -f /etc/containers/systemd/users/$(id -u)/patchbay*`. A
-[host folder](#send-snapshots-to-a-host-folder) stays until you delete it.
+[snapshot folder](#send-snapshots-to-a-host-folder) stays. To delete it, run
+`podman unshare rm -r ~/patchbay-share`, because its files belong to patchbay's user.
 
 ## Troubleshoot
 

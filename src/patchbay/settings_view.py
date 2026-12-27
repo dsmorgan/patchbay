@@ -950,9 +950,9 @@ def asked(query: Mapping[str, str]) -> dict[str, Any] | None:
 
 SHARE_HELP_PODMAN = (
     "Copies each snapshot to the share, with the same folders and names, so a sync client "
-    "on another host can read it. In the Podman units, the share is /share. To choose the "
-    "folder, override the share volume in a drop-in for the patchbay and patchbay-poller units (Local "
-    "changes in the Podman guide), then run systemctl --user restart patchbay. Backups never go there.")
+    "on another host can read it. In the Podman units, the share is /share, which is "
+    "a volume. To use a folder on the host instead, see Send snapshots to a host folder in the "
+    "Podman guide. Backups never go there.")
 
 
 def single(name: str) -> Single:
