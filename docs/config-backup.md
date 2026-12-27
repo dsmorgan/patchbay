@@ -9,7 +9,9 @@ is about the engine that the stack file runs. For your own Oxidized, see
 
 ## Set up backups for a device
 
-1. On the device, make a **read-only account** that can show the config, and turn on SSH.
+1. On the device, make an account that can show the whole config, and turn on SSH. Make it
+   **read-only** if the device can do that. See the steps for
+   [common devices](device-setup.md).
 1. In patchbay, go to **Settings** > **Devices**, and select **Give it a login** on the
    device's row.
 1. Pick a saved login, or **New login...** and enter its name, user name, and password.
@@ -59,6 +61,9 @@ The model tells Oxidized which commands to use. It names the software, not the h
 | Cisco with IOS XE | `iosxe` |
 | Ruckus or Brocade ICX or FastIron | `ironware` |
 | HP or Aruba ProCurve | `procurve` |
+| Netgear | `netgear` |
+| pfSense | `pfsense` |
+| VyOS | `vyos` |
 
 patchbay fills the model in when it can tell from the monitoring engine. Otherwise, find
 your device in
