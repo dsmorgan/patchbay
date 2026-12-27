@@ -168,8 +168,8 @@ def test_share_help_follows_how_patchbay_runs(share, clean_env):
         return page.split('id="l-snapshot_share"')[1].split("</fieldset>")[0]
 
     page = help_text()
-    assert "PATCHBAY_SHARE in the .env file" in page and "drop-in" not in page
+    assert "PATCHBAY_SHARE in the .env file" in page and "Send snapshots to a host folder" not in page
     clean_env.setenv("container", "podman")
     page = help_text()
-    assert "drop-in" in page and "systemctl --user restart patchbay" in page
+    assert "Send snapshots to a host folder" in page
     assert "docker compose up" not in page and "PATCHBAY_SHARE in the .env" not in page
