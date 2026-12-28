@@ -6,7 +6,7 @@
 #
 # The tag AND the digest pin the engine. Dependabot proposes both together
 # (.github/dependabot.yml); a merged bump ships in the next release.
-FROM librenms/librenms:26.12.0@sha256:4f6dda4c4b31b0edd574ea3ca094000f663bb6e1009c618809cab9466d772946
+FROM librenms/librenms:26.12.2@sha256:8be9c44610046c425789dd180e062d7962b7686ff106ac67c0e48949129e5760
 
 # The mount points of the volumes that this image shares with patchbay's, with
 # the same owners and modes as in patchbay's image: the link volume's as the
