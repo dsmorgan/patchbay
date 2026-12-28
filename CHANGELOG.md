@@ -8,6 +8,26 @@ put.
 
 ## [Unreleased]
 
+## [0.90.0] — 2026-12-28
+
+This is the release candidate for 1.0. From here to 1.0, patchbay gets fixes only. It upgrades from 0.49.0 or later. From 0.53.0, there's nothing to do before or after the upgrade. From an earlier release, read the upgrade notes of each release in between.
+
+### Added
+- The docs have [setup steps for SNMP and config backup](https://github.com/dsmorgan/patchbay/blob/main/docs/device-setup.md) on ICX, Netgear M4300, Cisco IOS, VyOS, and pfSense, and for SNMP on OPNsense. (#797)
+- The plugin docs say which [Python version and libraries](https://github.com/dsmorgan/patchbay/blob/main/docs/dev/plugin-settings.md#python-and-libraries) a plugin can count on from 1.0. (#802)
+
+### Changed
+- **Topology** shows its legend above the map, as **Routed** does, and both show the tips on using the map under it. Snapshots do the same. (#792)
+- The [Podman guide](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md#send-snapshots-to-a-host-folder) explains how to send snapshots to a folder on the host, in place of the steps to move any volume. (#799)
+- The monitoring engine image is LibreNMS 26.12.2 (was 26.12.0), which fixes stacked traffic graphs and graph popups. (#806)
+- The patchbay image has fastapi 0.168.5 and mcp 2.4.1. (#805)
+
+### Fixed
+- When you name an unmanaged switch after a device that patchbay already knows, **Settings** now says that the name is taken. Before, it saved the name, and the maps kept showing **unmanaged** without saying why. An entry whose name a device takes later is marked **not used**, and that device no longer gets the switch's cable on the maps. (#795)
+- On **Routed**, the **Protocol** view shows that the internet provider's network carries IPv6 when the firewall has an IPv6 address there, even a single one (`/128`). It showed IPv4 only. (#800)
+- When a plugin needs another version of a library than patchbay has, the log warns about it even if the plugin folder holds that version. patchbay always uses its own. (#803)
+- With Podman, the help for **Deliver snapshot copies to the share** points to the steps in the Podman guide. The drop-in that it described before doesn't replace the share. (#799)
+
 ## [0.53.0] — 2026-12-26
 
 ### Upgrade notes

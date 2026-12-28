@@ -51,7 +51,7 @@ names, RFC 5737/3849 addresses, and locally administered MACs (`02:...`), as `de
 
 ### Test
 
-- `pytest` runs 8938 tests, with no network and a hermetic environment (the `clean_env` fixture).
+- `pytest` runs 8957 tests, with no network and a hermetic environment (the `clean_env` fixture).
   `-n auto` cuts a full run from about 10 minutes to 3. New tests must be safe in parallel: no fixed
   ports, and no shared paths outside `tmp_path`.
 - Every normalizer bug family has a regression test: add one when you fix anything there.
