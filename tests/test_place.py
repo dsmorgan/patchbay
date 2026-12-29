@@ -159,3 +159,37 @@ def test_held_text_and_mcp_labels(conn, settings):
     link = m.TopologyLink.model_fields
     assert "a_label" in link and "b_label" in link
     assert m.DeviceInfo.model_fields["label"].default is None
+
+
+def test_a_far_end_without_a_page_is_no_link(clean_env, tmp_path):
+    """Your own cable can end at a name that is no device; its page would
+    be "Page not found". Another name for a device still leads to it."""
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+
+    from patchbay.web import app
+
+    db_path = str(tmp_path / "test.db")
+    clean_env.setenv("PATCHBAY_DB", db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    pdb.init(c)
+    for name in ("sw1", "sw2"):
+        pdb.upsert_device(c, name=name, source="test", role="switch", status="up")
+    c.execute("INSERT INTO aliases (alias, canonical) VALUES ('core', 'sw2'), "
+              "('old', 'core'), ('gone', 'nas9')")
+    for n, far in enumerate(("nas1", "gone", "old", "core", "sw2"), 1):
+        pdb.upsert_link(c, a_device="sw1", a_interface=f"1/0/{n}", b_device=far,
+                        b_interface="lan1", source="declared")
+    c.commit()
+    c.close()
+    client = TestClient(app)
+    page = client.get("/device/sw1").text
+    cabled = page.split("<h2>Cabled to</h2>")[1].split("</table>")[0]
+    for far in ("nas1", "gone"):
+        assert far in cabled and f"/device/{far}" not in cabled
+        assert client.get(f"/device/{far}").status_code == 404
+    for far in ("old", "core", "sw2"):
+        assert f'href="/device/{far}"' in cabled
+        assert client.get(f"/device/{far}").status_code == 200

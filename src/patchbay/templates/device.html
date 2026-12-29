@@ -228,6 +228,7 @@
   {# a far end that is no device has no page: it may be another name for one #}
   {% macro end(name) %}{% set own = shortcuts.unknown.get(name) if shortcuts else none %}{% if own %}{{ name | devlabel }}
     <a class="short" href="{{ own.href }}">{{ own.text }}</a>
+    {%- elif name in no_page %}{{ name | devlabel }}
     {%- else %}<a href="/device/{{ name | urlencode }}">{{ name | devlabel }}</a>{% endif %}{% endmacro %}
   {% for l in links %}
   {% set entry = shortcuts.links[loop.index0] if shortcuts else none %}
