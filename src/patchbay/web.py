@@ -6702,6 +6702,8 @@ def device(request: Request, name: str):
         return templates.TemplateResponse(request, "device.html", {
             **page, "shortcuts": links and links.device(page), "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
             "map_name": _map_name(conn, settings, page["d"]),
+            "no_page": device_view.without_page(
+                conn, (x[end] for x in page["links"] for end in ("a_device", "b_device"))),
             "spares": spares, "link_label": link_sources.read(conn).label,
             "filter_chips": device_view.port_filter_chips(
                 here, {"all": "1"} if show_all else {}, hide_down, hide_unseen),

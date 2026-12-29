@@ -593,7 +593,7 @@ function draw() {
                 ...(off.length
                   ? [`${off.length} VM${off.length > 1 ? "s" : ""} powered off, not counted: `
                      + nameList(off).replace(/\n/g, ", ")] : [])],
-      noclick: titled || (!rg.virt_name && hyps.length > 1) };
+      noclick: titled || (rg.virt_name ? !rg.virt_page : hyps.length > 1) };
   }
   const hypNames = new Set(hyps.map(h => h.name));
   // the whole tier draws inside the virtualization box only when every
@@ -868,7 +868,7 @@ function draw() {
       track(d, [l.rail]);
     });
     track(grp, keys); wireHover(grp, keys);
-    act(grp, h.name, keys, devUrl(h.name));
+    act(grp, h.name, keys, h.page === false ? null : devUrl(h.name));
   }
   // wireless / virtualization container: a slab across its lanes. opts can
   // stretch it along and across — the virtualization box does both to take

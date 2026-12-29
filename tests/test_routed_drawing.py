@@ -264,3 +264,35 @@ def test_a_router_without_a_known_network_covers_no_other_box(draw, axis, guest,
     # past every lane, so no line runs through one
     last = max(d.lane(f"lan{v}")[0] for v in (10, 20, 30, 40, 50))
     assert sum(box[2] > last for box in boxes) == bare
+
+
+def test_only_a_host_with_a_page_opens_one(draw):
+    """nas1 is known only by its addresses, so a double-click must not lead
+    to "Page not found"; srv1 is a device."""
+    def seed(c):
+        _site(c)
+        srv = pdb.upsert_device(c, name="srv1", source="test", role="host", status="up")
+        for n, v in enumerate((10, 20), 1):
+            pdb.upsert_interface(c, device_id=srv, name=f"eth{n}", ip=f"198.18.{v}.30/24")
+            # a documentation MAC: a locally administered one never joins two networks
+            pdb.upsert_endpoint(c, mac=f"00:00:5e:00:53:{n:02}", source="test",
+                                ip=f"198.18.{v}.41", hostname="nas1")
+    opens = {e["title"].split("\n")[0]: e["opens"] for e in draw(seed).els
+             if e["tag"] == "g" and e["title"]}
+    assert opens["srv1"] == "/device/srv1"
+    assert opens["nas1"] is None
+
+
+@pytest.mark.parametrize("monitored", [False, True])
+def test_the_virtualization_box_opens_a_page_only_if_it_has_one(draw, clean_env, monitored):
+    """The box has the vSphere server's name, which is a device only when a
+    source reports the server itself."""
+    clean_env.setenv("VSPHERE_HOST", "vcsa.example.net")
+
+    def seed(c):
+        _site(c)
+        pdb.upsert_device(c, name="hv1", source="vsphere", role="hypervisor", status="up")
+        if monitored:
+            pdb.upsert_device(c, name="vcsa", source="test", role="host", status="up")
+    [box] = [e for e in draw(seed).els if e["tag"] == "g" and e["title"].startswith("vcsa")]
+    assert box["opens"] == ("/device/vcsa" if monitored else None)

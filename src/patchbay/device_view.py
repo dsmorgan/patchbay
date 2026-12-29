@@ -13,9 +13,11 @@ MCP tool picks named fields out of them (ADR-0004 Decision 4).
 from __future__ import annotations
 
 import contextlib
+import functools
 import ipaddress
 import json
 import sqlite3
+from typing import Callable, Iterable
 
 from .normalize import no_vlan_ports
 from .ports import port_kind
@@ -229,6 +231,21 @@ def as_shown(conn: sqlite3.Connection, rows) -> list:
             for r in rows]
 
 
+def without_page(conn: sqlite3.Connection, names: Iterable[str]) -> set[str]:
+    """The `names` that /device answers with "not found": such as a far
+    end known only from your own cable. Show such a name without a link."""
+    devices = {r["name"] for r in conn.execute("SELECT name FROM devices")}
+    target_of = _alias_targets(conn)
+
+    def found(name: str | None) -> bool:
+        tried: set[str] = set()       # another name can lead to another name
+        while name and name not in devices and name not in tried:
+            tried.add(name)
+            name = target_of(name)
+        return name in devices
+    return {n for n in set(names) if not found(n)}
+
+
 def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
     """The device name `name` stands for when it isn't one exactly, the
     redirect the page answers it with; None when it names no device.
@@ -239,30 +256,47 @@ def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
     or an alias, by the rule of `normalize.Aliases` ("Firewall" for the
     alias "firewall"). An unmanaged switch that got a name still answers to
     the one patchbay gave it, after its port."""
+    return _alias_targets(conn)(name)
+
+
+def _alias_targets(conn: sqlite3.Connection) -> Callable[[str], str | None]:
+    """`alias_target` for many names: it reads each table once, and only
+    when a name needs it."""
     from .normalize import Aliases, canonical_name, unmanaged_feeds
 
-    row = conn.execute("SELECT canonical FROM aliases WHERE alias = ?",
-                       (name,)).fetchone()
-    if row:
-        return row["canonical"]
-    for switch, (dev, port) in unmanaged_feeds(conn).items():
-        if name == f"unmanaged@{dev}:{port}":
-            return switch
-    q = canonical_name(name)
-    if not q:
-        return None
-    devices = {r["name"] for r in conn.execute("SELECT name FROM devices")}
-    stripped = name.strip()
-    if stripped in devices:
-        return stripped
-    aliases = Aliases(conn)
-    for target in (aliases.as_written(name), q, aliases.target(name)):
-        if target in devices:
-            return target
-    # a stored name with capitals (an inferred switch keeps its port's
-    # spelling) still answers a lowercase query, when only one matches
-    folded = [d for d in devices if d.lower() in (stripped.lower(), q)]
-    return folded[0] if len(folded) == 1 else None
+    @functools.cache
+    def feeds() -> dict[str, str]:
+        return {f"unmanaged@{dev}:{port}": switch
+                for switch, (dev, port) in reversed(unmanaged_feeds(conn).items())}
+
+    @functools.cache
+    def known() -> tuple[set[str], Aliases]:
+        return ({r["name"] for r in conn.execute("SELECT name FROM devices")},
+                Aliases(conn))
+
+    def target(name: str) -> str | None:
+        row = conn.execute("SELECT canonical FROM aliases WHERE alias = ?",
+                           (name,)).fetchone()
+        if row:
+            return row["canonical"]
+        if name in feeds():
+            return feeds()[name]
+        q = canonical_name(name)
+        if not q:
+            return None
+        devices, aliases = known()
+        stripped = name.strip()
+        if stripped in devices:
+            return stripped
+        for t in (aliases.as_written(name), q, aliases.target(name)):
+            if t in devices:
+                return t
+        # a stored name with capitals (an inferred switch keeps its port's
+        # spelling) still answers a lowercase query, when only one matches
+        folded = [d for d in devices if d.lower() in (stripped.lower(), q)]
+        return folded[0] if len(folded) == 1 else None
+
+    return target
 
 
 # a config backup older than this reads as old (#297): a port changed

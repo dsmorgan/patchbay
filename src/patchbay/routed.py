@@ -16,7 +16,7 @@ from typing import Any, Iterable, Mapping
 
 from . import db, source_kinds
 from .attention import DEVICE_STALE_S, default_routes, is_down_status, wan_networks
-from .device_view import device_gone, device_liveness, router_vms, seen_stale
+from .device_view import device_gone, device_liveness, router_vms, seen_stale, without_page
 from .normalize import Aliases, residue_ports
 
 # rails are keyed by VLAN id where one is known ("v20"), else by the subnet
@@ -737,6 +737,10 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
                 have.add(key)
                 h["legs"].append({"rail": key, "iface": "ipam", "ip": ip,
                                   "speed": 0})
+    # a host known only by its addresses has no device page to open
+    no_page = without_page(conn, [virt_name or "", *(h["name"] for h in hosts)])
+    for h in hosts:
+        h["page"] = h["name"] not in no_page
 
     # spanning boxes: a hypervisor's box covers every rail it or its guests
     # touch; an AP's covers its own addresses plus its clients'. A box with
@@ -884,6 +888,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         "hypervisors": hypervisors,
         "virt_platform": platforms[0] if len(platforms) == 1 else None,
         "virt_name": virt_name,
+        "virt_page": bool(virt_name) and virt_name not in no_page,
         "aps": aps,
         "tunnels": tunnels,
         "peak_ready": bool(peak_of),
