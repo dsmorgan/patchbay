@@ -434,7 +434,7 @@ templates.env.globals["worst_count"] = worst_count
 NAV = [
     ("Network", [
         ("/", "Overview", "overview",
-         "Every device, live: the fabric, access points, hypervisors and their guests"),
+         "Every device, live: switches, routers, firewalls, access points, and hypervisors with their VMs"),
         ("/alerts", "Alerts", "alerts",
          "Everything the checks flag, in one filterable list — and since when"),
         ("/topology", "Topology", "topology",

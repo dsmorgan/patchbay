@@ -73,7 +73,7 @@ def test_pages_carry_a_header(clean_env, tmp_path, client):
         "/alerts": "Alerts",
         "/ports": "All ports",
         "/clients": "All AP clients",
-        "/guests": "All guests",
+        "/guests": "All VMs",
         "/topology": "Topology",
         "/vlans": "VLANs",
         "/drift": "Drift",
@@ -716,13 +716,13 @@ def test_empty_sections_are_hidden(clean_env, tmp_path, client):
     # not only on a first run. The Links table is gone outright (the map
     # answers it now), so no heading text for it exists to check.
     body = client.get("/").text
-    for heading in ("Fabric — switches, routers, and firewalls", "Access points"):
-        assert f"<h2>{heading}" not in body
+    for heading in ("Devices", "Switches, routers, and firewalls", "Access points"):
+        assert f">{heading} <span" not in body
     assert "<h2>Links</h2>" not in body
     seed(str(tmp_path / "test.db"))
     body = client.get("/").text
-    assert "<h2>Fabric — switches, routers, and firewalls" in body
-    assert "<h2>Access points</h2>" not in body   # the seed has no APs
+    assert "<h3>Switches, routers, and firewalls <span" in body
+    assert "<h3>Access points" not in body   # the seed has no APs
     assert "<h2>Links</h2>" not in body
 
 
@@ -1170,7 +1170,7 @@ def test_aggregate_guests(clean_env, tmp_path, client):
     assert "vm-b" not in body                         # stopped VM hidden
     every = client.get("/guests?state=all").text
     assert "vm-b" in every
-    assert 'href="/guests">all guests →</a>' in client.get("/").text
+    assert 'href="/guests">all VMs →</a>' in client.get("/").text
 
 
 def test_every_guest_list_links_to_the_guests_page(clean_env, tmp_path, client):
@@ -1185,7 +1185,7 @@ def test_every_guest_list_links_to_the_guests_page(clean_env, tmp_path, client):
     with closing(sqlite3.connect(str(tmp_path / "test.db"))) as c:
         c.execute("UPDATE devices SET parent = 'gone' WHERE name = 'web #1/a'")
         c.commit()
-    assert link in client.get("/").text.split("Guests without a host on this page")[1]
+    assert link in client.get("/").text.split("VMs without a host on this page")[1]
 
 
 def _addresses_db(tmp_path):
@@ -1280,7 +1280,7 @@ def test_guest_lists_show_every_address_of_each_nic(clean_env, tmp_path, client)
     with closing(sqlite3.connect(str(tmp_path / "test.db"))) as c:
         c.execute("UPDATE devices SET parent = 'gone' WHERE name = 'vm-a'")
         c.commit()
-    orphans = client.get("/").text.split("Guests without a host on this page")[1]
+    orphans = client.get("/").text.split("VMs without a host on this page")[1]
     assert _pills(orphans) == ["+2"]
 
 
@@ -1300,9 +1300,9 @@ def test_the_rail_ends_with_settings_and_collapses_from_the_top(client):
 def test_aggregates_degrade_on_empty_db(client):
     # a category with no data renders a said-out-loud empty state, and the
     # Overview shows no entry links because the headings themselves are gone
-    assert "No fabric ports yet" in client.get("/ports").text
+    assert "No ports yet" in client.get("/ports").text
     assert "No wireless clients yet" in client.get("/clients").text
-    assert "No guests yet" in client.get("/guests").text
+    assert "No VMs yet" in client.get("/guests").text
     assert "all ports →" not in client.get("/").text
 
 
@@ -3250,7 +3250,7 @@ def test_device_dots_use_the_state_the_rail_counts(clean_env, tmp_path, client):
     c.execute("DELETE FROM devices WHERE name = 'hyp3'")
     assert device_totals(c)["down"] == down - 1
     c.close()
-    assert f"{down} down" in _rail(body)["/"][0]
+    assert f"{down} down" in _rail(body)["/#devices"][0]
     # the device page and the map data agree
     assert 'class="dot down" title="disconnected"' in client.get("/device/hyp3").text
     from patchbay.attention import device_dot
@@ -3372,22 +3372,22 @@ def test_rail_counts_devices_and_vms_apart(clean_env, tmp_path, client):
     _add_devices(path, ("ap9", "ap", None, "down", 0), ("old1", "switch", None, "up", 4 * 3600))
     for p in ("/", "/vlans", "/device/sw1", "/routed"):
         rail = _rail(client.get(p).text)
-        assert rail["/"][0] == "5 devices 3 up 1 down 1 stale", p
+        assert rail["/#devices"][0] == "5 devices 3 up 1 down 1 stale", p
         assert rail["/guests?state=all"][0] == "1 VM 1 up 0 off", p
     # powering a VM off changes the VM line only, and is never "down"
     c = sqlite3.connect(path)
     c.execute("UPDATE devices SET status = 'poweredOff' WHERE name = 'vm-a'")
     c.commit(); c.close()
     rail = _rail(client.get("/").text)
-    assert rail["/"][0] == "5 devices 3 up 1 down 1 stale"
+    assert rail["/#devices"][0] == "5 devices 3 up 1 down 1 stale"
     assert rail["/guests?state=all"][0] == "1 VM 0 up 1 off"
     assert 'class="dot off"' in rail["/guests?state=all"][1]
     assert "dot down" not in rail["/guests?state=all"][1]
     # a paused device is its own count (#552)
     _add_devices(path, ("sw8", "switch", None, "disabled", 0))
     rail = _rail(client.get("/").text)
-    assert rail["/"][0] == "6 devices 3 up 1 down 1 paused 1 stale"
-    assert 'aria-label="6 devices · 3 up · 1 down · 1 paused (polling paused)' in rail["/"][1]
+    assert rail["/#devices"][0] == "6 devices 3 up 1 down 1 paused 1 stale"
+    assert 'aria-label="6 devices · 3 up · 1 down · 1 paused (polling paused)' in rail["/#devices"][1]
 
 
 def test_rail_device_count_equals_the_overview_cards(clean_env, tmp_path, client):
@@ -3400,8 +3400,15 @@ def test_rail_device_count_equals_the_overview_cards(clean_env, tmp_path, client
     body = client.get("/").text
     cards = re.findall(r'<div class="card (?:switch|router|firewall|ap|hypervisor)"', body)
     assert len(cards) == 6
-    assert _rail(body)["/"][0].startswith("6 devices ")
+    assert _rail(body)["/#devices"][0].startswith("6 devices ")
     assert _rail(body)["/guests?state=all"][0] == "2 VMs 1 up 1 off"
+    # the headings say the rail's words and numbers, and add up to it (#811)
+    heads = [" ".join(re.sub(r"<[^>]+>", " ", h).split())
+             for h in re.findall(r"<h[23][^>]*>(.*?)</h[23]>", body, re.S)]
+    at = heads.index("Devices (6)")
+    assert heads[at:at + 4] == [
+        "Devices (6)", "Switches, routers, and firewalls (4) all ports →",
+        "Access points (1) all AP clients →", "Hypervisors (1) · 2 VMs all VMs →"]
 
 
 def test_guests_page_accounts_for_the_rails_vm_count(clean_env, tmp_path, client):
@@ -3466,7 +3473,7 @@ def test_rail_totals_sit_under_overview_and_shrink_when_collapsed(
     assert at == sorted(at)
     # .more is what the collapsed rail hides: everything but the icon, the
     # total, and .worst, which only it shows (#651)
-    assert _rail(body)["/"][1].count('class="tot more"') == 2       # up, and 0 down
+    assert _rail(body)["/#devices"][1].count('class="tot more"') == 2       # up, and 0 down
     assert body.count("--rail-tot-more: none") == 2                 # collapsed, and 640px
     assert body.count("--rail-tot-worst: none") == 1 and body.count("--rail-tot-worst: flex") == 2
     # the VM line stays collapsed (#596), and reads the same way as the devices'
@@ -3476,9 +3483,9 @@ def test_rail_totals_sit_under_overview_and_shrink_when_collapsed(
     for line in _rail(body).values():
         assert line[1].index('class="rail-icon"') < line[1].index('class="n"')
         assert line[1].count("tot worst") == 1
-    assert _worst(body) == {"/": ("up", 3), "/guests?state=all": ("up", 1)}   # all up: the totals
+    assert _worst(body) == {"/#devices": ("up", 3), "/guests?state=all": ("up", 1)}   # all up: the totals
     _add_devices(path, ("ap9", "ap", None, "down", 0))
-    assert _worst(client.get("/").text)["/"] == ("down", 1)
+    assert _worst(client.get("/").text)["/#devices"] == ("down", 1)
     # a VM that is off counts grey, and one no source reports outranks it
     _add_devices(path, ("vm-b", "vm", "hyp1", "down", 0), ("vm-c", "vm", "hyp1", "down", 0))
     assert _worst(client.get("/").text)["/guests?state=all"] == ("off", 2)
@@ -3488,7 +3495,7 @@ def test_rail_totals_sit_under_overview_and_shrink_when_collapsed(
     c = sqlite3.connect(path)
     c.execute("DELETE FROM devices WHERE role = 'vm'")
     c.commit(); c.close()
-    assert set(_rail(client.get("/").text)) == {"/"}
+    assert set(_rail(client.get("/").text)) == {"/#devices"}
 
 
 # --- topology: port names on hover (#48) --------------------------------------
@@ -4114,7 +4121,7 @@ def test_the_gateways_section_and_the_rail_count_the_same(clean_env, tmp_path, c
     seed(str(tmp_path / "test.db"))
     _gateways(str(tmp_path / "test.db"), *THREE).close()
     html = client.get("/").text
-    assert html.index('<h2 id="gateways">Gateways</h2>') < html.index("<h2>Fabric")
+    assert html.index('<h2 id="gateways">Gateways <span class="muted">(3)</span></h2>') < html.index('<h2 id="devices">')
     assert 'class="stat" title="WAN' not in html
     cards = _cards(html)
     assert cards["WAN_GW"] == ("up", "192.0.2.254 · 8.1 ms · 0.0 % loss", "fw1")
@@ -4123,7 +4130,7 @@ def test_the_gateways_section_and_the_rail_count_the_same(clean_env, tmp_path, c
     assert cards["VPN_GW"] == ("unmonitored", "203.0.113.254 · not monitored", "fw1")
     assert '<span class="sr"> delay</span>' in html
     nav = html[html.index('<nav class="rail"'):]
-    at = [nav.index(x) for x in ('href="/#gateways"', 'class="rail-totals" href="/"',
+    at = [nav.index(x) for x in ('href="/#gateways"', 'class="rail-totals" href="/#devices"',
                                  'class="rail-totals vm"')]
     assert at == sorted(at)                 # the gateways come first
     for page in (html, client.get("/vlans").text):       # the rail is on every page
