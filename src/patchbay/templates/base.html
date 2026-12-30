@@ -118,7 +118,7 @@
     {% set vms = totals.vms %}
     {% set dev_text %}{{ totals.total }} device{{ "s" if totals.total != 1 }} · {{ totals.up }} up · {{ totals.down }} down{% if totals.paused %} · {{ totals.paused }} paused (polling paused){% endif %}{% if totals.stale %} · {{ totals.stale }} stale (unreported for 2 h){% endif %}{% if totals.changing %} · {{ totals.changing }} changing (upgrading, provisioning, or unknown){% endif %}{% endset %}
     {% set vm_text %}{{ vms.total }} VM{{ "s" if vms.total != 1 }} · {{ vms.up }} up · {{ vms.off }} off{% if vms.paused %} · {{ vms.paused }} paused (polling paused){% endif %}{% if vms.stale %} · {{ vms.stale }} stale (unreported for 2 h){% endif %}{% if vms.changing %} · {{ vms.changing }} changing{% endif %}{% endset %}
-    <a class="rail-totals" href="/" title="{{ dev_text }}" aria-label="{{ dev_text }}">
+    <a class="rail-totals" href="/#devices" title="{{ dev_text }}" aria-label="{{ dev_text }}">
       <span class="rail-tot-head">{{ ui.nicon("devices") }}<span class="n">{{ totals.total }}</span><span class="rail-label">device{{ "s" if totals.total != 1 }}</span></span>
       <span class="rail-tot-row">
         <span class="tot more"><i class="dot up"></i>{{ totals.up }}<span class="rail-label">up</span></span>

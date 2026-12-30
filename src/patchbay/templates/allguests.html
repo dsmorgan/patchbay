@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}all guests — patchbay{% endblock %}
-{% block page_title %}All guests{% endblock %}
+{% block title %}all VMs — patchbay{% endblock %}
+{% block page_title %}All VMs{% endblock %}
 {% block purpose %}Every VM across the hypervisors{% endblock %}
 {% block main %}
 
@@ -29,7 +29,7 @@
 <p class="muted">Nothing is running —
 <a href="/guests?state=all">show all {{ n_total }}</a>.</p>
 {% else %}
-<p class="muted">No guests yet — they appear once a hypervisor source
+<p class="muted">No VMs yet — they appear once a hypervisor source
 (vSphere) reports its VMs.</p>
 {% endif %}
 
