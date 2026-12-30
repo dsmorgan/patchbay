@@ -154,18 +154,28 @@
   #routed .evbadge.ev-route { fill: var(--ev-route); opacity: 0.6; }
   #routed .evbadge.ev-other { fill: var(--ink); }
   /* protocol view: which address family a lane, an attachment, and the
-     router's gateway carry. IPv4 teal, IPv6 amber; a dual-stack lane is
-     teal with an amber dash riding it. With one family chosen, whatever
-     lacks it dims. Boxes and names step back so lanes and dots carry it. */
-  #routedwrap, .rlegend { --p4: #4db8c2; --p6: #f2b552; }
-  #routed .rail6 { stroke: var(--p6); stroke-width: 2; stroke-dasharray: 5 6;
+     router's gateway carry. IPv4 blue, IPv6 amber; a dual-stack lane is
+     both, one touching the other (#812), and the tag names the families,
+     so color isn't the only sign. With one family chosen, whatever lacks it
+     dims. Boxes and names step back so lanes and dots carry it. */
+  #routedwrap, .rlegend { --p4: #7aa7ff; --p6: #f2b552; }
+  #routed .rail6 { stroke: var(--p6); stroke-width: 3; pointer-events: none;
                    display: none; }
   #routed.protocol .rail { stroke: var(--muted); stroke-dasharray: none;
-                           opacity: 0.35; stroke-width: 2.6; }
+                           opacity: 0.35; stroke-width: 3; }
   #routed.protocol .rail.fam-4 { stroke: var(--p4); opacity: 1; }
   #routed.protocol .rail.fam-6 { stroke: var(--p6); opacity: 1; }
   #routed.protocol .rail.fam-4.fam-6 { stroke: var(--p4); }
-  #routed.protocol[data-proto="all"] .rail6.fam-4 { display: initial; }
+  /* twice as wide, and its IPv6 half covers one side */
+  #routed.protocol[data-proto="all"] .rail.fam-4.fam-6 { stroke-width: 6; }
+  #routed.protocol[data-proto="all"] .rail6 { display: initial; }
+  #routed .vtag .famchip { display: none; }
+  #routed.protocol .vtag .famchip { display: initial; }
+  #routed .vtag rect.famchip { fill: none; stroke: var(--line); }
+  #routed .vtag rect.famchip.has4 { fill: var(--p4); stroke: var(--p4); }
+  #routed .vtag rect.famchip.has6 { fill: var(--p6); stroke: var(--p6); }
+  #routed .vtag text.famchip { font: 600 8px var(--font-mono); fill: var(--muted); }
+  #routed .vtag text.famchip.has { fill: #14191b; }
   /* one family chosen: the lanes that have it wear that family's color */
   #routed.protocol[data-proto="6"] .rail.fam-6 { stroke: var(--p6); }
   #routed.protocol .rim { fill: var(--muted); stroke: var(--card); }
@@ -258,11 +268,11 @@
     <span class="swatch" style="background: #c9cf56"></span>&lt;30%
     <span class="swatch" style="background: var(--warn)"></span>&lt;60%
     <span class="swatch" style="background: var(--crit)"></span>60%+
-    <span id="rleg-peak">· pk = 24h peak</span></span>
+  </span>
   <span class="item note" data-modes="load">each leg = the router's interface on that network, busier direction over capacity · lanes carry no counters</span>
-  <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p4)" stroke-width="2"/></svg> IPv4 network</span>
-  <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p6)" stroke-width="2"/></svg> IPv6 network</span>
-  <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p4)" stroke-width="2.6"/><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p6)" stroke-width="2" stroke-dasharray="3 3"/></svg> dual-stack</span>
+  <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p4)" stroke-width="3"/></svg> IPv4 network</span>
+  <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p6)" stroke-width="3"/></svg> IPv6 network</span>
+  <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="3.5" y1="0" x2="3.5" y2="16" stroke="var(--p4)" stroke-width="3"/><line x1="6.5" y1="0" x2="6.5" y2="16" stroke="var(--p6)" stroke-width="3"/></svg> both</span>
   <span class="item" data-modes="protocol"><svg width="40" height="14"><circle cx="7" cy="7" r="3.5" fill="var(--p4)"/><circle cx="20" cy="7" r="3.5" fill="var(--p6)"/><circle cx="33" cy="7" r="3.5" fill="var(--p4)" stroke="var(--p6)" stroke-width="2"/></svg> attachment: v4 · v6 · both</span>
   <span class="item note" data-modes="protocol">choose one family and whatever lacks it dims · grey = no subnet known</span>
   <span class="item"><svg width="26" height="14"><ellipse cx="13" cy="7" rx="12" ry="6" fill="none" stroke="var(--r-firewall)" stroke-width="1.2" stroke-dasharray="4 3"/></svg> VPN tunnel</span>
@@ -666,8 +676,12 @@ function draw() {
   u += 26;
   // the routing tier: one column per builder-assigned `col`, each as wide
   // as its widest router; a lane runs to the furthest router claiming it
-  const routerW = rt => Math.max(130, rt.name.length * 7.4 + 60);
   const showParent = rt => !!(rt.parent && !routerInside);
+  const routerW = rt => Math.max(112, rt.name.length * 7.4 + 60,
+    showParent(rt) ? Math.min(130, (rt.parent.length + 3) * 6 + 28) : 0);
+  // a load leg and its number stand before each router's edge (#810), so the
+  // gap between two columns holds both
+  const legAlong = 34, routerGap = HZ ? 46 : 40;
   const nCols = routers.length ? Math.max(...routers.map(rt => rt.col || 0)) + 1 : 0;
   const colAlong = [], colU = [];
   for (let c = 0; c < nCols; c++) {
@@ -675,7 +689,7 @@ function draw() {
     colAlong[c] = HZ ? Math.max(...members.map(routerW))
                      : (members.some(showParent) ? 70 : 58);
     colU[c] = u;
-    u += colAlong[c] + (c < nCols - 1 ? 22 : 0);
+    u += colAlong[c] + (c < nCols - 1 ? routerGap : 0);
   }
   const routerU = nCols ? colU[0] : u;      // the tier's near edge
   const farEdge = rt => colU[rt.col || 0] + colAlong[rt.col || 0];
@@ -748,9 +762,9 @@ function draw() {
     const endU = reach.length ? Math.max(...reach.map(rt => colU[rt.col || 0]))
                : routerU - 18;
     const line = lineEl(root, laneStartU, v, endU, v, { class: cls });
-    // a dual-stack lane carries an amber dash over its teal (protocol view)
+    // the IPv6 half of a dual-stack lane, over one side of it (protocol view)
     if ((r.families || []).length === 2)
-      track(lineEl(root, laneStartU, v, endU, v, { class: "rail6" + famCls(r) }), [r.key]);
+      track(lineEl(root, laneStartU, v + 1.5, endU, v + 1.5, { class: "rail6" }), [r.key]);
     const viaTun = (r.via_tunnel || []).length;
     // a bare MAC in a switch table is not a host — usually a bond member
     // or kernel port of one already drawn — so it's a count here, not a name
@@ -772,7 +786,8 @@ function draw() {
                  ev.length ? `evidence, strongest first: ${ev.map(c => EVIDENCE_NAMES[c]).join(", ")}` : "",
                  unnamed].filter(Boolean).join("\n");
     const byAddress = !name && r.vid == null && r.subnets.length > 0;
-    const label = (name || "VLAN").slice(0, 14) + ((name || "").length > 14 ? "…" : "");
+    // a four-digit VLAN ID takes one letter of the name, for the family chips
+    const label = clip(name || "VLAN", r.vid > 999 ? 14 : 15);
     const text = byAddress ? r.subnets[0] : r.vid != null ? `${label} ${r.vid}` : label;
     const sub = [byAddress ? "" : r.subnets[0] || "",
                  r.subnets.length > 1 ? "+" + (r.subnets.length - 1) : ""]
@@ -783,6 +798,16 @@ function draw() {
     const badges = (right, top) => ev.forEach((c, i) =>
       el("rect", { x: right - 10 - i * 11, y: top, width: 8, height: 8, rx: 1.5,
                    class: "evbadge ev-" + c }, tag));
+    // the address families it has, and the one it lacks as an outline
+    // (protocol view only, see CSS)
+    const fams = r.families || [];
+    const famChips = (right, top) => fams.length && [4, 6].forEach((f, i) => {
+      const x = right - 32 + i * 16, has = fams.includes(f);
+      el("rect", { x, y: top, width: 14, height: 11, rx: 2.5,
+                   class: "famchip" + (has ? ` has${f}` : "") }, tag);
+      el("text", { x: x + 7, y: top + 8.3, "text-anchor": "middle",
+                   class: "famchip" + (has ? " has" : "") }, tag, `v${f}`);
+    });
     if (HZ) {
       el("rect", { x: 10, y: v - 14, width: labelW - 16, height: 28, rx: 4 }, tag);
       // an address alone can fill its row (IPv6), so the badges take the
@@ -790,6 +815,7 @@ function draw() {
       el("text", { x: 20, y: v - 1 }, tag, byAddress ? clip(text, 24) : text);
       el("text", { x: 20, y: v + 11, class: "gwlabel" }, tag, sub);
       badges(labelW - 6, byAddress ? v + 3 : v - 11);
+      famChips(labelW - 6, byAddress ? v + 1 : v - 12);
     } else {
       // a tag as wide as the rail pitch allows, text clipped to fit
       const tw = Math.min(pitch - 6, 164), maxCh = Math.floor((tw - 9) / 6.02);
@@ -802,6 +828,7 @@ function draw() {
       // the badges get a row of their own, so the address keeps its width
       el("text", { x: v - tw / 2 + 6, y: ty + 29, class: "gwlabel" }, tag, clip(sub, maxCh));
       badges(v + tw / 2, ty + 36);
+      famChips(v + tw / 2, ty + 34);
     }
     title(tag, tip); title(line, tip);
     [line, tag].forEach(e => { track(e, [r.key]); wireHover(e, [r.key]); });
@@ -984,8 +1011,8 @@ function draw() {
       if (!(k in pos)) return;
       const ld = (rt.load || {})[k] || {};
       const v = laneV(pos[k]);
-      const seg = lineEl(root, ru - 46, v, ru - 3, v, { class: "legseg" });
-      const t = P(ru - 24, v);
+      const seg = lineEl(root, ru - legAlong, v, ru - 3, v, { class: "legseg" });
+      const t = P(ru - legAlong / 2 - 2, v);
       const lab = el("text", HZ ? { x: t.x, y: t.y - 8, "text-anchor": "middle" }
                                : { x: t.x + 9, y: t.y + 4 }, root);
       lab.setAttribute("class", "legload");
@@ -1142,11 +1169,10 @@ function applyRouted() {
   svg.classList.toggle("load", loadMode);
   document.getElementById("rload").value = rstate.load;
   if (!rg.peak_ready) document.getElementById("rload-peak").textContent = "24h peak — no samples";
-  document.getElementById("rleg-peak").style.display = rstate.load === "peak" ? "" : "none";
   loadSegs.forEach(({ seg, lab, util, peak }) => {
     const u = rstate.load === "peak" ? peak : util;
     seg.style.stroke = loadMode ? heat(u) : "";
-    lab.textContent = u == null ? "–" : `${u}%${rstate.load === "peak" ? " pk" : ""}`;
+    lab.textContent = u == null ? "–" : `${u}%`;
   });
   svg.dataset.proto = rstate.proto;
   document.getElementById("rproto").value = rstate.proto;

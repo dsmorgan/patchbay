@@ -131,6 +131,32 @@ class Drawing:
                 for e in self.els if "defroute" in e["cls"]]
 
 
+    def load(self):
+        """The load view's legs and numbers, as (u0, u1, v0, v1). A number is
+        taken as six characters wide, the most that a percentage needs."""
+        legs, numbers = [], []
+        for e in self.els:
+            a = e["attrs"]
+            if "legseg" in e["cls"]:
+                (u0, v), (u1, _) = self._uv(a["x1"], a["y1"]), self._uv(a["x2"], a["y2"])
+                legs.append((u0 - 3.5, u1, v - 3.5, v + 3.5))   # its round cap
+            elif "legload" in e["cls"]:
+                x, y, w = float(a["x"]), float(a["y"]), 36
+                x -= w / 2 if a.get("text-anchor") == "middle" else 0
+                (u0, v0), (u1, v1) = self._uv(x, y - 9), self._uv(x + w, y + 1)
+                numbers.append((min(u0, u1), max(u0, u1), min(v0, v1), max(v0, v1)))
+        return legs, numbers
+
+    @property
+    def families(self):
+        """{"VLAN 10": the class of its v4 chip and of its v6 one}."""
+        out = {}
+        for e in self.els:
+            if e["tag"] == "rect" and "famchip" in e["cls"]:
+                vlan = re.search(r"VLAN \d+", e["group"]).group()
+                out.setdefault(vlan, []).append(e["cls"][1] if e["cls"][1:] else None)
+        return out
+
     @property
     def clouds(self):
         """{router: (its cloud's v, the u its near edge is at)}."""
@@ -296,3 +322,45 @@ def test_the_virtualization_box_opens_a_page_only_if_it_has_one(draw, clean_env,
             pdb.upsert_device(c, name="vcsa", source="test", role="host", status="up")
     [box] = [e for e in draw(seed).els if e["tag"] == "g" and e["title"].startswith("vcsa")]
     assert box["opens"] == ("/device/vcsa" if monitored else None)
+
+
+@pytest.mark.parametrize("axis", ["lanes", "v"])
+@pytest.mark.parametrize("guest", [True, False])
+def test_load_legs_and_numbers_stay_clear_of_the_other_routers(draw, axis, guest):
+    def seed(c):                        # both route lan10, so a column each (#810)
+        _site(c, guest)
+        _net(c, 60, "lan60", "198.18.60.0/24")
+        _router(c, "a-router-with-a-long-name", (10, 60), parent="hv1" if guest else None)
+    d = draw(seed, axis)
+    boxes = d.routers
+    assert len(boxes) == 2 and max(b[0] for b in boxes) > min(b[1] for b in boxes)
+    legs, numbers = d.load()
+    assert len(legs) == 7 and len(numbers) >= 7
+    for u0, u1, v0, v1 in legs + numbers:
+        for near, far, top, bottom in boxes:
+            assert u1 <= near or u0 >= far or v1 <= top or v0 >= bottom
+
+
+@pytest.mark.parametrize("axis", ["lanes", "v"])
+def test_each_network_says_which_address_families_it_has(draw, axis):
+    def seed(c):                        # (#812)
+        _site(c)
+        pdb.upsert_subnet(c, cidr="2001:db8:10::/64", source="test", vlan=10)
+        _net(c, 60, "six", "2001:db8:60::/64")
+        _net(c, 70, "none")
+        _router(c, "fw2", ())
+        pdb.upsert_interface(c, device_id=pdb.upsert_device(c, name="fw2", source="test"),
+                             name="igb60", ip="2001:db8:60::1/64")
+        for v in (60, 70):              # a switch carries both, so both are drawn
+            c.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+                      "VALUES ('fw2', 'igb1', ?, 1, 'test')", (v,))
+    d = draw(seed, axis)
+    assert d.families["VLAN 10"] == ["has4", "has6"]
+    assert d.families["VLAN 20"] == ["has4", None]
+    assert d.families["VLAN 60"] == [None, "has6"]
+    assert "VLAN 70" not in d.families  # no subnet known: nothing to say
+    # only the network with both has a second line, and the two touch: the
+    # IPv6 one is 3 wide, over one half of a lane that is 6 wide
+    [six] = [e["attrs"] for e in d.els if "rail6" in e["cls"]]
+    v, _ = d.lane("lan10")
+    assert d._uv(six["x1"], six["y1"])[1] == v + 1.5
