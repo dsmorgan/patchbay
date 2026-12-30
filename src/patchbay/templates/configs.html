@@ -43,7 +43,7 @@ your source, add it under <a href="{{ settings_url('sources') }}">Data sources</
 <p class="muted">The config backup engine's history is longer than patchbay reads in one go, so older versions aren't listed.</p>
 {% endif %}
 {% if problems %}
-<p class="muted">Could not read history for: {{ problems | join(", ") }}</p>
+<p class="muted">Couldn't read history for: {{ problems | join(", ") }}</p>
 {% endif %}
 {# the timeline stops reading Oxidized after its time budget: the nodes it
    never reached are missing from it, though nothing failed (#166) #}

@@ -53,13 +53,13 @@ LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 # The sign-in page shows only these messages, chosen by a code in ?error=.
 # Free text from the query string would let any link put words on the page.
 LOGIN_ERRORS = {
-    "password": "wrong password",
-    "busy": "too many sign-in attempts; try again in a minute",
-    "incomplete": "sign-in was not completed",
-    "idp": "identity provider unreachable",
-    "noclaim": "provider response had no identity claim",
-    "unverified": "the identity provider has not verified this email address",
-    "denied": "this account is not on the allowed list",
+    "password": "Wrong password.",
+    "busy": "Too many sign-in attempts. Try again in a minute.",
+    "incomplete": "Sign-in wasn't completed.",
+    "idp": "The identity provider is unreachable.",
+    "noclaim": "The identity provider's response had no identity claim.",
+    "unverified": "The identity provider hasn't verified this email address.",
+    "denied": "This account isn't on the allowed list.",
 }
 
 # Notes, not errors, by code for the same reason: what just happened.
@@ -69,11 +69,11 @@ LOGIN_NOTES = {
 
 # The setup page shows only these messages, by code, for the same reason.
 SETUP_ERRORS = {
-    "code": "that setup code is wrong",
-    "busy": "too many attempts; try again in a minute",
-    "mismatch": "the two passwords differ",
-    "short": f"the password needs at least {access.MIN_LENGTH} characters",
-    "long": f"the password can have at most {access.MAX_LENGTH} characters",
+    "code": "That setup code is wrong.",
+    "busy": "Too many attempts. Try again in a minute.",
+    "mismatch": "The two passwords differ.",
+    "short": f"The password needs at least {access.MIN_LENGTH} characters.",
+    "long": f"The password can have at most {access.MAX_LENGTH} characters.",
 }
 
 # Brute-force brake for password sign-in: a failed attempt answers after
@@ -89,7 +89,7 @@ _login_next_slot = 0.0
 # the longest password in two fields, each character percent-encoded, and for
 # the longest address to go back to after sign-in.
 AUTH_FORM_MAX = 64 * 1024
-FORM_TOO_LARGE = "the form is too large"
+FORM_TOO_LARGE = "The form is too large."
 
 log = logging.getLogger(__name__)
 

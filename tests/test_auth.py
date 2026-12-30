@@ -236,7 +236,7 @@ def test_a_too_large_sign_in_form_is_refused(clean_env, fresh_login_queue):
     # by its Content-Length, and while it arrives when it doesn't say
     for content in (big, iter([big[:40000].encode(), big[40000:].encode()])):
         r = c.post("/login", content=content, headers=headers)
-        assert r.status_code == 413 and "the form is too large" in r.text
+        assert r.status_code == 413 and "The form is too large." in r.text
         assert 'type="password"' in r.text and auth.SESSION_COOKIE not in r.cookies
     assert auth._login_next_slot == 0.0                  # and it takes no turn
 
@@ -415,7 +415,7 @@ def test_login_page_shows_only_known_messages(clean_env):
     spoof = "Session expired, re-enter your password at https://evil.example"
     page = c.get("/login", params={"error": spoof}).text
     assert "evil.example" not in page and "Session expired" not in page
-    assert "wrong password" in c.get("/login?error=password").text
+    assert "Wrong password." in c.get("/login?error=password").text
     r = c.post("/login", data={"password": "nope", "next": "/"})
     assert "error=password" in r.headers["location"]
 
