@@ -82,7 +82,7 @@ def test_device_down_roles_parameter_and_silence(conn, clean_env):
 
 
 def test_overview_attention_lists_a_crit_device_item(clean_env, tmp_path):
-    # #118: the most urgent alert is not the one Attention omits. The device
+    # #118: the most urgent alert is not the one the Overview omits. The device
     # line, its chip, and the count all show; the cards stay as they are.
     from tests.test_web import seed
 
@@ -98,7 +98,7 @@ def test_overview_attention_lists_a_crit_device_item(clean_env, tmp_path):
     section = section[:section.index("</section>")]
     assert '<a href="/device/sw1">switch sw1 is down</a>' in section
     assert 'class="attn-chip crit"\n         href="/alerts?category=device">1 device</a>' in section
-    assert "all 1 →" in section
+    assert "more →" not in section
     assert "All clear" not in section
     assert "switch sw1 is down" in client.get("/alerts").text
 
@@ -675,7 +675,7 @@ def test_rules_tab_lists_and_saves(clean_env, tmp_path):
     for name in alerting.RULES:
         assert f'action="/alerts/rules/{name}"' in page
     assert 'value="switch, ap, firewall, router, hypervisor"' in page
-    assert "nowhere (attention list only)" in page    # read-only route
+    assert "nowhere (listed under Alerts only)" in page    # read-only route
     # #578: Save is in the footer row of every rule card, after the route
     for card in page.split('<form class="rule"')[1:]:
         card = card.split("</form>")[0]
