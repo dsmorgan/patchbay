@@ -1,0 +1,254 @@
+// The tier lanes layout (#815), included by _topomap.html: columns from left to
+// right, Internet to the hosts behind an unmanaged switch. Every position comes
+// from the cables, never from a drag or a simulation. A card is far wider than
+// it is tall, so devices stack in a column, and each cable gets a row of its
+// own at the device on its right, where its chips sit.
+const LANE = { top: 44, gap: 12, row: 21, port: 16, pad: 24, turn: 70 };
+const linkEnd = e => e.name ?? e;      // d3 swaps the names for the nodes
+
+// n.col for every node: 0 internet and tunnels, 1 routers and firewalls,
+// 2 switches, then one more for each hop from those. Taken from all links, not
+// only the ones shown, so a filter never moves a device to another column.
+function laneColumns(nodes, links, notCable) {
+  const next = {};
+  links.filter(l => !notCable.has(l.cls.split(" ")[0])).forEach(l => {
+    const a = linkEnd(l.source), b = linkEnd(l.target);
+    (next[a] = next[a] || []).push(b); (next[b] = next[b] || []).push(a);
+  });
+  const by = {};
+  nodes.forEach(n => { by[n.name] = n; n.col = n.rank < 2 ? n.rank + 1 : null; });
+  let edge = nodes.filter(n => n.rank === 0 || n.rank === 1);
+  for (let col = 3; edge.length; col++) {
+    const found = edge.flatMap(n => next[n.name] || []).map(m => by[m])
+      .filter(m => m && m.col == null);
+    found.forEach(m => m.col = col);
+    edge = [...new Set(found)];
+  }
+  nodes.forEach(n => { if (n.col == null) n.col = 3; });   // no cable known
+}
+
+// Stacks `items` in order, each as near its .want as the others allow, with at
+// least gap(above, below) between two: neighbors that would overlap merge into
+// a block, and the block goes to the mean of what its members want.
+function laneStack(items, gap) {
+  const blocks = [];
+  let last = 0;
+  items.forEach((n, i) => {
+    if (n.want == null) n.want = last;
+    last = n.want;
+    let b = { ns: [n], off: [0], sum: n.want, len: 0 };
+    while (blocks.length) {
+      const a = blocks[blocks.length - 1], tail = a.ns[a.ns.length - 1], head = b.ns[0];
+      const step = tail.h / 2 + gap(tail, head) + head.h / 2;
+      if (a.sum / a.ns.length + a.len + step <= b.sum / b.ns.length) break;
+      blocks.pop();
+      const shift = a.len + step;
+      b = { ns: a.ns.concat(b.ns), off: a.off.concat(b.off.map(o => o + shift)),
+            sum: a.sum + b.sum - shift * b.ns.length, len: shift + b.len };
+    }
+    blocks.push(b);
+  });
+  blocks.forEach(b => b.ns.forEach((n, i) => n.y = b.sum / b.ns.length + b.off[i]));
+}
+
+// Places the visible nodes (x, y, h) and draws the links between them: l.path,
+// l.chip (where its chips go: the right end of the row, or the middle of a
+// cable between two stacked switches), and l.pa / l.pb (its port names).
+// `reserve[col]` is the room that the chips need left of a column.
+function laneLayout(nodes, links, reserve, baseH) {
+  const mean = v => v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  const cols = [];
+  nodes.forEach(n => {
+    n.want = null;
+    (cols[n.col] = cols[n.col] || []).push(n);
+  });
+  for (let c = 0; c < cols.length; c++) cols[c] = cols[c] || [];
+  const far = (l, n) => l.source === n ? l.target : l.source;
+  const touching = new Map(nodes.map(n => [n, []]));
+  links.forEach(l => { touching.get(l.source).push(l); touching.get(l.target).push(l); });
+  const peers = (n, test) => touching.get(n).map(l => far(l, n)).filter(test);
+  const natural = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
+
+  // the switches: the one nearest the internet first, then along the cables,
+  // so two that are joined tend to be neighbors
+  const sw = cols[2] || [], order = [];
+  const up = n => peers(n, m => m.col < 2).length, deg = n => touching.get(n).length;
+  const visit = n => {
+    if (order.includes(n)) return;
+    order.push(n);
+    [...new Set(peers(n, m => m.col === 2))].sort((a, b) => deg(b) - deg(a) || natural(a, b))
+      .forEach(visit);
+  };
+  sw.slice().sort((a, b) => up(b) - up(a) || deg(b) - deg(a) || natural(a, b)).forEach(visit);
+  order.forEach((n, i) => n.at = i);
+  if (cols[2]) cols[2] = order;
+
+  // the devices: by the switches that they're on, so one on two switches sits
+  // between those of each. A device with no cable goes last, but a controller
+  // that manages a host out of band stays under that host
+  const ROLES = ["ap", "unmanaged-switch", "hypervisor", "host"];
+  const dev = cols[3] || [];
+  dev.forEach(n => n.at = mean(peers(n, m => m.col === 2).map(m => m.at)) ?? (deg(n) ? -1 : 1e9));
+  dev.sort((a, b) => a.at - b.at || ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || natural(a, b));
+  links.filter(l => l.cls.startsWith("oob")).forEach(l => {
+    const [host, bmc] = l.source.role === "hypervisor" ? [l.source, l.target] : [l.target, l.source];
+    if (host.col !== 3 || bmc.col !== 3) return;
+    dev.splice(dev.indexOf(bmc), 1);
+    dev.splice(dev.indexOf(host) + 1, 0, bmc);
+  });
+
+  const oval = n => n.role === "cloud" || n.role === "tunnel";
+  let straight;                        // cables between stacked neighbors
+  const gap = (a, b) => {
+    const n = (straight[a.name] || []).filter(l => l._to === b).length;
+    return n ? 26 + n * LANE.row : a.col === 1 ? 28 : a.col === 2 ? 40 : LANE.gap;
+  };
+  const settle = (c, from, sort) => {
+    if (!cols[c]) return;
+    cols[c].forEach(n => n.want = mean(peers(n, from).map(m => m.y)));
+    if (sort && c !== 2) cols[c].sort((a, b) => (a.want ?? 1e9) - (b.want ?? 1e9) || natural(a, b));
+    laneStack(cols[c], gap);
+  };
+  const arrange = sort => {
+    // which side of which card each link ends on
+    straight = {};
+    nodes.forEach(n => { n.h = baseH(n); n.L = []; n.R = []; });
+    links.forEach(l => {
+      const a = l.source, b = l.target, same = a.col === b.col;
+      l._up = same ? cols[a.col].indexOf(a) < cols[a.col].indexOf(b) ? a : b
+                   : a.col < b.col ? a : b;
+      l._to = far(l, l._up);
+      l._how = "across";
+      if (same) {
+        const i = cols[a.col].indexOf(l._up);
+        l._how = cols[a.col][i + 1] === l._to ? "down" : "around";
+        if (l._how === "down") {
+          const k = l._up.name;
+          l._nth = (straight[k] = straight[k] || []).push(l) - 1;
+        }
+      }
+      if (l._how === "across") { l._up.R.push(l); l._to.L.push(l); }
+      if (l._how === "around") { l._up.L.push(l); l._to.L.push(l); }
+    });
+    nodes.forEach(n => {
+      if (oval(n)) return;             // its ends share the height it has
+      n.h = Math.max(n.h, n.L.length * LANE.row + 6,
+                     n.role === "unmanaged-switch" ? 0 : n.R.length * LANE.port + 10);
+    });
+    // heights: the devices set them, and the other columns line up with those
+    let y = 0;
+    dev.forEach((n, i) => {
+      if (i) y += gap(dev[i - 1], n);
+      n.y = y + n.h / 2; y += n.h;
+    });
+    for (let c = 4; c < cols.length; c++) settle(c, m => m.col === c - 1, sort);
+    settle(2, m => m.col > 2, sort);
+    settle(1, m => m.col > 1, sort);
+    settle(0, m => m.col > 0, sort);
+  };
+  arrange(true);     // finds the order in each column
+  arrange(false);    // a cable inside a column depends on that order
+  const top = Math.min(...nodes.map(n => n.y - n.h / 2));
+  nodes.forEach(n => n.y += LANE.top - top);
+  const bottom = Math.max(...nodes.map(n => n.y + n.h / 2)) + LANE.pad;
+
+  // columns: an empty one takes no room
+  const half = n => n.w / 2 + (oval(n) ? 8 : 0);
+  const used = [];
+  let x = LANE.pad;
+  cols.forEach((ns, c) => {
+    if (!ns.length) return;
+    const into = links.filter(l => l._to.col === c && l._how !== "down");
+    const around = into.filter(l => l._how === "around");
+    const room = into.length ? reserve[c] + 10 : 0;
+    if (used.length)
+      x += into.length ? LANE.turn + Math.min(110, into.length * 6) + room : 50;
+    else x += around.length ? room : 0;
+    x += around.length * 8;
+    const col = { c, ns, left: x, right: x + 2 * Math.max(...ns.map(half)), stop: x - room, busy: [] };
+    ns.forEach(n => n.x = x + half(n));
+    around.forEach((l, i) => l._x = col.stop - 8 - i * 8);
+    x = col.right;
+    used.push(col);
+  });
+  const width = x + LANE.pad;
+
+  // the ends, in the order of what they lead to, so that they cross least
+  const slot = (n, list, l, step) => {
+    const room = n.h - (oval(n) ? 24 : 12), k = list.length - 1;
+    return n.y + (list.indexOf(l) - k / 2) * (k ? Math.min(step, room / k) : 0);
+  };
+  nodes.forEach(n => {
+    const by = (p, q) => far(p, n).y - far(q, n).y || links.indexOf(p) - links.indexOf(q);
+    n.L.sort(by); n.R.sort(by);
+  });
+  // a card's edge at a height; an oval's curves away from its widest point
+  const side = (n, at, dir) => n.x + dir * half(n) *
+    (oval(n) ? Math.sqrt(Math.max(0, 1 - ((at - n.y) / 30) ** 2)) : 1);
+  const turn = (x1, y1, x2, y2) =>
+    `C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}`;
+  // a height at which a line can pass a column: clear of its cards, and of the
+  // lines that already pass it
+  const pass = (col, want) => {
+    const free = [];
+    let from = -Infinity;
+    col.ns.forEach(n => { free.push([from, n.y - n.h / 2]); from = n.y + n.h / 2; });
+    free.push([from, Infinity]);
+    const tries = free.flatMap(([a, b]) => {
+      const clear = Math.min(10, (b - a) / 2), lo = a + clear, hi = b - clear, at = Math.min(hi, Math.max(lo, want));
+      const spots = [at];
+      for (let k = 1; k <= 12; k++) spots.push(at + k * 7, at - k * 7);
+      return spots.filter(s => s >= lo && s <= hi);
+    }).sort((p, q) => Math.abs(p - want) - Math.abs(q - want));
+    const at = tries.find(s => col.busy.every(b => Math.abs(b - s) >= 6)) ?? tries[0] ?? want;
+    col.busy.push(at);
+    return at;
+  };
+  links.forEach(l => {
+    const a = l._up, b = l._to;
+    if (l._how === "down") {
+      const all = straight[a.name], px = a.x + (l._nth - (all.length - 1) / 2) * 14;
+      const y0 = a.y + a.h / 2, y1 = b.y - b.h / 2;
+      l.path = `M${px} ${y0}V${y1}`;
+      l.chip = { mid: true, x: a.x, y: y0 + (y1 - y0) * (l._nth + 1) / (all.length + 1) };
+      const out = l._nth < (all.length - 1) / 2 ? [px - 6, "end"] : [px + 6, "start"];
+      l._ends = [[out[0], y0 + 11, out[1]], [out[0], y1 - 4, out[1]]];
+      return;
+    }
+    const col = used.find(c => c.c === b.col), yb = slot(b, b.L, l, LANE.row), xb = side(b, yb, -1);
+    l.chip = { x: col.left - 6, y: yb };
+    if (l._how === "around") {
+      const ya = slot(a, a.L, l, LANE.row), xa = side(a, ya, -1);
+      l.path = `M${xa} ${ya}H${l._x + 6}Q${l._x} ${ya} ${l._x} ${ya + 6}` +
+               `V${yb - 6}Q${l._x} ${yb} ${l._x + 6} ${yb}H${xb}`;
+      l._ends = [[xa - 6, ya - 4, "end"], [col.stop, yb - 4, "end"]];
+      return;
+    }
+    const ya = slot(a, a.R, l, LANE.port), xa = side(a, ya, 1);
+    let at = [used.find(c => c.c === a.col).right, ya];
+    l.path = `M${xa} ${ya}H${at[0]}`;
+    used.filter(c => c.c > a.col && c.c < b.col).forEach(c => {
+      const py = pass(c, at[1] + (yb - at[1]) * (c.left - at[0]) / (col.stop - at[0]));
+      l.path += turn(at[0], at[1], c.stop - 4, py) + `H${c.right}`;
+      at = [c.right, py];
+    });
+    l.path += turn(at[0], at[1], col.stop, yb) + `H${xb}`;
+    l._ends = [[xa + 6, ya - 3, "start"], [col.stop - 4, yb - 4, "end"]];
+  });
+  links.forEach(l => [l.pa, l.pb] = l._up === l.source ? l._ends : [l._ends[1], l._ends[0]]);
+
+  // the bands meet halfway between two columns' cards and the chips after them
+  const behind = dev.filter(n => n.R.length).every(n => n.role === "unmanaged-switch");
+  const NAMES = ["Internet", "Edge", "Switches", "Devices",
+                 behind ? "Behind an unmanaged switch" : "Behind another device"];
+  const TIPS = ["what the site connects out through", "the routers and firewalls",
+                "the switches that patchbay reads",
+                "what plugs into a switch or a router: hypervisors, access points, unmanaged switches, wired hosts",
+                "what is reached through one of the devices"];
+  const bands = used.map((c, i) => ({
+    name: c.c < 5 ? NAMES[c.c] : "", tip: TIPS[Math.min(c.c, 4)],
+    x0: i ? used[i - 1].right + 16 : 0,
+    x1: i < used.length - 1 ? c.right + 16 : width,
+  }));
+  return { bands, width, height: bottom };
+}

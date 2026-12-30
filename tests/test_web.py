@@ -1494,26 +1494,26 @@ def test_panel_size_sits_on_the_purpose_line(clean_env, tmp_path, client):
 
 
 def test_topology_page_renders_tier_bands(clean_env, tmp_path, client):
-    # ADR-0001 Decision 2: RANK becomes four labelled swimlanes drawn behind
-    # the nodes; the map fits itself to the frame instead of "breathing" in
-    # two dimensions. The bands are drawn client-side (data-driven — a band
-    # only renders once a rank has a visible node), so what ships is the JS
-    # that draws them, not server-rendered markup.
+    # ADR-0001 Decision 2: labelled lanes drawn behind the nodes, client-side
+    # (a lane only renders once it has a visible node), so what ships is the
+    # JS that draws them; test_topology_lanes.py runs it.
     seed(str(tmp_path / "test.db"))
     body = client.get("/topology").text
 
-    for name in ("Internet", "Edge", "Fabric", "Access & compute"):
+    for name in ("Internet", "Edge", "Switches", "Devices"):
         assert f'"{name}"' in body, name
 
     # a `fit` control exists in the toolbar, next to nothing else
     assert 'id="fitbtn"' in body
 
     # layout is a URL mode (issue #11): free is the default (soft rank force,
-    # full XY pins), tiers is the opt-in where the band owns every Y
+    # full XY pins), tiers is the opt-in that places every device itself
     assert 'params.get("layout") === "tiers"' in body
     assert 'id="tierbox"' in body
     assert "d3.forceY(d => bandCenter(d.rank))" in body   # free mode's nudge
-    assert "n.y = n.fy = bandCenter(n.rank)" in body      # tiers still owns Y
+    # nothing in the lanes moves by hand, so a free layout's pins are safe
+    assert ".filter(e => !locked && !TIERS" in body
+    assert "if (locked || TIERS) return;" in body
 
     # the simulation can now shrink further to fit a large map to the frame
     assert "scaleExtent([0.2, 3])" in body
@@ -1666,8 +1666,8 @@ def test_topology_layout_defaults_to_free(client, tmp_path):
     seed(str(tmp_path / "test.db"))
     body = client.get("/topology").text
     assert 'layout: "free"' in body                      # the default in DEFAULTS
-    assert "if (!TIERS) { gBands.selectAll" in body      # no bands drawn in free
-    assert "if (!TIERS) d.fy = e.y" in body              # free pins both axes
+    assert "if (TIERS) { placeLanes();" in body          # no lanes drawn in free
+    assert "d.fx = e.x; d.fy = e.y;" in body             # free pins both axes
 
 
 def test_topology_first_settle_holds_only_what_settled(client, tmp_path):
@@ -1683,7 +1683,7 @@ def test_topology_first_settle_holds_only_what_settled(client, tmp_path):
     assert "visNodes.forEach(n => {" in block            # the settled set
     assert "graph.nodes.forEach(n => {" not in block     # never every node
     assert "if (n.fx == null) n.fx = n.x;" in block
-    assert "if (!TIERS && n.fy == null) n.fy = n.y;" in block  # tiers keep Y
+    assert "if (n.fy == null) n.fy = n.y;" in block
 
 
 def test_labeled_unmanaged_node_keeps_vlan_chips(clean_env, tmp_path, client):
