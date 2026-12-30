@@ -89,30 +89,27 @@ shows an item iff `data-modes` contains `state.view`; `#leg-vlan` additionally r
 - VM on host, WAN, BMC/out-of-band → `wiring vlan evidence` (structural, still coloured there).
 - heat scale → `load`; vlan note → any mode with `vlan` set.
 
-## Decision 2 (B) — drawn tiers, Y owned by the tier, fit-to-view
+## Decision 2 (B) — tier lanes, fit-to-view
 
-`RANK` becomes four **labelled swimlanes** drawn behind the nodes. Names and bands (fractions of the
-layout height, contiguous, so bands scale with `#topo`, down to a layout height of 500 px; a shorter
-map zooms out instead):
+The free layout is the default (#11): ranks are a soft force, and a pin holds both axes. **tier lanes**
+(`layout=tiers`) is the opt-in that places every device itself. Its first form, four horizontal bands
+that owned Y and kept the free layout's X pins, stacked devices on top of each other, and put most of a
+network in one band. #815 replaced it:
 
-| rank | name | band | tooltip |
-|---|---|---|---|
-| −1 | **Internet** | 0.00–0.16 | what the site connects out through |
-| 0 | **Edge** | 0.16–0.38 | the firewall/router between inside and out |
-| 1 | **Fabric** | 0.38–0.66 | the switches that carry everything else |
-| 2 | **Access & compute** | 0.66–1.00 | what plugs in: hypervisors, APs, unmanaged switches, wired hosts |
+- **Columns, left to right**: Internet, Edge, Switches, Devices, and what is behind a device. A card is
+  several times wider than it is tall, so devices stack in a column better than they line up in a row.
+- **Every position comes from the cables** (`_topolanes.html`), never from the simulation or a pin. A
+  device's column is its distance from the routers and switches; its place in the column follows the
+  switches that it is on. Nothing in the lanes can be dragged or saved, so the free layout is safe.
+- **Each cable has its own row** at the device on its right, with its chips there, so the load numbers
+  read down. A line that passes a column goes between that column's cards.
+- **Columns come from all links**, not only the visible ones: a filter never moves a device to another
+  column. An empty column takes no room.
+- The lanes fill the frame's width. When fitting the height too would scale them under 85%, the frame
+  grows and the page scrolls: the one exception to "the map fits the window" below.
+- Zones aren't drawn: a host and its router VMs are in different columns, and the VM-on-host line says it.
 
-- Node `fy = bandCenter(rank)` for **every** node, always. `forceY` is deleted; the simulation now
-  solves X only (`forceX` slots, `forceCollide`, `forceLink` all keep working — their Y components
-  are discarded by the fixed `fy`). Drag sets `d.fx` only: nodes slide along their lane.
-- **Pins are X-only.** The `positions` table is unchanged (`y NOT NULL`); the client keeps POSTing
-  `{name, x, y}` with the node's current band Y, and **ignores `py` on load**. Already-saved rows keep
-  their X (still meaningful — order within a lane); their Y is superseded by the band. Consequence to
-  expect on the first load after this ships: pinned nodes jump vertically into their lane. No migration.
-- Bands render only for ranks with ≥1 *visible* node; band width is recomputed from the visible
-  nodes' X extent (+400 px margin) at each settle, label at the left inside edge.
-- **Layer order inside the zoom group `g`**: `gBands`, `gLinks`, `gLabels`, `gNodes`. Fit measures
-  `gContent` (links+labels+nodes) — **not** `g` — or the bands' margin inflates the bbox.
+Fit, in the free layout, measures `gContent` (links, labels, nodes):
 
 ```js
 const zoom = d3.zoom().scaleExtent([0.2, 3]).on("zoom", e => g.attr("transform", e.transform));
@@ -128,14 +125,14 @@ function focusNode(name)   // centre that node at scale max(k, 0.9) + a .focused
 `scaleExtent`'s lower bound drops 0.4 → 0.2 or a large map cannot shrink to fit.
 
 Fit runs: after every `applyFilters()` (which restarts the sim) and again when that sim ends, and on a
-debounced `ResizeObserver` for `#topo` (which also recomputes band centres and every `fy`), unless you
+debounced `ResizeObserver` for `#topo`, unless you
 have zoomed or panned since the last fit: then a resize keeps the scale and the centre. A **`fit`
 button lives in the toolbar**, not in `{% block controls %}` — the snapshot has no controls block.
 `reset layout` stays where it is (live page only).
 
 **The first settle is the arrangement** (#52, added 0.15.0). Every `applyFilters()` restarts the
 simulation, which used to re-flow every node without a saved position. After the synchronous first
-settle, the nodes that took part in it are held at `fx`/`fy` (X only under tiers) for the rest of the
+settle, the nodes that took part in it are held at `fx`/`fy` for the rest of the
 visit; a node a toggle reveals later is not held, so it flows into the gaps between the held ones
 instead of landing on a neighbor at its seed slot. These holds are never saved and get no pinned
 outline — that outline still means "you placed this". Drag pins and saves, shift-click frees, a
@@ -148,7 +145,7 @@ and the legend differ by view, so each keeps the height of its tallest view (`_h
 `view`, `load`, and `vlan` only repaint: switching views doesn't resize, re-fit, or re-flow the map.
 
 **Undo and group moves** (#55, added 0.17.0). Ctrl+Z steps back up to ten moves. Shift+drag on the
-background lassos a group; dragging any member moves them together (X only under tiers), and one
+background lassos a group; dragging any member moves them together, and one
 undo restores the whole group. Undo restores the drawn position and the *saved* state: a node that
 was merely held goes back to held, its server row cleared, so undo never manufactures a pin. The
 selection is transient — not a state key, not remembered.

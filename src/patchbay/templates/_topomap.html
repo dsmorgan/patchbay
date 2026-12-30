@@ -91,6 +91,9 @@
             overflow: auto; background: var(--card); border: 1px solid var(--line);
             border-radius: 8px; padding: 0.75rem 0.9rem 0.9rem; font-size: 0.8rem;
             box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
+  /* in a frame taller than the window, the panel follows the window */
+  .mapwrap.tall #npanel { position: sticky; bottom: auto; margin: 0 10px 0 auto;
+                          max-height: calc(100vh - 20px); }
   #npanel .ph { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.15rem; }
   #npanel .ph svg { width: 18px; height: 18px; flex: none; }
   #npanel .ph .nm { font-weight: 650; font-size: 0.95rem; flex: 1 1 auto; min-width: 0;
@@ -193,7 +196,7 @@
   .toolbar .chip-x { background: none; border: 0; color: var(--muted); font-size: 0.85rem;
                       line-height: 1; cursor: pointer; padding: 0 0.15rem; }
   .toolbar .chip-x:hover { color: var(--ink); }
-  /* four labelled swimlanes drawn behind the graph, one per rank — alternating
+  /* the tier lanes' labelled columns, drawn behind the graph — alternating
      faint fill reads quieter here than a grid rule would against the node
      boxes and edge labels already filling the frame. Never intercepts a click
      or drag meant for a node or the background pan. */
@@ -238,7 +241,7 @@
     <button type="button" class="fchip" id="coreonly" aria-pressed="false">core only</button>
     <button type="button" class="fchip" id="hosts" aria-pressed="true">wired hosts</button>
     <button type="button" class="fchip" id="unmhosts" aria-pressed="true">behind unmanaged</button>
-    <button type="button" class="fchip" id="tierbox" aria-pressed="false" title="lanes own each node's vertical position; off = arrange freely, pins keep both axes">tier lanes</button>
+    <button type="button" class="fchip" id="tierbox" aria-pressed="false" title="columns from the internet to the hosts, placed for you; off = arrange freely, and your arrangement is kept">tier lanes</button>
     <button type="button" class="fchip" id="portnames" aria-pressed="false" title="show every link's interface names; off = only while hovering an edge or a device">port names</button>
     <button type="button" class="fchip" id="edgechips" aria-pressed="true" title="speed and access-VLAN chips on the edges">edge chips</button>
     <button type="button" class="fchip" id="zonesbox" aria-pressed="true" title="a zone around each hypervisor and its VMs, and around the cluster; the VM-on-host edge hides inside a zone">zones</button>
@@ -275,7 +278,7 @@
   <span class="item" data-modes="evidence"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="var(--r-router)" stroke-width="2"/></svg> reported by {{ title }}</span>
   {%- endfor %}
   <span class="item" data-modes="wiring vlan evidence"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="var(--r-hyp)" stroke-width="2" stroke-dasharray="3 5"/></svg> VM on host</span>
-  <span class="item" data-modes="wiring load vlan evidence"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" rx="4" fill="var(--r-hyp)" fill-opacity="0.12" stroke="var(--r-hyp)" stroke-opacity="0.5" stroke-dasharray="4 3"/></svg> zone: a host and its VMs · the cluster around them</span>
+  <span class="item" id="leg-zone" data-modes="wiring load vlan evidence"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" rx="4" fill="var(--r-hyp)" fill-opacity="0.12" stroke="var(--r-hyp)" stroke-opacity="0.5" stroke-dasharray="4 3"/></svg> zone: a host and its VMs · the cluster around them</span>
   <span class="item" data-modes="evidence"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="var(--ink)" stroke-width="2"/></svg> declared (operator)</span>
   <span class="item" data-modes="evidence"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="var(--muted)" stroke-width="2" stroke-dasharray="5 4"/></svg> unmanaged feed</span>
   <span class="item" data-modes="wiring vlan evidence"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="var(--muted)" stroke-width="2" stroke-dasharray="8 4"/></svg> WAN</span>
@@ -313,7 +316,7 @@
 <aside id="npanel" hidden aria-label="Node detail"></aside>
 </div>
 
-<p class="maphint">the map opens locked: unlock to scroll-zoom, drag-pan, and move nodes · drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</p>
+<p class="maphint">the map opens locked: unlock to scroll-zoom<span id="hintmove">, drag-pan, and move nodes · drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %}</span><span id="hintlanes" hidden> and drag-pan · the lanes place every device, so turn tier lanes off to arrange the map yourself</span> · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</p>
 
 {% if snapshot %}<script>{{ d3_js | safe }}</script>
 {% else %}<script src="/static/d3.v7.min.js"></script>
@@ -325,27 +328,12 @@ const svg = d3.select("#topo");
 document.getElementById("topoempty").hidden = graph.nodes.length > 0;
 let W, H;
 ({ width: W, height: H } = svg.node().getBoundingClientRect());
-// four labelled swimlanes, contiguous fractions of the layout height —
-// ADR-0001 Decision 2. That is #topo's height, but never under 500: in a
-// short window the map zooms out rather than squeezing the lanes together.
-// bandCenter() always derives from the *current* height, so a resize (see
-// measure() below) just recomputes it — no separate rankY table to keep in
-// sync.
+// where the free layout seeds each rank and softly pulls it: fractions of the
+// layout height, which is #topo's, but never under 500, so that a short window
+// zooms out rather than squeezing the ranks together
 const layoutH = () => Math.max(H, 500);
-const BANDS = [
-  { rank: -1, name: "Internet", y0: 0.00, y1: 0.16,
-    tip: "what the site connects out through" },
-  { rank: 0, name: "Edge", y0: 0.16, y1: 0.38,
-    tip: "the firewall/router between inside and out" },
-  { rank: 1, name: "Fabric", y0: 0.38, y1: 0.66,
-    tip: "the switches that carry everything else" },
-  { rank: 2, name: "Access & compute", y0: 0.66, y1: 1.00,
-    tip: "what plugs in: hypervisors, APs, unmanaged switches, wired hosts" },
-];
-function bandCenter(rank) {
-  const b = BANDS.find(b => b.rank === rank);
-  return (b.y0 + b.y1) / 2 * layoutH();
-}
+const RANK_AT = { "-1": 0.08, 0: 0.27, 1: 0.52, 2: 0.83 };
+const bandCenter = rank => RANK_AT[rank] * layoutH();
 // Remembered view options (issue #16): a bare /topology — no query, no
 // state-carrying hash — restores the last-used state from localStorage by
 // rewriting the URL *before* anything reads it, so TIERS, readState() and a
@@ -360,7 +348,8 @@ if (!SNAPSHOT && !location.search && !location.hash.includes("=")) {
 }
 
 // layout=free (default): ranks are a soft force and pins are full XY — the
-// operator's arrangement wins. layout=tiers: the bands own every node's Y.
+// operator's arrangement wins. layout=tiers: columns that place themselves
+// (_topolanes.html); nothing there moves by hand or touches a pin.
 // Read early — node seeding below runs long before the state model.
 const TIERS = (() => {
   const p = new URLSearchParams(location.search);
@@ -384,6 +373,21 @@ graph.links.forEach(l => { degree[l.source] = (degree[l.source] || 0) + 1;
                              oobPartner[l.source] = l.target;
                              oobPartner[l.target] = l.source;
                            } });
+
+// a "cable" is a physical link; MAP_NOT_CABLE edges aren't one. Of the
+// cables, MAP_INFERRED ones are dashed in wiring/vlan and the rest are solid.
+// Both sets, and SOURCE_LABEL below, come from link_sources.py.
+const NON_CABLE = new Set({{ MAP_NOT_CABLE | tojson }});
+const INFERRED_CABLE = new Set({{ MAP_INFERRED | tojson }});
+
+{% include "_topolanes.html" %}
+if (TIERS) {
+  laneColumns(graph.nodes, graph.links, NON_CABLE);
+  // one width per column, so its cards and the chips beside them line up
+  const widest = {};
+  graph.nodes.forEach(n => widest[n.col] = Math.max(widest[n.col] || 0, n.w));
+  graph.nodes.forEach(n => n.w = widest[n.col]);
+}
 
 // parallel-link fan-out: links sharing a device pair get perpendicular offsets
 const pairCount = {};
@@ -432,7 +436,7 @@ function applyLock() {
   const b = document.getElementById("lockbtn");
   b.setAttribute("aria-pressed", locked ? "true" : "false");
   b.textContent = locked ? "🔒 locked" : "🔓 unlocked";
-  b.title = locked ? "click to unlock: drag nodes, pan, and zoom with scroll" : "click to lock";
+  b.title = locked ? `click to unlock: ${TIERS ? "" : "drag nodes, "}pan, and zoom with scroll` : "click to lock";
   svg.classed("locked", locked)
      .style("touch-action", locked ? "auto" : "none");   // d3 sets none: lets touch scroll the page
   onLock();
@@ -457,24 +461,19 @@ function assignSlots(nodes) {
 assignSlots(graph.nodes);
 graph.nodes.forEach(n => {
   n.x = n.px ?? n.sx;
-  if (TIERS) {
-    n.y = n.fy = bandCenter(n.rank);   // the tier owns Y; pins are X-only
-    if (n.px != null) n.fx = n.px;
-  } else {
-    n.y = n.py ?? bandCenter(n.rank);  // free: saved Y wins, rank only seeds
-    if (n.px != null) {
-      n.fx = n.px;
-      if (n.py != null) n.fy = n.py;   // a full XY pin restores exactly
-    }
+  n.y = n.py ?? bandCenter(n.rank);  // saved Y wins, rank only seeds
+  if (n.px != null) {
+    n.fx = n.px;
+    if (n.py != null) n.fy = n.py;   // a full XY pin restores exactly
   }
 });
 
-const link = gContent.append("g").selectAll("line").data(graph.links).join("line")
+const link = gContent.append("g").selectAll("path").data(graph.links).join("path")
     .attr("class", d => `edge ${d.cls}`)
     .attr("stroke-width", d => d.sw);
 // the hover twin: wide, invisible, above the edges and below the nodes —
 // it carries the tooltip and the hover that reveals the port names
-const hit = gContent.append("g").selectAll("line").data(graph.links).join("line")
+const hit = gContent.append("g").selectAll("path").data(graph.links).join("path")
     .attr("class", "hit");
 // the speed, and "down" while a live device reports its end of the cable down
 const speedText = d => [d.speed, d.down && "down"].filter(Boolean).join(" · ");
@@ -506,7 +505,7 @@ echip.each(function (d) {
   if (speedText(d)) {
     g.append("rect").attr("class", "spd").attr("height", 16).attr("y", -8).attr("rx", 8);
     g.append("text").attr("class", "spd").attr("y", 4);
-    y = 18;
+    y = TIERS ? 0 : 18;   // the lanes put the two side by side
   }
   const v = vlanChip(d);
   if (v) {
@@ -519,22 +518,62 @@ echip.each(function (d) {
 // so its pill is sized whenever the text is set
 function setSpeedText(fn) {
   echip.select("text.spd").text(fn);
+  if (TIERS) { alignChips(fn); return; }
   echip.select("rect.spd").attr("width", d => chipW(fn(d))).attr("x", d => -chipW(fn(d)) / 2);
   echip.each(d => {   // the size of the pair, for placeChips
     d.cw = Math.max(speedText(d) ? chipW(fn(d)) : 0, vlanChip(d) ? chipW(vlanChip(d)) : 0);
     d.ch = speedText(d) && vlanChip(d) ? 34 : 16;
   });
 }
+// in the lanes, the chips left of a column end at the same place, the VLAN
+// chips start at the same place, and so the load numbers read down
+const chipCol = d => Math.max(byName[linkEnd(d.source)].col, byName[linkEnd(d.target)].col);
+function chipWidths(fn) {
+  const spd = {}, vl = {};
+  graph.links.forEach(d => {
+    const c = chipCol(d), v = vlanChip(d);
+    if (speedText(d)) spd[c] = Math.max(spd[c] || 0, chipW(fn(d)));
+    if (v) vl[c] = Math.max(vl[c] || 0, chipW(v));
+  });
+  return { spd, vl };
+}
+function alignChips(fn) {
+  const { vl } = chipWidths(fn);
+  echip.each(function (d) {
+    const g = d3.select(this), v = vlanChip(d), sw = speedText(d) ? chipW(fn(d)) : 0;
+    d.cw = sw + (sw && v ? 4 : 0) + (v ? chipW(v) : 0);
+    // a row of chips has its right end at 0; the ones on a cable between two
+    // stacked devices are centered on it
+    const mid = d.chip && d.chip.mid, vx = mid ? d.cw / 2 - (v ? chipW(v) : 0) : -(vl[chipCol(d)] || 0);
+    const sx = mid ? -d.cw / 2 : vx - (vx ? 4 : 0) - sw;
+    g.select("rect.spd").attr("x", sx).attr("width", sw);
+    g.select("text.spd").attr("x", sx + sw / 2);
+    if (v) {
+      g.select("rect.vl").attr("x", vx);
+      g.select("text.vl").attr("x", vx + chipW(v) / 2);
+    }
+  });
+}
+// the room for them, for the longest that any view shows: switching views
+// must not move the map (#231)
+const laneRoom = () => {
+  const { spd, vl } = chipWidths(d =>
+    speedText(d) + (d.util != null || d.putil != null ? " · 99.9% pk" : ""));
+  const room = {};
+  graph.nodes.forEach(n => room[n.col] = (spd[n.col] || 0) + (vl[n.col] || 0) + 10);
+  return room;
+};
 setSpeedText(speedText);
 
 // role icons come from the shared server-side dictionary (web.py ICONS)
 const ICONS = {{ ICONS | tojson }};
 
 const node = gContent.append("g").selectAll("g").data(graph.nodes).join("g")
-    .attr("class", d => `node ${d.role}` + (d.px != null ? " pinned" : ""));
+    .attr("class", d => `node ${d.role}` + (d.px != null && !TIERS ? " pinned" : ""));
 // card nodes (rects) get the #44 layout: icon chip left, LED top-right,
 // name / sub / specs rows. Ovals (cloud, tunnel) keep dot-left, icon-right.
 const isCard = d => d.role !== "cloud" && d.role !== "tunnel";
+const baseH = d => !isCard(d) ? 60 : d.specs ? 60 : 48;
 const nodeH = d => isCard(d) && d.specs ? 60 : 48;
 const card = node.filter(isCard), oval = node.filter(d => !isCard(d));
 card.append("rect").attr("class", "box")
@@ -592,9 +631,8 @@ const pageUrl = d => SNAPSHOT ? "#dev-" + d.name : `/device/${encodeURIComponent
 node.on("click", (e, d) => {
   if (e.defaultPrevented) return;      // this was the tail of a drag
   if (e.shiftKey && !SNAPSHOT) {       // shift-click unpins
-    if (locked) return;                // locked: nothing moves or saves (#538)
-    d.fx = null;                       // in tiers the band keeps owning Y
-    if (!TIERS) d.fy = null;
+    if (locked || TIERS) return;       // locked: nothing moves or saves (#538)
+    d.fx = d.fy = null;
     d.px = d.py = null;
     savePos(d.name, null, null);
     d3.select(node.nodes()[graph.nodes.indexOf(d)]).classed("pinned", false);
@@ -645,17 +683,10 @@ const zoneG = gZones.selectAll("g.zone").data(graph.zones || []).join("g")
 zoneG.append("rect").attr("rx", 14);
 zoneG.append("text");
 zoneG.append("title").text(d => `${d.label}: ${d.members.join(", ")}`);
-// in the tiers layout the bands own Y, and a hull from the Edge band down
-// to Access & compute would wrap the fabric in between as if it belonged:
-// there a zone keeps only the members in its hypervisor's own band (the
-// first member is the hypervisor) and a guest in another band keeps its
-// VM-on-host edge instead
-const zoneMembers = z => {
-  const rank = (byName[z.members[0]] || {}).rank;
-  return z.members.map(n => byName[n])
-    .filter(n => n && n._vis && (!TIERS || n.rank === rank));
-};
-const zoneDrawn = z => zonesOn && zoneMembers(z).length >= 2;
+// None in the lanes: a host and its router VMs are in different columns, so a
+// hull would wrap what is between them; the VM-on-host edge says it there.
+const zoneMembers = z => z.members.map(n => byName[n]).filter(n => n && n._vis);
+const zoneDrawn = z => zonesOn && !TIERS && zoneMembers(z).length >= 2;
 const halfH = n => isCard(n) ? nodeH(n) / 2 : 30;
 function updateZones() {
   zoneG.each(function (z) {
@@ -677,7 +708,7 @@ function zoneForce(alpha) {
     const ms = zoneMembers(z);
     const k = (z.kind === "cluster" ? 0.04 : 0.12) * alpha;
     const cx = d3.mean(ms, n => n.x), cy = d3.mean(ms, n => n.y);
-    ms.forEach(n => { n.vx += (cx - n.x) * k; if (!TIERS) n.vy += (cy - n.y) * k; });
+    ms.forEach(n => { n.vx += (cx - n.x) * k; n.vy += (cy - n.y) * k; });
   });
 }
 // a VM-on-host edge says what a drawn zone already shows: it hides inside one
@@ -687,45 +718,63 @@ const zoneCovers = d => (graph.zones || []).some(z => {
   return names.includes(d.source.name ?? d.source) && names.includes(d.target.name ?? d.target);
 });
 
-// --- bands, fit-to-view, and focus: Y owned by the tier (ADR-0001 Decision 2) ---
-// A band renders only for a rank with >=1 visible node; its width spans that
-// rank's visible nodes' X extent + 400px each side, recomputed at each settle.
-function updateBands() {
-  if (!TIERS) { gBands.selectAll("g.band").remove(); return; }
-  const byRank = {};
-  graph.nodes.forEach(n => { if (nodeVisible(n)) (byRank[n.rank] = byRank[n.rank] || []).push(n); });
-  // fit() only ever shows gContent's bbox (+28px pad) — a band whose rank
-  // spans the widest X extent still gets the full 400px bleed on its rect
-  // (so a pan never runs out of labelled band), but its *label* is clamped
-  // to that same bbox or the 400px bleed would carry it off the fitted frame
-  const cb = gContent.node().getBBox();
-  const data = BANDS.filter(b => (byRank[b.rank] || []).length > 0).map(b => {
-    const xs = byRank[b.rank].map(n => n.x);
-    const left = Math.min(...xs) - 400, right = Math.max(...xs) + 400;
-    return Object.assign({}, b, {
-      left, right, top: b.y0 * layoutH(), bottom: b.y1 * layoutH(),
-      labelX: (cb.width ? Math.max(left, cb.x) : left) + 10,
-    });
-  });
-  const bandG = gBands.selectAll("g.band").data(data, d => d.rank).join(enter => {
+// --- the lanes, fit-to-view, and focus (ADR-0001 Decision 2) ---
+let lanes = null;   // what laneLayout() returned: the bands and the size
+function placeLanes() {
+  const vis = graph.nodes.filter(n => n._vis);
+  const shown = graph.links.filter(l => l.source._vis && l.target._vis);
+  graph.links.forEach(l => l.path = null);
+  lanes = vis.length ? laneLayout(vis, shown, laneRoom(), baseH) : null;
+  // a card grows with its cables; its text stays in the middle
+  card.select("rect.box").attr("y", d => -(d.h ?? nodeH(d)) / 2).attr("height", d => d.h ?? nodeH(d));
+  card.select("circle.sdot").attr("cy", d => -(d.h ?? nodeH(d)) / 2 + 10);
+}
+function drawBands() {
+  const bandG = gBands.selectAll("g.band").data(lanes ? lanes.bands : []).join(enter => {
     const eg = enter.append("g").attr("class", "band");
     eg.append("rect");
     eg.append("text").attr("class", "band-label");
     eg.append("title");
     return eg;
   });
-  bandG.order();  // keep DOM order = rank order, so the alternating stripe reads top-down
-  bandG.select("rect")
-      .attr("x", d => d.left).attr("y", d => d.top)
-      .attr("width", d => d.right - d.left).attr("height", d => d.bottom - d.top);
-  bandG.select(".band-label")
-      .attr("x", d => d.labelX).attr("y", d => d.top + 16).text(d => d.name);
+  // past the frame's end, however short the lanes are
+  const tall = lanes ? Math.max(lanes.height, H / laneScale()) + 600 : 0;
+  const left = d => d.x0 || -600;   // and past its left side
+  bandG.select("rect").attr("x", left).attr("y", 0)
+      .attr("width", d => d.x1 - left(d)).attr("height", tall);
+  bandG.select(".band-label").attr("x", d => d.x0 + 12).attr("y", 22).text(d => d.name);
   bandG.select("title").text(d => d.tip);
 }
+// the lanes fill the frame's width. They fit its height too while the text
+// stays readable; past that the frame grows and the page scrolls
+const wrap = svg.node().parentNode;
+const laneScale = () => {
+  const wide = W / lanes.width;
+  return Math.max(0.2, Math.min(1.25, wide, Math.max(H / lanes.height, 0.85)));
+};
+function fitLanes(animate) {
+  if (!lanes) { drawBands(); return; }
+  ownView = false;
+  // off for a moment, the browser drops how far the page was scrolled
+  const sx = window.scrollX, sy = window.scrollY;
+  wrap.style.minHeight = "";
+  wrap.classList.remove("tall");
+  measure();
+  const k = laneScale(), tall = lanes.height * k > H + 1;
+  if (tall) {
+    wrap.style.minHeight = Math.ceil(lanes.height * k) + "px";
+    wrap.classList.add("tall");
+    measure();
+  }
+  if (window.scrollX !== sx || window.scrollY !== sy) window.scrollTo(sx, sy);
+  drawBands();
+  const t = d3.zoomIdentity.translate(Math.max(0, (W - k * lanes.width) / 2), 0).scale(k);
+  (animate ? svg.transition().duration(400) : svg).call(zoom.transform, t);
+}
 
-// pad 28, clamp k to scaleExtent, centre — measures gContent, never g, or the
-// bands' 400px margin would inflate the bbox and the graph would never fill the frame
+// pad 28, clamp k to scaleExtent, centre
 function fit(animate) {
+  if (TIERS) { fitLanes(animate); return; }
   const b = gContent.node().getBBox();
   if (!b.width) return;
   ownView = false;
@@ -740,6 +789,10 @@ function fit(animate) {
 function focusNode(name) {
   const d = byName[name];
   if (!d || d.x == null) return;
+  if (TIERS) {   // the whole map is drawn: the page may have to scroll to it
+    if (d._vis) node.nodes()[graph.nodes.indexOf(d)].scrollIntoView({ block: "center" });
+    return;
+  }
   ownView = false;
   const k = Math.max(d3.zoomTransform(svg.node()).k, 0.9);
   const t = d3.zoomIdentity.translate(W / 2 - k * d.x, H / 2 - k * d.y).scale(k);
@@ -747,28 +800,36 @@ function focusNode(name) {
 }
 
 // called after every settle (a fresh simulation end, a filter change, a
-// resize): redraw the bands, then either fit the whole graph or, if a node
-// is focused, centre on it instead
+// resize): fit the whole graph or, if a node is focused, centre on it instead
 function afterSettle(animate) {
-  updateBands();
+  if (TIERS) {
+    fitLanes(false);
+    if (firstSettle && state.focus) focusNode(state.focus);
+    firstSettle = false;   // a later resize or filter leaves the page where it is
+    return;
+  }
   if (state.focus) focusNode(state.focus); else fit(animate);
 }
 
+const linkPath = d => {
+  if (TIERS) return d.path;
+  const e = ends(d);
+  return `M${e.ax} ${e.ay}L${e.bx} ${e.by}`;
+};
+function placeLanePort(sel, at) {
+  if (at) sel.attr("x", at[0]).attr("y", at[1]).attr("text-anchor", at[2]);
+}
 function ticked() {
-  link.each(function (d) {
-    const e = ends(d);
-    d3.select(this).attr("x1", e.ax).attr("y1", e.ay).attr("x2", e.bx).attr("y2", e.by);
-  });
-  hit.each(function (d) {
-    const e = ends(d);
-    d3.select(this).attr("x1", e.ax).attr("y1", e.ay).attr("x2", e.bx).attr("y2", e.by);
-  });
+  link.attr("d", linkPath);
+  hit.attr("d", linkPath);
   alab.each(function (d) {
+    if (TIERS) { placeLanePort(d3.select(this), d.pa); return; }
     const e = ends(d);
     placePortLabel(d3.select(this), d, { n: d.source, x: e.ax, y: e.ay },
                    e.bx - e.ax, e.by - e.ay);
   });
   blab.each(function (d) {
+    if (TIERS) { placeLanePort(d3.select(this), d.pb); return; }
     const e = ends(d);
     placePortLabel(d3.select(this), d, { n: d.target, x: e.bx, y: e.by },
                    e.ax - e.bx, e.ay - e.by);
@@ -782,6 +843,11 @@ function ticked() {
 // nodes, or a third one on the way), or a chip placed before it: then it moves
 // to the nearest clear spot, along its edge first, else off to the side
 function placeChips() {
+  if (TIERS) {
+    echip.filter(d => d.path).attr("transform", d =>
+      `translate(${d.chip.x},${d.chip.y})`);
+    return;
+  }
   const boxes = graph.nodes.filter(n => n._vis !== false)
     .map(n => [n.x - n.w / 2, n.y - halfH(n), n.x + n.w / 2, n.y + halfH(n)]);
   echip.attr("transform", function (d) {
@@ -812,21 +878,21 @@ const sim = d3.forceSimulation(graph.nodes)
     .force("charge", d3.forceManyBody().strength(-900))
     .force("x", d3.forceX(d => d.sx).strength(0.08))
     .force("collide", d3.forceCollide(d => d.w / 2 + 26))
-    .force("y", TIERS ? null : d3.forceY(d => bandCenter(d.rank)).strength(0.08))
+    .force("y", d3.forceY(d => bandCenter(d.rank)).strength(0.08))
     .force("zones", zoneForce)
     .on("tick", ticked)
     .on("end", () => {
       // a settle re-fits only when a filter change asked for it; after a drag,
       // an unpin, or an undo it must keep the user's zoom and pan (#97)
       if (fitOnSettle) { fitOnSettle = false; afterSettle(true); }
-      else updateBands();
     });
+if (TIERS) sim.stop();   // the lanes are computed, never simulated
 // the simulation's first tick is async (next animation frame); paint the
 // synchronous initial positions (assignSlots + bandCenter) right now, or the
 // very first fit() — called synchronously below, from the initial render() —
 // would measure gContent before any node/link ever got a real DOM position
 // and zoom to a near-empty bbox
-ticked();
+if (!TIERS) ticked();
 
 // --- vlan <select> options: populated once, from the graph payload ---------
 const vlansel = document.getElementById("vlansel");
@@ -974,6 +1040,7 @@ function applyFilters() {
   alab.style("display", d => linkShown(d) ? null : "none");
   blab.style("display", d => linkShown(d) ? null : "none");
   echip.style("display", d => linkShown(d) ? null : "none");
+  if (TIERS) { placeLanes(); ticked(); afterSettle(false); return; }
   const visNodes = graph.nodes.filter(n => vis.has(n.name));
   assignSlots(visNodes);
   sim.nodes(visNodes);
@@ -992,7 +1059,7 @@ function applyFilters() {
     // Drag still pins (and saves), shift-click frees, a reload re-settles.
     visNodes.forEach(n => {
       if (n.fx == null) n.fx = n.x;
-      if (!TIERS && n.fy == null) n.fy = n.y;
+      if (n.fy == null) n.fy = n.y;
     });
   } else {
     sim.alpha(0.5).restart();
@@ -1015,11 +1082,6 @@ function heat(u) {
   if (u < 60) return "var(--warn)";      // amber
   return "var(--crit)";                  // red
 }
-// a "cable" is a physical link; MAP_NOT_CABLE edges aren't one. Of the
-// cables, MAP_INFERRED ones are dashed in wiring/vlan and the rest are solid.
-// Both sets, and SOURCE_LABEL below, come from link_sources.py.
-const NON_CABLE = new Set({{ MAP_NOT_CABLE | tojson }});
-const INFERRED_CABLE = new Set({{ MAP_INFERRED | tojson }});
 const edgeSourceCls = d => d.cls.split(" ")[0];
 const isCable = d => !NON_CABLE.has(edgeSourceCls(d));
 function applyPaint() {
@@ -1087,6 +1149,7 @@ function applyLegend(measuring = false) {
   document.querySelectorAll("#legend > .item[data-modes]").forEach(el => {
     el.style.display = el.dataset.modes.split(" ").includes(state.view) ? "" : "none";
   });
+  document.getElementById("leg-zone").style.display = TIERS ? "none" : "";
   document.getElementById("leg-peak").style.display = state.load === "peak" ? "" : "none";
   const lv = document.getElementById("leg-vlan");
   const opt = Array.from(vlansel.options).find(o => o.value === String(state.vlan));
@@ -1135,6 +1198,7 @@ function applyControls() {
   setChip("edgechips", state.chips);
   svg.classed("chips", state.chips);
   setChip("zonesbox", state.zones);
+  document.getElementById("zonesbox").style.display = TIERS ? "none" : "";
   document.getElementById("view-" + state.view).checked = true;
   document.getElementById("loadmode").value = state.load;
   vlansel.value = state.vlan == null ? "" : String(state.vlan);
@@ -1254,7 +1318,7 @@ document.addEventListener("keydown", e => {
       // into them; a few seconds after the drag the sim has cooled and
       // no tick comes, so move the drawn position too
       n.fx = prevFx; n.x = prevFx;
-      if (!TIERS) { n.fy = prevFy; n.y = prevFy; }
+      n.fy = prevFy; n.y = prevFy;
       // undo restores what was SAVED, not what was held: a settled node
       // has a hold at fx but no saved row, and re-posting the hold would
       // turn it into a pin (ADR-0001: holds are never saved)
@@ -1278,11 +1342,9 @@ function applyChrome() {
   });
   applyLegend();
 }
-// read #topo's size after anything that may have changed it; under tiers a
-// new height moves every lane, and the nodes with them
+// read #topo's size after anything that may have changed it
 function measure() {
   ({ width: W, height: H } = svg.node().getBoundingClientRect());
-  if (TIERS) graph.nodes.forEach(n => { n.fy = n.y = bandCenter(n.rank); });
 }
 
 function render() {
@@ -1332,23 +1394,19 @@ document.getElementById("tierbox").addEventListener("click", () => {
 });
 
 // a resize (the window, the rail, a toolbar that wrapped) moves the map:
-// recompute band centres and every node's Y, then re-fit, or, if the user has
-// zoomed or panned, keep the scale and what is at the centre — debounced so a
+// re-fit, or, if the user has zoomed or panned, keep the scale and what is at the centre — debounced so a
 // window drag-resize doesn't thrash the simulation
 let resizeTimer = null;
 new ResizeObserver(() => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     const t = d3.zoomTransform(svg.node()), [cx, cy] = t.invert([W / 2, H / 2]);
-    const was = layoutH();
     applyChrome();     // a new width wraps the toolbar and the legend anew
     measure();
     ticked();
     if (!ownView) { afterSettle(false); return; }
-    updateBands();
-    const y = TIERS ? cy * layoutH() / was : cy;   // the lanes moved by this much
     svg.call(zoom.transform, d3.zoomIdentity
-        .translate(W / 2 - t.k * cx, H / 2 - t.k * y).scale(t.k));
+        .translate(W / 2 - t.k * cx, H / 2 - t.k * cy).scale(t.k));
   }, 150);
 }).observe(document.getElementById("topo"));
 
@@ -1374,10 +1432,8 @@ let dragPrev = null;
 // clickDistance keeps the browser's click for the same slop
 const CLICK_SLOP = 3;
 node.call(d3.drag()
-    .filter(e => !locked && !e.ctrlKey && !e.button)
+    .filter(e => !locked && !TIERS && !e.ctrlKey && !e.button)   // the lanes place themselves
     .clickDistance(CLICK_SLOP)
-    // Y is owned by the tier (d.fy is always its band centre and is never
-    // touched here) — drag only ever sets d.fx, so a node slides along its lane
     .on("start", (e, d) => {
       const prevFx = d.fx ?? d.x, prevFy = d.fy ?? d.y;
       const prevPx = d.px ?? null, prevPy = d.py ?? null;  // what undo restores server-side
@@ -1389,7 +1445,7 @@ node.call(d3.drag()
           if (!gn || !gn._vis) return;
           const gfx = gn.fx ?? gn.x, gfy = gn.fy ?? gn.y;
           groupOffsets.push({ name, node: gn, dx: gfx - d.x,
-                              dy: TIERS ? 0 : gfy - d.y,
+                              dy: gfy - d.y,
                               prevFx: gfx, prevFy: gfy,
                               prevPx: gn.px ?? null, prevPy: gn.py ?? null });
         });
@@ -1407,17 +1463,17 @@ node.call(d3.drag()
         if (Math.hypot(e.x - dragPrev.x0, e.y - dragPrev.y0) * k <= CLICK_SLOP) return;
         dragPrev.moved = true;
         if (!dragPrev.active0) sim.alphaTarget(0.25).restart();
-        d.fx = d.x; if (!TIERS) d.fy = d.y;
+        d.fx = d.x; d.fy = d.y;
         dragPrev.groupOffsets.forEach(g => {
           if (g.node.fx == null) g.node.fx = g.node.x;
-          if (!TIERS && g.node.fy == null) g.node.fy = g.node.y;
+          if (g.node.fy == null) g.node.fy = g.node.y;
         });
       }
-      d.fx = e.x; if (!TIERS) d.fy = e.y;
+      d.fx = e.x; d.fy = e.y;
       if (dragPrev.groupOffsets.length) {
         dragPrev.groupOffsets.forEach(g => {
           g.node.fx = d.fx + g.dx;
-          if (!TIERS) g.node.fy = d.fy + g.dy;
+          g.node.fy = d.fy + g.dy;
         });
         ticked();
       }
@@ -1453,7 +1509,7 @@ onLock();
 const lassoRect = svg.append("rect").attr("id", "lasso-rect").attr("visibility", "hidden");
 let lassoStart = null;
 svg.on("mousedown.lasso", e => {
-  if (!e.shiftKey || e.button !== 0 || SNAPSHOT || locked) return;
+  if (!e.shiftKey || e.button !== 0 || SNAPSHOT || locked || TIERS) return;
   if (e.target.closest(".node")) return;  // let shift-click-on-node unpin it
   e.preventDefault();
   const [sx, sy] = d3.pointer(e, svg.node());
@@ -1504,7 +1560,10 @@ document.querySelectorAll("svg.licon").forEach(s => {
   s.appendChild(p);
 });
 
+document.getElementById("hintmove").hidden = TIERS;
+document.getElementById("hintlanes").hidden = !TIERS;
 const resetBtn = document.getElementById("resetlayout");
+if (resetBtn) resetBtn.style.display = TIERS ? "none" : "";   // it clears the free layout's pins
 if (resetBtn) resetBtn.addEventListener("click", e => {
   e.preventDefault();
   fetch("/api/positions/reset", { method: "POST" }).then(() => location.reload());
