@@ -203,7 +203,7 @@ def test_the_right_code_sets_the_password_once(client, stack):
 def test_setup_refuses_a_bad_password_without_spending_the_code(client, stack):
     code = _code(stack)
     for password, again, said in (("pwCANA", "pwCANA", "needs at least"),
-                                  ("longCANARY one", "otherCANARY", "the two passwords differ")):
+                                  ("longCANARY one", "otherCANARY", "The two passwords differ.")):
         r = _setup(client, code, password, again=again)
         assert r.status_code == 400 and said in r.text
         # the code stays in the form, and no password comes back (#700)
@@ -225,7 +225,7 @@ def test_a_too_large_setup_form_is_refused(client, stack):
     """#701: anyone can post it, so only so much of it is read."""
     code = _code(stack)
     r = _setup(client, code, "x" * auth.AUTH_FORM_MAX)
-    assert r.status_code == 413 and "the form is too large" in r.text
+    assert r.status_code == 413 and "The form is too large." in r.text
     assert access.HASH_KEY not in _state(stack)
     longest = "\U0001F511" * access.MAX_LENGTH
     assert _setup(client, code, longest).headers["location"] == "/setup/wizard"

@@ -9,12 +9,12 @@
   {% if mode == "password" %}
   <form method="post" action="/login">
     <input type="hidden" name="next" value="{{ next }}">
-    <input type="password" name="password" placeholder="password" autofocus
+    <input type="password" name="password" placeholder="Password" autofocus
            style="width: 100%; padding: 0.5rem 0.7rem">
-    <button type="submit" class="go wide" style="margin-top: 0.7rem">Enter</button>
+    <button type="submit" class="go wide" style="margin-top: 0.7rem">Sign in</button>
   </form>
   {% elif mode == "oidc" %}
-  <a href="/auth/oidc/login?next={{ next | urlencode }}" class="go wide">sign in with SSO</a>
+  <a href="/auth/oidc/login?next={{ next | urlencode }}" class="go wide">Sign in with SSO</a>
   {% endif %}
 </div>
 {% endblock %}

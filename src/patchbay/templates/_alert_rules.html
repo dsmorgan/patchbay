@@ -3,13 +3,11 @@
    the route is shown read-only, because the Transports tab owns routing.
    Changes take effect on the next poll. #}
 <p class="muted" style="font-size: 0.85rem; max-width: 78ch; margin-top: 0">
-Each rule is built in; a site tunes it. Changes take effect on the next poll.
-A disabled rule shows nowhere: it is not listed and sends nothing. A
-severity override applies in the list and in what is sent.
-Event rules fire once per occurrence, so they have no wait and no reminder.
-A reminder sends the alert again at that interval while it stays active, to
-transports that carry reminders (a Kuma monitor already stays down, so it
-needs none).</p>
+Changes apply at the next poll. A disabled rule lists and sends nothing. A
+severity that you set applies to the list and to messages. Event rules fire
+once for each event, so they have no wait or reminder. A reminder repeats an
+active alert to transports that accept reminders (a Kuma monitor stays down
+without them).</p>
 
 <div class="rules">
 {% for r in rules %}

@@ -692,7 +692,7 @@ def test_a_damaged_entry_makes_the_settings_unreadable(path, client, entry):
     damage(path, entry)
     with pytest.raises(store.DeclarationReadError):
         stored(path)
-    assert "Could not read the settings" in settings_text(client)
+    assert "Couldn&#39;t read the settings" in settings_text(client)
 
 
 def test_a_damaged_history_row_doesnt_close_the_page(path, client):

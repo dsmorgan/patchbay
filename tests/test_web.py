@@ -867,7 +867,7 @@ def test_configs_timeline_survives_one_bad_node(clean_env, monkeypatch, client):
     body = r.text
     assert "core1 change" in body
     assert "/configs/core1?v=c1" in body
-    assert "Could not read history for: edge1" in body
+    assert "Couldn't read history for: edge1" in body
 
 
 def test_configs_timeline_lists_nodes_skipped_for_time(clean_env, monkeypatch, client):
@@ -903,7 +903,7 @@ def test_configs_timeline_lists_nodes_skipped_for_time(clean_env, monkeypatch, c
     body = client.get("/configs").text
     assert read == ["core1"]
     assert "core1 change" in body
-    assert "Could not read history for" not in body      # nothing failed
+    assert "read history for" not in body     # nothing failed
     assert ("Not read in time, so their changes aren't listed: "
             "edge1, edge2.example.net.") in body
     assert f"after {config_view.OX_TIMELINE_BUDGET:g} seconds" in body
@@ -3832,15 +3832,15 @@ def test_ops_survives_really_corrupt_db(clean_env, client):
     _corrupt(clean_env)
     r = client.get("/ops")
     assert r.status_code == 200
-    assert "Could not read the settings" in r.text
+    assert "Couldn't read the settings" in r.text
     assert "PATCHBAY_AUTH" in r.text
     r = client.get("/settings")
-    assert r.status_code == 200 and "Could not read the settings" in r.text
+    assert r.status_code == 200 and "Couldn&#39;t read the settings" in r.text
     assert "Export unavailable" in r.text
     # no form but the search, which reads nothing stored
     assert "<form" not in r.text.split('<div class="settings">')[1] and "None yet" not in r.text
     r = client.post("/settings/entry", json=cable)
-    assert r.status_code == 409 and "could not read" in r.json()["detail"]
+    assert r.status_code == 409 and "couldn't read" in r.json()["detail"]
 
 
 def test_graph_proxy_resolves_librenms_device_by_sysname_or_hostname(
@@ -4825,3 +4825,23 @@ def test_pfsense_vpn_and_unmonitored_gateways_show_and_count(clean_env, tmp_path
     assert cards["WG_HOME_VPNV4"][:2] == ("down", "192.0.2.77 · down")
     assert cards["OVPN_SITE_VPNV4"] == ("unmonitored", "not monitored", device)
     assert _rail(html)["/#gateways"][0] == "3 gateways 1 up 1 down 1 not monitored"
+
+
+def test_overview_breakdown_tooltips_end_without_a_stray_dash():
+    """#819: with nothing to list, the Ports and Endpoints tooltips stop."""
+    from patchbay.web import _with_breakdown
+    assert _with_breakdown("physical ports", {}) == "physical ports"
+    assert _with_breakdown("physical ports", {"sw2": 4, "sw1": 24}) == "physical ports — sw1 24, sw2 4"
+
+
+def test_topology_editing_keys_are_a_disclosure_on_the_live_page_only(clean_env, tmp_path, client):
+    """#819: the keys that edit the free layout are under the tips line, hidden
+    in tier lanes. A snapshot, which saves no positions, has none."""
+    from patchbay.config import load_settings
+    from patchbay.snapshot import write_snapshot
+    seed(str(tmp_path / "test.db"))
+    live = client.get("/topology").text
+    assert '<details class="maphint mapkeys" id="hintkeys">' in live
+    assert "if (keysHint) keysHint.hidden = TIERS;" in live
+    snap = write_snapshot(load_settings(), str(tmp_path / "s.html")).read_text()
+    assert 'id="hintkeys"' not in snap and 'id="hintmove"' in snap

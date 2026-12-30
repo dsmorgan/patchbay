@@ -571,9 +571,8 @@ def _conn() -> sqlite3.Connection:
 
 
 templates.env.globals["HELD_WHY"] = (
-    "The alert engine holds this while a device at it is down or its polling "
-    "is paused, or while its source is stale. The Alerts count on the rail "
-    "doesn't include it.")
+    "Held while one of its devices is down or paused, or its source is stale. "
+    "The rail's Alerts count leaves it out, unless it was already open.")
 # the map's source lists (_topomap.html, pages and snapshots), as edge classes.
 # What depends on the sources comes with each page: LinkSources.for_map
 templates.env.globals.update(
@@ -678,6 +677,14 @@ def _not_read(conn: sqlite3.Connection, settings) -> dict | None:
             "two_polls": max(1, math.ceil(2 * settings.poll_interval / 60))}
 
 
+def _with_breakdown(what: str, counts: Mapping[str, int]) -> str:
+    """An Overview tooltip: what a number counted, then each part's share,
+    largest first. With no parts, no dash."""
+    parts = ", ".join(f"{name} {n}" for name, n in
+                      sorted(counts.items(), key=lambda x: -x[1]))
+    return f"{what} — {parts}" if parts else what
+
+
 def _attention_summary(items: list[dict]) -> list[dict]:
     """Per-category counts for the strip, severity = the worst in the
     category, in CATEGORIES order so the strip is stable across polls."""
@@ -761,13 +768,11 @@ def dashboard(request: Request):
             "vlans": conn.execute("SELECT COUNT(*) FROM vlans").fetchone()[0],
         }
         detail = {
-            "ports": (f"physical ports on {counted(len(per_device), 'device')}, logical ones "
-                      f"(VLAN, LAG, loopback, vmkernel) excluded — "
-                      + ", ".join(f"{d} {n}" for d, n in
-                                  sorted(per_device.items(), key=lambda x: -x[1]))),
-            "endpoints": ("distinct MAC addresses known to any source — "
-                          + ", ".join(f"{s} {n}" for s, n in sorted(
-                              ep_by_source.items(), key=lambda x: -x[1]))),
+            "ports": _with_breakdown(
+                f"physical ports on {counted(len(per_device), 'device')}, logical ones "
+                "(VLAN, LAG, loopback, vmkernel) excluded", per_device),
+            "endpoints": _with_breakdown("distinct MAC addresses known to any source",
+                                         ep_by_source),
             "subnets": "subnets from IPAM and the firewall's own interfaces",
             "vlans": "VLAN IDs seen in any switch config, VLAN database, or IPAM",
         }
@@ -3683,7 +3688,7 @@ def _saving_settings():
     except (sqlite3.Error, settings_store.DeclarationReadError) as e:
         if isinstance(e, sqlite3.OperationalError) and _is_busy(e):
             raise       # 503: try again
-        raise HTTPException(409, "could not read the settings from the database, "
+        raise HTTPException(409, "couldn't read the settings from the database, "
                                  "so saving is off until it is readable")
     finally:
         conn.close()
@@ -5715,7 +5720,7 @@ def settings_export():
             raise HTTPException(409, "Export unavailable: fix the settings file first.")
         text = settings_store.to_toml(doc)
     except (sqlite3.Error, settings_store.DeclarationReadError):
-        raise HTTPException(503, "patchbay could not read the settings.",
+        raise HTTPException(503, "patchbay couldn't read the settings.",
                             headers={"Retry-After": "5"})
     finally:
         if conn is not None:

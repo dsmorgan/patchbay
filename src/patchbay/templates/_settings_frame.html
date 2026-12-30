@@ -40,12 +40,12 @@
 
 <div class="settings">
 {% if not readable %}
-{% call box("⚠ Could not read the settings") %}
+{% call box("⚠ Couldn't read the settings") %}
   <p>The database is locked or damaged. Your settings aren't lost, but patchbay can't show
   or save them, and it doesn't poll until it can read them. Reload this page to try again. If
   this lasts longer than a poll, restore a backup.</p>
 {% endcall %}
-{% if show_export_note %}<p class="muted">Export unavailable: patchbay could not read the settings.</p>{% endif %}
+{% if show_export_note %}<p class="muted">Export unavailable: patchbay couldn't read the settings.</p>{% endif %}
 {% else %}
 {% if blocked %}
 {% call box("⚠ patchbay can't use the settings file", "fileblocked") %}

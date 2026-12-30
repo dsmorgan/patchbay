@@ -33,7 +33,7 @@
 <div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.5rem 1rem;
             margin-bottom: 0.8rem; max-width: 700px; font-size: 0.82rem"
      title="The database is locked or damaged. Your settings aren't lost, but patchbay doesn't poll until it can read them. If this lasts longer than a poll, restore a backup.">
-  <strong style="color: var(--warn)">⚠ Could not read the settings.</strong>
+  <strong style="color: var(--warn)">⚠ Couldn't read the settings.</strong>
   <span class="muted">patchbay doesn't poll until it can. Restore a backup if this lasts.</span>
 </div>
 {% endif %}
@@ -438,7 +438,7 @@ document.getElementById("review").addEventListener("click", async e => {
 {% if rotation_note %}<p role="status" style="color: var(--ok)">{{ rotation_note }}</p>{% endif %}
 {% if stack_health %}
 <div id="stack-health-panel" aria-live="polite"><p class="muted" style="font-size: 0.8rem">Asking the
-engines how they are...</p></div>
+engines how they are…</p></div>
 {% if rotation or engine_db %}<div id="creds-fallback" hidden>
 <h2>Engine credentials</h2>
 {% include "_engine_credentials.html" %}

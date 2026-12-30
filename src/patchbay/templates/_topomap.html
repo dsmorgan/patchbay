@@ -224,6 +224,8 @@
   /* locked (#538): the map stops grabbing — the page scrolls over it */
   #topo.locked { cursor: default; }
   #topo.locked:active { cursor: default; }
+  .mapkeys { margin-top: 0.15rem; }
+  .mapkeys summary { cursor: pointer; width: fit-content; }
 </style>
 
 <div class="toolbar" id="toolbar">
@@ -317,8 +319,13 @@
 <aside id="npanel" hidden aria-label="Node detail"></aside>
 </div>
 
-<p class="maphint">the map opens locked: unlock to scroll-zoom<span id="hintmove">, drag-pan, and move nodes · drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %}</span><span id="hintlanes" hidden> and drag-pan · the lanes place every device, so turn tier lanes off to arrange the map yourself</span> · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</p>
-
+<p class="maphint">the map opens locked: unlock to zoom and pan<span id="hintmove">, and drag a node to pin it</span><span id="hintlanes" hidden> · the lanes place every device, so turn tier lanes off to arrange the map yourself</span> · hover an edge or a device for its ports · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</p>
+{# the editing keys: a disclosure, which touch and the keyboard can open, as a tooltip can't be #}
+{% if not snapshot %}<details class="maphint mapkeys" id="hintkeys">
+<summary>editing keys</summary>
+shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection
+</details>
+{% endif %}
 {% if snapshot %}<script>{{ d3_js | safe }}</script>
 {% else %}<script src="/static/d3.v7.min.js"></script>
 {% endif %}
@@ -1564,6 +1571,8 @@ document.querySelectorAll("svg.licon").forEach(s => {
 
 document.getElementById("hintmove").hidden = TIERS;
 document.getElementById("hintlanes").hidden = !TIERS;
+const keysHint = document.getElementById("hintkeys");   // not in a snapshot
+if (keysHint) keysHint.hidden = TIERS;                  // nothing to edit in tier lanes
 const resetBtn = document.getElementById("resetlayout");
 if (resetBtn) resetBtn.style.display = TIERS ? "none" : "";   // it clears the free layout's pins
 if (resetBtn) resetBtn.addEventListener("click", e => {

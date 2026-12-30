@@ -1852,7 +1852,7 @@ def snmp_purpose(name: str) -> list[str]:
 
 ROTATION = ("The SNMP credential {name} is in use, and the monitoring engine keeps its own copy for "
             "each device. Change its secret on Settings, under SNMP credentials: the engine checks "
-            "each device with the new secret and changes it there first (#415). To change its "
+            "each device with the new secret and changes it there first. To change its "
             "version, user, level, or protocols, add a new credential.")
 
 

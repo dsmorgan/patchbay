@@ -14,7 +14,7 @@ is about the engine that the stack file runs. For your own Oxidized, see
    [common devices](device-setup.md).
 1. In patchbay, go to **Settings** > **Devices**, and select **Give it a login** on the
    device's row.
-1. Pick a saved login, or **New login...** and enter its name, user name, and password.
+1. Pick a saved login, or **New login…** and enter its name, user name, and password.
 1. Check the [model](#choose-the-model), and save.
 
 The first backup usually comes within a few minutes. The device's row says

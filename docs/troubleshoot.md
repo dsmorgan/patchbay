@@ -117,7 +117,7 @@ If a poll that you started on **Ops** hangs, run `docker compose restart patchba
 - **Every page says that the database is missing.** Its file went away while patchbay ran. Put it back, or
   [restore a backup](backup.md#restore). Don't restart first: a restart without a database starts a new, empty
   one.
-- **Ops says "Could not read the settings".** The database is locked or damaged. If that lasts longer than one
+- **Ops says "Couldn't read the settings".** The database is locked or damaged. If that lasts longer than one
   poll, [restore a backup](backup.md#restore).
 
 ## After a power loss

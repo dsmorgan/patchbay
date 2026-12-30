@@ -128,7 +128,7 @@ class Refused(Exception):
 
 class WrongCode(Refused):
     def __init__(self) -> None:
-        super().__init__("that setup code is wrong")
+        super().__init__("That setup code is wrong.")
 
 
 def data_dir(db_path: str) -> str:

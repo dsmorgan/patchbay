@@ -530,7 +530,7 @@ def test_a_wrong_code_keeps_nothing_and_meets_the_brake(tmp_path, new, monkeypat
     with _client() as c:
         for _ in range(2):
             r = _post(c, "AAAA-AAAA", backup.read_bytes(), key)
-            assert r.status_code == 403 and "setup code is wrong" in r.text
+            assert r.status_code == 403 and "setup code is wrong." in r.text
     assert time.monotonic() - started >= 2 * 0.05
     assert not any(setup_restore.PREFIX in str(p) for p in opened)    # never a byte kept
     _unchanged(new, key_before, db_before)
@@ -875,7 +875,7 @@ def test_the_code_step_answers_before_anything_is_uploaded(tmp_path, new, monkey
     with _client() as c:
         started = time.monotonic()
         r = _code_step(c, "AAAA-AAAA")
-        assert r.status_code == 403 and "setup code is wrong" in r.text
+        assert r.status_code == 403 and "setup code is wrong." in r.text
         assert 'type="file"' not in r.text and time.monotonic() - started >= 0.05
         assert "connection" not in r.headers        # read whole: nothing to end
         r = _code_step(c, code.lower())

@@ -34,7 +34,7 @@
     <input id="setup-password" type="password" name="password" required minlength="{{ min_length }}" {{ "autofocus" if code }}
            autocomplete="new-password" style="{{ field }}">
     <p class="hint" style="margin: 0.2rem 0 0">At least {{ min_length }} characters.</p>
-    <p style="margin: 0.8rem 0 0.2rem"><label for="setup-again">Again</label></p>
+    <p style="margin: 0.8rem 0 0.2rem"><label for="setup-again">Confirm password</label></p>
     <input id="setup-again" type="password" name="again" required autocomplete="new-password" style="{{ field }}">
     <button type="submit" class="go wide" style="margin-top: 1rem">Set the password</button>
   </form>
