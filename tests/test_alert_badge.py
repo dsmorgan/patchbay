@@ -272,6 +272,86 @@ def test_held_items_are_tagged_so_the_two_counts_differ_visibly(net):
     assert "held:" not in net.client.get("/").text.split("</section>")[0]
 
 
+def _alerts_box(net):
+    """The Overview's alerts box: (heading count, listed lines, held flags,
+    "N more" or None)."""
+    html = net.client.get("/").text
+    box = html[html.index('<section class="attention">'):]
+    box = box[:box.index("</section>")]
+    count = re.search(r'<span class="attn-count">(.*?)</span>\s*(?:<span class="attn-strip"|</div>)',
+                      box, re.S)
+    text = " ".join(re.sub(r"<[^>]+>", "", count.group(1)).split()) if count else None
+    rows = re.findall(r'<li class="\w+">.*?</li>', box, re.S)
+    more = re.search(r'<a class="attn-more" href="/alerts">(\d+) more →</a>', box)
+    return (text, [re.search(r'<li class="(\w+)">', r).group(1) for r in rows],
+            ["attn-held" in r for r in rows], int(more.group(1)) if more else None)
+
+
+def _down_devices(net, n):
+    for i in range(n):
+        net.sql("INSERT INTO devices (name, role, status, source) VALUES (?, 'switch', 'down', 'librenms')",
+                f"extra{i}")
+
+
+def test_overview_lists_the_top_three_and_links_to_the_rest(net):
+    _slow_links(net)
+    _down_devices(net, 4)
+    net.poll()
+    total = _active_rows(net.client)
+    assert total >= 5
+    count, sevs, _, more = _alerts_box(net)
+    assert len(sevs) == 3 and more == total - 3
+    assert set(sevs) == {"crit"}
+    assert count == str(total) == str(_badge(net.client.get("/").text)[1])
+
+
+def test_overview_has_no_more_link_with_three_alerts(net):
+    _down_devices(net, 3)
+    net.poll()
+    count, sevs, _, more = _alerts_box(net)
+    assert (count, len(sevs), more) == ("3", 3, None)
+
+
+def test_overview_counts_held_alerts_apart_and_lists_them_last(net):
+    # a source's stale devices, or a down switch's cables, must not push out
+    # what else is wrong, whatever their severity (#817)
+    net.sql("UPDATE devices SET status = 'down' WHERE name = 'sw1'")
+    net.sql("UPDATE interfaces SET oper_status = 'down' WHERE name = 'vmnic0'")
+    _config_change(net, pdb.now())          # an info line, below the cable
+    net.poll()
+    count, sevs, held, more = _alerts_box(net)
+    assert count == f"{_badge(net.client.get('/').text)[1]} · 1 held" == "2 · 1 held"
+    assert held == [False, False, True] and sevs[1] == "info"
+    assert more is None
+
+
+def test_overview_heading_matches_the_rail_when_an_open_alert_is_held(net):
+    # open before its switch went down: tagged held, but still in the rail,
+    # so it keeps its place by severity, above an info line
+    net.sql("UPDATE interfaces SET oper_status = 'down' WHERE name = 'vmnic0'")
+    net.poll()
+    net.sql("UPDATE devices SET status = 'down' WHERE name = 'sw1'")
+    _config_change(net, pdb.now())
+    net.poll()
+    count, sevs, held, _ = _alerts_box(net)
+    assert held == [False, True, False] and sevs[-1] == "info"
+    assert count == str(_badge(net.client.get("/").text)[1]) == "3"
+
+
+def test_overview_heading_with_only_held_alerts(net):
+    # a paused switch raises nothing itself, so its cable is the only line
+    net.sql("UPDATE devices SET status = 'disabled' WHERE name = 'sw1'")
+    net.sql("UPDATE interfaces SET oper_status = 'down' WHERE name = 'vmnic0'")
+    net.poll()
+    assert _badge(net.client.get("/").text) is None
+    assert _alerts_box(net)[0] == "0 · 1 held"
+
+
+def test_overview_heading_has_no_number_when_all_clear(net):
+    net.poll()
+    assert _alerts_box(net) == (None, [], [], None)
+
+
 def test_a_held_item_names_a_paused_device_as_paused(net):
     # polling paused holds the cable as down does, and every view says
     # paused, as the rail and the device page do (#575)

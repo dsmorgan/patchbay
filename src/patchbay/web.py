@@ -702,6 +702,10 @@ def dashboard(request: Request):
         # silenced item is known and fine; /alerts lists it on its own tab.
         exceptions, _, checked = alert_view.alert_lists(conn, settings)
         attn_summary = _attention_summary(exceptions)
+        # held ones last: the cables of a switch that is down must not push
+        # out what else is wrong (#817)
+        paging, held = alert_view.split_held(conn, exceptions)
+        exceptions = paging + held
         gateways = current_gateways(conn)
 
         def cards(section: str, order: str) -> list:
@@ -810,7 +814,7 @@ def dashboard(request: Request):
             # every address of each guest, behind its "+N" (#579)
             "guest_addrs": addresses.for_guests(
                 conn, [*orphan_vms, *(v for vs in vms_by_host.values() for v in vs)]),
-            "exceptions": exceptions, "checked": checked,
+            "exceptions": exceptions, "checked": checked, "alerts_held": len(held),
             "attn_summary": attn_summary,
             "counts": counts, "detail": detail, "sub": sub,
             "onboarding": onboarding,

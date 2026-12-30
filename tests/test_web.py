@@ -1317,15 +1317,15 @@ def _slow_link_db(tmp_path):
 
 
 def test_attention_section_and_alerts_page(clean_env, tmp_path, client):
-    # issue #28: the Overview's attention list is a distinct capped section
+    # issue #28: the Overview's alerts are a distinct section
     # with a severity-colored category strip, and /alerts is the full page
     _slow_link_db(tmp_path)
     body = client.get("/").text
     assert '<section class="attention">' in body
-    assert ">Attention</a></h2>" in body
+    assert ">Alerts</a></h2>" in body
     assert 'class="attn-chip crit"' in body          # 10M link = crit
     assert ">1 link</a>" in body
-    assert '<ul class="attn capped">' in body
+    assert '<ul class="attn">' in body
     assert 'href="/alerts"' in body
 
     page = client.get("/alerts").text

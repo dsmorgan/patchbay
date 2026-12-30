@@ -57,7 +57,7 @@
   {% endfor %}
 </div>
 
-{# The attention list (issue #13): below the counts — the page opens with
+{# The alerts (issue #13): below the counts — the page opens with
    what the network IS — one flat ordered list, each line linking to the
    page that owns the answer. A device that is down is listed (#118): the
    cards below show it, but it is the most urgent line this box can carry.
@@ -66,25 +66,28 @@
 {% if checked %}
 <section class="attention">
   {# issue #28: a distinct section — heading, severity-colored category
-     strip, and only the top few items visible; /alerts owns the full list #}
+     strip, and the top three; /alerts owns the full list. The count is the
+     rail's, with the alerts that the engine holds beside it (#817) #}
   <div class="attn-head">
-    <h2><a href="/alerts">Attention</a></h2>
+    <h2><a href="/alerts">Alerts</a></h2>
+    {% if exceptions %}<span class="attn-count">{{ exceptions | length - alerts_held }}
+      {%- if alerts_held %} · <span title="{{ HELD_WHY }}">{{ alerts_held }} held</span>{% endif %}</span>{% endif %}
     {% if attn_summary %}
     <span class="attn-strip">
       {% for g in attn_summary %}<a class="attn-chip {{ g.sev }}"
          href="/alerts?category={{ g.cat }}">{{ g.n }} {{ g.label.removesuffix("s") if g.n == 1 else g.label }}</a>{% endfor %}
     </span>
-    <a class="attn-all" href="/alerts">all {{ exceptions | length }} →</a>
     {% endif %}
   </div>
   {% if exceptions %}
-  <ul class="attn capped">
-    {% for it in exceptions %}
+  <ul class="attn">
+    {% for it in exceptions[:3] %}
     <li class="{{ it.severity }}"><a href="{{ it.href }}">{{ it.text }}</a>
       {% if it.held %}<span class="attn-held" title="{{ HELD_WHY }}">{{ it.held }}</span>{% endif %}
       <span class="attn-since">{{ it.since }}</span></li>
     {% endfor %}
   </ul>
+  {% if exceptions | length > 3 %}<a class="attn-more" href="/alerts">{{ exceptions | length - 3 }} more →</a>{% endif %}
   {% else %}
   <p class="attn-clear">All clear{% if not_read %} for what patchbay has read{% endif %} — {{ checked | join(", ") }}</p>
   {% endif %}
@@ -271,12 +274,10 @@
   .attn-chip.crit { border-color: var(--crit); color: var(--crit); }
   .attn-chip.info { border-color: var(--line); color: var(--muted); }
   .attn-chip:hover { text-decoration: none; background: var(--hover); }
-  .attn-all { margin-left: auto; font-size: 0.75rem; }
+  .attn-count { color: var(--muted); font-size: 0.8rem; }
+  .attn-more { display: inline-block; margin: 0.45rem 0 0 0.85rem; font-size: 0.88rem; font-weight: 600; }
   .attn { list-style: none; margin: 0.5rem 0 0; padding: 0;
           display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.88rem; }
-  /* the Overview stays a summary: five rows and a peek of the sixth, so the
-     scroll is visible; the rest scroll (#28, #118) */
-  .attn.capped { max-height: 10em; overflow-y: auto; }
   .attn li { padding-left: 0.85rem; position: relative; }
   .attn li::before { content: ""; position: absolute; left: 0; top: 0.42em;
                      width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }

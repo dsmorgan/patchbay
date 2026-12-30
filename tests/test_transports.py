@@ -667,7 +667,7 @@ def test_rules_tab_shows_route_labels(clean_env, tmp_path):
     page = client.get("/alerts?tab=rules").text
     assert "default (kuma, warn+)" in page
     assert "kuma, crit+" in page
-    assert "nowhere (attention list only)" in page
+    assert "nowhere (listed under Alerts only)" in page
     assert f">{tid}:crit<" not in page
 
 

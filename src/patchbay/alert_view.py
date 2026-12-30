@@ -64,6 +64,19 @@ def mark_held(conn: sqlite3.Connection, items: list[dict]) -> None:
         it["held"] = alerting.held_text(it, down, paused)
 
 
+def split_held(conn: sqlite3.Connection, items: list[dict]
+               ) -> tuple[list[dict], list[dict]]:
+    """The active `items` as (counted, held): held are those the rail badge
+    leaves out because the engine holds them (#817). One that was already
+    open when its hold began has a "held" tag too, but the badge counts it."""
+    opened = {r["key"] for r in conn.execute(
+        "SELECT key FROM alerts WHERE state IN ('pending', 'active')")}
+    counted, held = [], []
+    for it in items:
+        (held if it["held"] and it["key"] not in opened else counted).append(it)
+    return counted, held
+
+
 def alert_lists(conn: sqlite3.Connection, settings
                 ) -> tuple[list[dict], list[dict], list[str]]:
     """The Active and Silenced tabs: (active, silenced, checked). Each item
