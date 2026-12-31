@@ -49,22 +49,30 @@ elif b %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q a
 {# every address of a row (#579), from addresses.listed: the column keeps
    the one it shows, and "+N" lists them all by scope, on hover, click, or tap, in a
    popup above the page (_addrs.html), so the table never widens #}
-{% macro addr_more(addrs) -%}
-{% set more = (addrs or []) | rejectattr('shown') | list %}{% if more -%}
+{% macro addr_more(addrs, shown=none) -%}
+{% set more = (addrs or []) | rejectattr('shown') | rejectattr('ip', 'equalto', shown) | list %}{% if more -%}
 {% set label = more | length ~ ' more address' ~ ('es' if more | length != 1 else '') %}
 <div class="addrs"><button type="button" class="addrs-n" aria-expanded="false"
   aria-label="+{{ more | length }}, {{ label }}">+{{ more | length }}</button><div
   class="addrs-pop" popover="manual" role="dialog" aria-label="Every address"><table>
   <thead><tr><th>Address</th><th>Source</th><th>NIC</th><th>Seen</th></tr></thead>
   {% for scope, label in ADDRESS_SCOPES.items() %}{% set items = addrs | selectattr('scope', 'equalto', scope) | list %}{% if items %}<tbody><tr class="addrs-scope"><th colspan="4" scope="rowgroup">{{ label }} ({{ items | length }})</th></tr>
-  {% for a in items %}<tr{% if a.shown %} class="addrs-shown"{% endif %}><td class="mono">{{ a.ip }}</td><td>{{ a.sources | join(', ') or '-' }}</td><td>{{ a.nic or '-' }}</td><td>{% if a.last_seen %}{{ a.last_seen | ago }} ago{% else %}-{% endif %}</td></tr>
+  {% for a in items %}<tr{% if a.shown or a.ip == shown %} class="addrs-shown"{% endif %}><td class="mono">{{ a.ip }}</td><td>{{ a.sources | join(', ') or '-' }}</td><td>{{ a.nic or '-' }}</td><td>{% if a.last_seen %}{{ a.last_seen | ago }} ago{% else %}-{% endif %}</td></tr>
   {% endfor %}</tbody>{% endif %}{% endfor %}</table>
   <p class="addrs-note">Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed.</p></div></div>
 {%- endif %}
 {%- endmacro %}
+{# a VM's address: its main one, else the best that a source ties to its
+   adapters (addresses.best), so a VM without guest tools doesn't read as having none.
+   Shown only: its management address stays empty everywhere else #}
+{% macro guest_ip(v, addrs, none_text='-') -%}
+{% set first = none if v.mgmt_ip else addrs | best_address %}{% if first -%}
+<span title="No main address is known for this VM. Source: {{ first.sources | join(', ') }}">{{ first.ip }}</span>{{ addr_more(addrs, first.ip) }}
+{%- else -%}{{ v.mgmt_ip or none_text }}{{ addr_more(addrs) }}{%- endif %}
+{%- endmacro %}
 {% macro guest_cells(v, addrs=none) -%}
 <td><span class="dot {{ v | dot }}" title="{{ v | dot_title }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>
-    <td class="mono">{{ v.mgmt_ip or '-' }}{{ addr_more(addrs) }}</td>
+    <td class="mono">{{ guest_ip(v, addrs) }}</td>
     <td class="muted">{{ v.os or '-' }}</td>
     <td>{{ v | status_word }}</td>
 {%- endmacro %}

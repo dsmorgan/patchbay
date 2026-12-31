@@ -58,7 +58,7 @@ network.{% endif %}</p>
     <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span>{{ d.name | devlabel }}</div>
     <div class="sub">{{ d.role | role_label }}{% if d | hw %} · {{ d | hw }}{% endif %}{% if d | specs %} · {{ d | specs }}{% endif %}</div>
     <div class="sub">{{ d.os or '' }}{% if d.serial %} · s/n {{ d.serial }}{% endif %}</div>
-    <div class="sub mono">{{ d.mgmt_ip or '' }}{{ ui.addr_more(d.addrs) }}{% if d.parent %} · on {{ d.parent }}{% endif %}</div>
+    <div class="sub mono">{{ ui.guest_ip(d, d.addrs, '') }}{% if d.parent %} · on {{ d.parent }}{% endif %}</div>
   </div>
   {% if d.ports %}
   <div class="scroll" style="margin-top: 0.5rem">

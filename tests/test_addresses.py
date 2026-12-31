@@ -260,3 +260,93 @@ def test_drift_and_counts_ignore_the_further_addresses(tmp_path, clean_env, monk
     normalize(c)
     assert _picture(c, settings) == before
     c.close()
+
+
+# --- a VM without a main address (#825) -----------------------------------------
+
+def _guest_ip(v, addrs, **kw):
+    """The address column of a VM's row: (its text up to the list, the +N)."""
+    import patchbay.web as web
+
+    html = str(web.templates.env.get_template("_ui.html").module.guest_ip(v, addrs, **kw))
+    more = re.search(r'aria-expanded="false".*?>\+(\d+)</button>', html, re.S)
+    text = re.sub(r"<[^>]+>", "", html.split('<div class="addrs">')[0]).strip()
+    return text, int(more.group(1)) if more else 0, html
+
+
+def _addrs(*ips, primary=None):
+    return addresses.listed({ip: {"sources": {"opnsense arp"}, "nic": None} for ip in ips},
+                            primary, "vsphere")
+
+
+@pytest.mark.parametrize("main, ips, text, more", [
+    (None, ("2001:db8::5", "192.0.2.5", "2001:db8::6"), "192.0.2.5", 2),   # IPv4 first
+    (None, ("2001:db8::5",), "2001:db8::5", 0),
+    (None, (), "-", 0),
+    ("192.0.2.9", ("192.0.2.5", "192.0.2.9"), "192.0.2.9", 1),             # its own wins
+    ("fw1.example.net", ("192.0.2.5", "192.0.2.6"), "fw1.example.net", 2),
+])
+def test_a_vm_shows_an_address_when_it_has_one(main, ips, text, more):
+    got = _guest_ip({"mgmt_ip": main}, _addrs(*ips, primary=main))
+    assert got[:2] == (text, more)
+    if more:        # the list still has every address, with the shown one marked
+        assert got[2].count("<tr") == 1 + got[2].count("addrs-scope") + len(ips)
+        assert got[2].count("addrs-shown") == (0 if main == "fw1.example.net" else 1)
+
+
+def test_the_address_a_vm_shows_names_its_source():
+    assert "Source: opnsense arp" in _guest_ip({"mgmt_ip": None}, _addrs("192.0.2.5"))[2]
+    assert _guest_ip({"mgmt_ip": None}, None, none_text="")[0] == ""
+
+
+def test_a_vm_shows_a_current_address_before_an_old_one():
+    """A lease from days ago stays listed, behind the address in use. Sources of
+    one poll differ by seconds, which must not decide."""
+    now = 1_800_000_000.0
+
+    def best(**seen):
+        rows = {ip: {"sources": {"opnsense arp"}, "nic": None, "last_seen": t}
+                for ip, t in seen["rows"]}
+        return addresses.best(addresses.listed(rows))["ip"]
+
+    assert best(rows=[("192.0.2.5", now - 5 * 86400), ("192.0.2.50", now)]) == "192.0.2.50"
+    assert best(rows=[("192.0.2.5", now - 3), ("192.0.2.50", now)]) == "192.0.2.5"
+    assert best(rows=[("192.0.2.5", now - 86400), ("2001:db8::5", now)]) == "192.0.2.5"
+    assert addresses.best([]) is addresses.best(None) is None
+
+
+def test_pages_and_snapshot_show_a_vms_address(tmp_path, clean_env):
+    """A VM on a host's table, on the list of all VMs, and in the snapshot; its
+    stored address stays empty."""
+    from fastapi.testclient import TestClient
+
+    import patchbay.web as web
+    from patchbay.config import load_settings
+    from patchbay.snapshot import write_snapshot
+
+    c = sqlite3.connect(str(tmp_path / "test.db"))
+    c.row_factory = sqlite3.Row
+    demo.seed(c)
+    vm = c.execute("SELECT d.name, d.parent, i.mac FROM devices d JOIN interfaces i ON "
+                   "i.device_id = d.id WHERE d.role = 'vm' AND i.mac IS NOT NULL "
+                   "AND d.parent IS NOT NULL ORDER BY d.name").fetchone()
+    c.execute("UPDATE devices SET mgmt_ip = NULL WHERE name = ?", (vm["name"],))
+    for t in ("nic_addresses", "address_sightings"):
+        c.execute(f"DELETE FROM {t} WHERE lower(mac) = lower(?)", (vm["mac"],))
+    c.execute("DELETE FROM endpoints WHERE lower(mac) = lower(?)", (vm["mac"],))
+    pdb.save_addresses(c, source="opnsense", how="ndp", rows=[(vm["mac"], "2001:db8:77::5")])
+    c.commit()
+    client = TestClient(web.app)
+    row = f'href="/device/{vm["name"]}">{vm["name"]}</a></td>\n    <td class="mono"><span title='
+    for path in ("/", "/guests", f"/device/{vm['parent']}"):
+        html = client.get(path).text
+        assert row in html, path
+        assert ">2001:db8:77::5</span>" in html, path
+    own = client.get(f"/device/{vm['name']}").text         # the VM's own page
+    assert ">2001:db8:77::5</span>" in own.split("<h2")[0]
+    out = tmp_path / "s.html"
+    write_snapshot(load_settings(), str(out))
+    assert ">2001:db8:77::5</span>" in out.read_text(encoding="utf-8")
+    assert c.execute("SELECT mgmt_ip FROM devices WHERE name = ?",
+                     (vm["name"],)).fetchone()[0] is None
+    c.close()
