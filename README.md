@@ -191,3 +191,5 @@ and D3, and the engine images, keep their own licenses; see [NOTICE](NOTICE).
 
 To contribute, such as a collector for your own hardware, see
 [CONTRIBUTING.md](CONTRIBUTING.md). No real network data goes in this repo.
+
+To report a security problem, see [SECURITY.md](SECURITY.md).
