@@ -722,6 +722,10 @@ def dashboard(request: Request):
                 f"ORDER BY {order}", roles).fetchall()
 
         fabric = cards("fabric", "role, name")
+        # the host of one whose VM has another name, as the maps place it (#827)
+        vm_of = device_view.router_vms(conn)
+        fabric = [{**dict(d), "parent": vm_of[d["name"]][1]} if d["name"] in vm_of else d
+                  for d in fabric]
         aps = cards("aps", "status != 'up', name")
         hypervisors = cards("hypervisors", "name")
         # anything with a parent lives on a hypervisor — including guests

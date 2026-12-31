@@ -756,6 +756,37 @@ def test_routers_belong_to_the_fabric(clean_env, tmp_path, client):
     assert web.ICONS["router"]                   # has a glyph of its own
 
 
+def test_overview_says_which_devices_are_vms(clean_env, tmp_path, client):
+    """#827: a virtualized firewall or router names its host, with a link when
+    the host is on the page; a physical one says nothing."""
+    import re
+
+    dbp = str(tmp_path / "test.db")
+    seed(dbp)
+    c = sqlite3.connect(dbp)
+    c.row_factory = sqlite3.Row
+    pdb.upsert_device(c, name="rtr1", source="librenms", role="router", status="up")
+    pdb.upsert_device(c, name="rtr2", source="vsphere", role="router", parent="hyp1", status="up")
+    pdb.upsert_device(c, name="rtr3", source="vsphere", role="router", parent="gone", status="up")
+    # its VM has another name, and the same adapter (#773)
+    rid = pdb.upsert_device(c, name="rtr4", source="librenms", role="router", status="up")
+    vid = pdb.upsert_device(c, name="rtr4 install", source="vsphere", role="vm",
+                            parent="hyp1", status="up")
+    for dev, port in ((rid, "eth0"), (vid, "Network adapter 1")):
+        c.execute("INSERT INTO interfaces (device_id, name, mac) VALUES (?, ?, ?)",
+                  (dev, port, "02:00:00:00:27:04"))
+    c.commit(); c.close()
+
+    cards = client.get("/").text.split('<div class="card router">')[1:]
+    says = {}
+    for card in cards:
+        name = re.search(r'<a href="/device/([^"]+)">', card).group(1)
+        on = re.search(r'<span class="on">(.*?)</span>', card.split('<div class="sub">')[0])
+        says[name] = on and on.group(1)
+    hyp1 = 'VM on <a href="/device/hyp1">hyp1</a>'
+    assert says == {"rtr1": None, "rtr2": hyp1, "rtr3": "VM on gone", "rtr4": hyp1}
+
+
 def test_every_connection_enforces_foreign_keys(clean_env, tmp_path):
     """The pragma is per-connection, so each place that opens one has to set
     it. /ops polls and normalizes on the web app's connection, so a missing

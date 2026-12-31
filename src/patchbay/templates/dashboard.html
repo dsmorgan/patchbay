@@ -104,7 +104,7 @@
      that is up, and the state in words of one that isn't #}
   <div class="card gateway">
     {{ ui.ricon("gateway") }}
-    <div class="name"><span class="gwname"><span class="dot {{ state }}" title="{{ g.status or 'unknown' }}"></span>{{ g.name }}</span>
+    <div class="name"><span class="onname"><span class="dot {{ state }}" title="{{ g.status or 'unknown' }}"></span>{{ g.name }}</span>
       {%- if on %} <span class="on">on <a href="/device/{{ on | urlencode }}">{{ on }}</a></span>{% endif %}</div>
     {# the separator goes between the parts that there are: a row can lack its
        address #}
@@ -137,7 +137,10 @@
   {% for d in fabric %}
   <div class="card {{ d.role }}">
     {{ ui.ricon(d.role) }}
-    <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></div>
+    {# one that runs on a hypervisor says so (#827), as a gateway names its
+       device. A host that isn't on this page can lack a page to link to #}
+    <div class="name{% if d.parent %} vm{% endif %}"><span class="onname"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></span>
+      {%- if d.parent %} <span class="on">VM on {% if d.parent in vms_by_host %}<a href="/device/{{ d.parent | urlencode }}">{{ d.parent }}</a>{% else %}{{ d.parent }}{% endif %}</span>{% endif %}</div>
     <div class="sub">{{ d | hw or d.role }} · {{ d.mgmt_ip or '?' }}</div>
   </div>
   {% endfor %}
@@ -242,13 +245,13 @@
 <style>
   #gateways, #devices { scroll-margin-top: 0.8rem; }
   /* a long name or address wraps; "on X" goes to its own line before that */
-  .card.gateway .name { display: flex; flex-wrap: wrap; align-items: baseline;
-                        column-gap: 0.5rem; padding-right: 1.6rem; }
-  .card.gateway .name > span { min-width: 0; overflow-wrap: anywhere; }
+  .card.gateway .name, .card .name.vm { display: flex; flex-wrap: wrap; align-items: baseline;
+                                        column-gap: 0.5rem; padding-right: 1.6rem; }
+  .card.gateway .name > span, .card .name.vm > span { min-width: 0; overflow-wrap: anywhere; }
   /* a name that wraps stays beside its dot */
-  .card.gateway .gwname { display: flex; align-items: baseline; }
-  .card.gateway .gwname .dot { flex: none; }
-  .card.gateway .on { color: var(--muted); font-size: 0.75rem; font-weight: 400; }
+  .card.gateway .onname, .name.vm .onname { display: flex; align-items: baseline; }
+  .onname .dot { flex: none; }
+  .card .name .on { color: var(--muted); font-size: 0.75rem; font-weight: 400; }
   .card.gateway .sub { overflow-wrap: anywhere; }
   .card.gateway .reading { white-space: nowrap; }
   .card.gateway .over { color: var(--warn); }
