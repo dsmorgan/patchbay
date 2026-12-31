@@ -8,6 +8,21 @@ put.
 
 ## [Unreleased]
 
+## [0.90.1] — 2026-12-30
+
+Fixes and clearer pages, from testing the release candidate. There's nothing to do before or after the upgrade.
+
+### Changed
+- **tier lanes** on **Topology** is readable: it draws columns from left to right, from the internet to the hosts behind an unmanaged switch. patchbay places every device from its cables, so devices no longer cover each other, and each cable has its own row with its speed, load, and VLAN. Your own arrangement stays as it is when you turn the lanes off. (#815)
+- The Overview's Attention box is now **Alerts**, as in the menu. It shows the menu's number, the top three alerts, and a link to the rest. Held alerts are counted separately and listed last. (#817)
+- The headings on **Overview** use the same words and counts as the menu: **Gateways**, and **Devices** with its three groups under it. "Guests" is now "VMs" there, on the list of all VMs, and on a hypervisor's page. (#811)
+- On **Routed**, the **Protocol** view shows IPv4 in blue and IPv6 in amber. A network with both shows two lines that touch, and each network's label says **v4** and **v6**. (#812)
+- Clearer wording: the sign-in and setup messages, the tooltip on held alerts, the introduction on the Rules tab, and the `link-down` rule's description. The tips under the Topology map are shorter, with the keys for arranging it under "editing keys". (#819)
+
+### Fixed
+- On **Routed**, in the **Load** view, a router's load numbers no longer overlap the router beside it. (#810)
+- Under **Cabled to** on a device page, and on **Routed**, a host or vSphere server without a device page no longer links to "Page not found". (#808)
+
 ## [0.90.0] — 2026-12-28
 
 This is the release candidate for 1.0. From here to 1.0, patchbay gets fixes only. It upgrades from 0.49.0 or later. From 0.53.0, there's nothing to do before or after the upgrade. From an earlier release, read the upgrade notes of each release in between.
