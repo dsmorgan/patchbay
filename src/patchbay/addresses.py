@@ -138,6 +138,20 @@ def listed(entries: dict[str, dict], primary: str | None = None,
     return out
 
 
+def best(items: list[dict] | None) -> dict | None:
+    """The address to show for a VM with no main one (#825), from its
+    `listed` addresses: the first, IPv4 before IPv6, that a source has
+    reported about as recently as any other of its family. An old lease
+    stays listed for days, and must not stand in for the address in use."""
+    from .attention import DEVICE_STALE_S
+
+    if not items:
+        return None
+    family = [a for a in items if a["family"] == items[0]["family"]]
+    newest = max(a["last_seen"] or 0 for a in family)
+    return next(a for a in family if (a["last_seen"] or 0) >= newest - DEVICE_STALE_S)
+
+
 def for_guests(conn: sqlite3.Connection, guests: Iterable,
                book: Book | None = None) -> dict[str, list[dict]]:
     """Each guest's addresses by its name, for the guest tables. With no

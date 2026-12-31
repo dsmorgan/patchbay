@@ -663,9 +663,12 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     boot = db.boot_info(conn, name) if liveness["live"] else None
     # every address of each guest and endpoint, behind its "+N" (#579)
     from . import addresses
-    book = addresses.Book(conn) if children or endpoints else None
+    guest = dev["role"] == "vm" or (dev["parent"] and dev["role"] != "unmanaged-switch")
+    book = addresses.Book(conn) if children or endpoints or guest else None
     return {
         "guest_addrs": addresses.for_guests(conn, children, book) if book else {},
+        # the page's own, for a VM (#825)
+        "addrs": book.for_device(name, dev["mgmt_ip"], dev["source"]) if guest else None,
         "endpoint_addrs": addresses.for_endpoints(conn, endpoints, book) if book else {},
         "booted_at": boot["booted_at"] if boot else None,
         "d": dev, "ports": ports, "kernel_ports": kernel_ports,
