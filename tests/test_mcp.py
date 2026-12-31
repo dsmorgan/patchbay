@@ -1013,6 +1013,19 @@ def test_device_hides_idle_logical_ports_unless_show_all(mcp_client, demo_db):
     assert none["found"] and none["port_found"] is False and none["ports"] == []
 
 
+def test_device_reports_authoritative_cable_warnings(mcp_client, demo_db):
+    warning = ("core1:e1/0/4 is declared authoritatively to nas1:eth0, "
+               "but is reported connected to pc1:eth0 — the declared cable "
+               "wins and the report is hidden")
+    with db.connect(demo_db) as c:
+        db.set_state(c, "authoritative_conflicts", json.dumps([{
+            "text": warning, "near": ["core1", "e1/0/4"],
+            "far": ["nas1", "eth0"], "seen": ["pc1", "eth0"]}]))
+        c.commit()
+    assert _call(mcp_client, "device", {"name": "core1"})["cable_warnings"] == [warning]
+    assert _call(mcp_client, "device", {"name": "nas1"})["cable_warnings"] == [warning]
+
+
 def test_device_lists_a_virtualized_firewalls_edge_to_its_hypervisor(mcp_client):
     """#172: the map hangs a firewall VM off its hypervisor; the device
     answer and the page list that edge, the same one `links` gives."""

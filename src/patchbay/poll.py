@@ -511,7 +511,9 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
     def run_normalize() -> str:
         return normalize(conn, settings.aliases, settings.unmanaged,
                          settings.links, settings.vlan_filters,
-                         prune_declared=settings.declarations_readable)
+                         prune_declared=settings.declarations_readable,
+                         authoritative_aliases=settings.authoritative_aliases,
+                         authoritative_links=settings.authoritative_links)
 
     def record_failure(name: str, collector, started: float) -> None:
         # committed at once: the next collector fetches before it writes,

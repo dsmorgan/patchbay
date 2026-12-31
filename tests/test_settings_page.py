@@ -266,6 +266,29 @@ def test_one_value_settings_save_and_go_back_to_the_default(path, client):
     assert load_settings().librenms_pin_ips == "once"       # the default (#309)
 
 
+def test_authoritative_declarations_roundtrip_and_render(path, client):
+    network(path)
+    put(path, {
+        "aliases": [{"name": "ABC1234", "device": "core1", "authoritative": True}],
+        "cables": [{"from": "core1:1/0/1", "to": "hyp1:vmnic0",
+                    "authoritative": True}],
+    })
+    settings = load_settings()
+    assert settings.authoritative_aliases == frozenset({"ABC1234"})
+    assert settings.authoritative_links == frozenset({
+        ("core1", "1/0/1", "hyp1", "vmnic0")})
+    page = client.get("/settings/cables").text
+    assert "Authoritative" in page and "I know better" in page
+    assert "Same device, different name" in page
+    # saving the row through the page keeps the flag
+    row = shown(client, "cables")[0]
+    assert save(client, "cables", row).status_code == 200
+    assert stored(path).doc["cables"][0]["authoritative"] is True
+    arow = shown(client, "aliases")[0]
+    assert save(client, "aliases", arow).status_code == 200
+    assert stored(path).doc["aliases"][0]["authoritative"] is True
+
+
 def test_the_pin_mode_is_a_choice_of_three(path, client):
     """#309: once by default, picked from a list; anything else is refused."""
     page = client.get("/settings/polling").text

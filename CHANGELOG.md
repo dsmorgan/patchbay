@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Added
+- **Authoritative** cables and aliases on **Settings** (and `authoritative = true` in the settings file): an authoritative cable wins over a conflicting live report and shows a warning, and an authoritative alias merges and retires the aliased device row while its source keeps reporting it. (#760)
+
 ## [0.90.1] — 2026-12-30
 
 Fixes and clearer pages, from testing the release candidate. There's nothing to do before or after the upgrade.

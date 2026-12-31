@@ -260,7 +260,8 @@ def _retire_stale_aliases(conn: sqlite3.Connection, keys: dict[str, str],
 SURVIVOR_GRACE = 15 * 60
 
 
-def _retire_merge_survivors(conn: sqlite3.Connection) -> None:
+def _retire_merge_survivors(conn: sqlite3.Connection,
+                            authoritative: set[str] | frozenset[str] = frozenset()) -> None:
     """Remove device rows that exist only because the first-dot rule merged
     other names into them.
 
@@ -285,7 +286,7 @@ def _retire_merge_survivors(conn: sqlite3.Connection) -> None:
     for c in conn.execute(
             f"SELECT * FROM devices WHERE name IN ({','.join('?' * len(members))})",
             sorted(members)).fetchall():
-        if c["source"] in ("inference", "declared") or conn.execute(
+        if c["name"] in authoritative or c["source"] in ("inference", "declared") or conn.execute(
                 "SELECT 1 FROM aliases WHERE canonical = ?", (c["name"],)).fetchone():
             continue
         same = [m for m in members[c["name"]] if m["source"] == c["source"]]
@@ -720,6 +721,36 @@ def _set_alias(conn: sqlite3.Connection, alias: str, canonical: str, kind: str) 
     that alias (db.ALIAS_KINDS)."""
     conn.execute("INSERT OR REPLACE INTO aliases (alias, canonical, kind) "
                  "VALUES (?, ?, ?)", (alias, canonical, kind))
+
+
+def _merge_authoritative_aliases(conn: sqlite3.Connection,
+                                 authoritative: set[str],
+                                 targets: dict[str, str],
+                                 kinds: source_kinds.Kinds) -> None:
+    """Hard-merge devices whose names an authoritative alias names (#760).
+    The aliased row is folded into the canonical one, interfaces and fields
+    included, and the alias stays a seed row so removing the setting lets
+    the source's own row return on the next poll."""
+    if not authoritative:
+        return
+    alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases"))
+
+    def resolve(name: str) -> str:
+        seen: set[str] = set()
+        while name in alias_map and name not in seen:
+            seen.add(name)
+            name = alias_map[name]
+        return name
+
+    for alias in sorted(authoritative):
+        canon = resolve(alias)
+        if canon == alias:
+            continue
+        rows = {r["name"]: r for r in conn.execute(
+            "SELECT * FROM devices WHERE name IN (?, ?)", (alias, canon)).fetchall()}
+        if alias in rows and canon in rows:
+            _merge_group(conn, [rows[canon], rows[alias]], canon, kinds)
+        _set_alias(conn, alias, targets.get(alias, canon), db.ALIAS_SEED)
 
 
 def _alias_serials(conn: sqlite3.Connection) -> None:
@@ -2497,12 +2528,23 @@ def _fill_unknown_port(conn: sqlite3.Connection,
 
 def _apply_declared_links(conn: sqlite3.Connection,
                           declared: list[tuple[str, str, str, str]],
-                          prune: bool = True) -> None:
+                          prune: bool = True,
+                          authoritative: set[tuple[str, str, str, str]] | None = None,
+                          ) -> list[dict]:
     """Operator-stated cabling wins: insert it, and drop weaker evidence rows
-    ('?' ends) for the same device pair that it supersedes."""
+    ('?' ends) for the same device pair that it supersedes. An authoritative
+    declaration also hides live rows that contradict it, returning warnings."""
     quiet = Quiet(conn)
     links = quiet.links
-    declared = [_fill_unknown_port(conn, d, quiet) for d in declared]
+    authoritative = set(authoritative or ())
+    filled = []
+    auth_declared: set[tuple[str, str, str, str]] = set()
+    for d in declared:
+        f = _fill_unknown_port(conn, d, quiet)
+        filled.append(f)
+        if d in authoritative:
+            auth_declared.add(f)
+    declared = filled
     # undeclaring must actually undeclare: retire rows whose declaration
     # has been removed from the settings — but only when we're sure we have
     # the full declaration set (prune=False when the DB read failed, so a
@@ -2528,6 +2570,7 @@ def _apply_declared_links(conn: sqlite3.Connection,
                         "OR (a_device=? AND a_interface=? AND b_device=? AND b_interface=?))",
                         (*links.reported, *ends[0], *ends[1], *ends[1], *ends[0])).fetchone():
                     known_cables.forget(conn, ends)
+    conflicts: list[dict] = []
     for ad, ai, bd, bi in declared:
         db.upsert_link(conn, a_device=ad, a_interface=ai,
                        b_device=bd, b_interface=bi, source="declared")
@@ -2541,6 +2584,36 @@ def _apply_declared_links(conn: sqlite3.Connection,
                     f"DELETE FROM links WHERE source IN ({marks(links.cable)}) AND "
                     "((a_device=? AND a_interface=?) OR (b_device=? AND b_interface=?))",
                     (*links.cable, *port, *port))
+        if (ad, ai, bd, bi) in auth_declared:
+            for r in conn.execute(
+                    f"SELECT * FROM links WHERE source IN ({marks(links.observed)})",
+                    links.observed).fetchall():
+                if _past_ttl(r, links):
+                    continue
+                a = (r["a_device"], r["a_interface"])
+                b = (r["b_device"], r["b_interface"])
+                if not (a[0] in quiet.names or b[0] in quiet.names):
+                    continue
+                if _joins(r, ad, ai, bd, bi, lambda x, y: y == "?" or x == y):
+                    continue
+                for near, far in (((ad, ai), (bd, bi)), ((bd, bi), (ad, ai))):
+                    if near not in (a, b):
+                        continue
+                    other = b if a == near else a
+                    if other == far:
+                        continue
+                    text = (
+                        f"{near[0]}:{near[1]} is declared authoritatively to "
+                        f"{far[0]}:{far[1]}, but is reported connected to "
+                        f"{other[0]}:{other[1]} — the declared cable wins and "
+                        "the report is hidden")
+                    conflicts.append({"text": text, "near": list(near),
+                                      "far": list(far), "seen": list(other)})
+                    known_cables.forget(conn, known_cables.ends_of(
+                        r["a_device"], r["a_interface"],
+                        r["b_device"], r["b_interface"]))
+                    conn.execute("DELETE FROM links WHERE id = ?", (r["id"],))
+                    break
         pa, pb = sorted([ad, bd])
         # '?'-ended evidence of this cable is superseded, by the rule
         # _fuse_links fuses halves with; a second cable between the same
@@ -2571,10 +2644,13 @@ def _apply_declared_links(conn: sqlite3.Connection,
             conn.execute(
                 "DELETE FROM links WHERE a_device=? AND a_interface=? AND b_device=? "
                 "AND b_interface=? AND source='declared'", (*a, *b))
+    return conflicts
 
 
 def _check_declarations(conn: sqlite3.Connection,
-                        declared: list[tuple[str, str, str, str]]) -> list[str]:
+                        declared: list[tuple[str, str, str, str]],
+                        authoritative: set[tuple[str, str, str, str]] | None = None,
+                        ) -> list[str]:
     """Declarations are documentation, and documentation goes stale. Two ways
     to catch it, both reported on /settings:
 
@@ -2599,6 +2675,7 @@ def _check_declarations(conn: sqlite3.Connection,
     import re
 
     notes: list[str] = []
+    authoritative = set(authoritative or ())
     quiet = Quiet(conn)
     links = quiet.links
     known = quiet.names
@@ -2621,10 +2698,27 @@ def _check_declarations(conn: sqlite3.Connection,
             "WHERE i.description IS NOT NULL AND i.description != ''")}
 
     for ad, ai, bd, bi in declared:
+        auth = (ad, ai, bd, bi) in authoritative
         superseded: set[int] = set()
         for near, far in (((ad, ai), (bd, bi)), ((bd, bi), (ad, ai))):
             seen = observed.get(near)
             if seen and seen[0] != far[0]:
+                if auth:
+                    notes.append(
+                        f"{near[0]}:{near[1]} is declared authoritatively to "
+                        f"{far[0]}, but is reported connected to "
+                        f"{seen[0]}:{seen[1]} — the declared cable wins")
+                    for r in conn.execute(
+                            f"SELECT * FROM links WHERE source IN ({marks(links.observed)})",
+                            links.observed).fetchall():
+                        a = (r["a_device"], r["a_interface"])
+                        b = (r["b_device"], r["b_interface"])
+                        if near in (a, b):
+                            known_cables.forget(conn, known_cables.ends_of(
+                                r["a_device"], r["a_interface"],
+                                r["b_device"], r["b_interface"]))
+                            conn.execute("DELETE FROM links WHERE id = ?", (r["id"],))
+                    continue
                 notes.append(
                     f"{near[0]}:{near[1]} is declared to {far[0]}, but is "
                     f"reported connected to {seen[0]}:{seen[1]} — the "
@@ -2658,10 +2752,14 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
               declared_unmanaged: list[tuple[str | None, str, str]] | None = None,
               declared_links: list[tuple[str, str, str, str]] | None = None,
               vlan_filters: dict[tuple[str, str], set[int]] | None = None,
-              prune_declared: bool = True) -> str:
+              prune_declared: bool = True, *,
+              authoritative_aliases: Iterable[str] | None = None,
+              authoritative_links: Iterable[tuple[str, str, str, str]] | None = None,
+              ) -> str:
     # an identity alias would delete its own device's data; config.py warns
     # and drops these, this guards other callers
     seed_aliases = {a: c for a, c in (seed_aliases or {}).items() if a != c}
+    auth_aliases = set(authoritative_aliases or ())
     for alias, canonical in seed_aliases.items():
         _set_alias(conn, alias, canonical, db.ALIAS_SEED)
     _retire_removed_seeds(conn, seed_aliases or {}, prune=prune_declared)
@@ -2670,13 +2768,14 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     keys = {r["name"]: _identity_key(r)
             for r in conn.execute("SELECT * FROM devices").fetchall()}
     _retire_stale_aliases(conn, keys, set(seed_aliases))
-    _retire_merge_survivors(conn)
+    _retire_merge_survivors(conn, auth_aliases)
     groups: dict[str, list[sqlite3.Row]] = {}
     for r in conn.execute("SELECT * FROM devices").fetchall():
         groups.setdefault(_identity_key(r), []).append(r)
     kinds = source_kinds.read(conn)
     for key, rows in groups.items():
         _merge_group(conn, rows, key, kinds)
+    _merge_authoritative_aliases(conn, auth_aliases, seed_aliases, kinds)
     _rename_refs(conn)
     chosen_roles.apply(conn)        # before anything below reads a role
     # a source can report a device under the name of a switch that someone
@@ -2695,6 +2794,8 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     # them like discovered names, now that the aliases table is final
     declared_unmanaged, declared_links, vlan_filters = resolve_declarations(
         conn, declared_unmanaged, declared_links, vlan_filters)
+    auth_links = set(resolve_declarations(
+        conn, links=list(authoritative_links or ()))[1])
     # before anything reads the cables: a declaration check or link-down must
     # not see one to a neighbor that is behind another (#678)
     passed_on.apply(conn, EVIDENCE_TTL, declared_links or ())
@@ -2706,7 +2807,8 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     # device at the far end. Both stuck, because later polls found the
     # declarations already on disk and looked correct — so only a clean
     # install ever showed them.
-    _apply_declared_links(conn, declared_links or [], prune=prune_declared)
+    auth_conflicts = _apply_declared_links(conn, declared_links or [],
+                                           prune=prune_declared, authoritative=auth_links)
     # after the merges, which bring a device's LibreNMS ports together
     # under the one row its other names folded into, and after the
     # declarations, whose cables keep their ends
@@ -2715,8 +2817,10 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
                                           prune_declared=prune_declared)
     _drop_flooded_neighbors(conn)
     _drop_superseded_inference(conn)
-    conflicts = _check_declarations(conn, declared_links or [])
+    conflicts = [c["text"] for c in auth_conflicts] + _check_declarations(
+        conn, declared_links or [], auth_links)
     db.set_state(conn, "declaration_conflicts", json.dumps(conflicts))
+    db.set_state(conn, "authoritative_conflicts", json.dumps(auth_conflicts))
     expired = _expire_stale_evidence(conn)
     # after expiry, so "stated now" means what the map draws now; the record
     # outlives an expired row, which is the point (#79)

@@ -757,6 +757,9 @@ class DeviceDetail(BaseModel):
         description="Endpoints tied to no port: wireless clients by SSID, and "
                     "MAC-only rows")
     counts: DeviceCounts = Field(description="Each list's full length")
+    cable_warnings: list[str] = Field(default_factory=list,
+                                      description="Authoritative cable declarations that "
+                                      "hide a conflicting live report at this device")
     truncated: bool = Field(description="A list stopped at its limit")
 
 
@@ -841,7 +844,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
                  "links": [], "tunnels": [], "guests": [], "endpoints_other": [],
                  "counts": DeviceCounts(ports=0, links=0, tunnels=0, guests=0,
                                         endpoints_other=0),
-                 "truncated": False}
+                 "cable_warnings": [], "truncated": False}
     with _read_only(settings) as conn:
         page = device_view.device_page(conn, name, settings.capacities,
                                        show_all=show_all)
@@ -880,6 +883,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
                   else max(0, int(db.now() - page["booted_at"]))),
         source=d["source"])
     out["hidden_ports"] = page["hidden"]
+    out["cable_warnings"] = page.get("cable_warnings", [])
 
     ports = page["ports"] + page["vnic_ports"] + page["kernel_ports"]
     if port is not None:

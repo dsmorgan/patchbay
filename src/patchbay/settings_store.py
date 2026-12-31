@@ -704,19 +704,25 @@ SETTINGS: dict[str, Value | Rows] = {
                   + (", backups paused" if e.get("paused") else ""),
         optional=("paused",), unique=True),
     "aliases": Rows(
-        ("PATCHBAY_ALIASES",), {"name": _text, "device": _text}, _by("name"),
-        lambda e: f"{e['name']} is {e['device']}",
-        lambda t: _pair(t, "name", "device", "must be reported=canonical"), unique=True),
+        ("PATCHBAY_ALIASES",), {"name": _text, "device": _text,
+                                "authoritative": _flag}, _by("name"),
+        lambda e: f"{e['name']} is {e['device']}"
+                  + (", authoritative" if e.get("authoritative") else ""),
+        lambda t: _pair(t, "name", "device", "must be reported=canonical"),
+        optional=("authoritative",), unique=True),
     # the role someone chose for a device, over the one patchbay works out
     # (#697, chosen_roles.py). No entry: automatic
     "device_roles": Rows(
         (), {"device": _text, "role": _choice(DEVICE_ROLES)}, _by("device"),
         lambda e: f"{e['device']}: {role_label(e['role'])}", unique=True),
     "cables": Rows(
-        ("PATCHBAY_LINKS",), {"from": _port, "to": _far_end}, _by("from", "to"),
-        lambda e: f"{e['from']} to {e['to']}",
+        ("PATCHBAY_LINKS",), {"from": _port, "to": _far_end,
+                              "authoritative": _flag}, _by("from", "to"),
+        lambda e: f"{e['from']} to {e['to']}"
+                  + (", authoritative" if e.get("authoritative") else ""),
         lambda t: _pair(t, "from", "to", "must be device:interface=device:interface "
-                                         "or device:interface=name")),
+                                         "or device:interface=name"),
+        optional=("authoritative",)),
     "unmanaged_switches": Rows(
         ("PATCHBAY_UNMANAGED",), {"port": _port, "name": _text}, _by("port"),
         lambda e: f"{e['name']} on {e['port']}" if "name" in e else e["port"],
@@ -788,6 +794,8 @@ def _check_entry(spec: Rows, raw: Any) -> dict:
             out.pop("secret_env", None)
     if out.get("paused") is False:      # the same as no flag: one way to say it
         del out["paused"]
+    if out.get("authoritative") is False:
+        del out["authoritative"]
     if not out.get("note"):
         out.pop("note", None)
     return out

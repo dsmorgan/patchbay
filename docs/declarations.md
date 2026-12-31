@@ -12,8 +12,11 @@ optional, and none changes your network.
 1. Save. The maps show the cable with the next poll. If they don't, look at the entry: **not
    discovered** or **port not discovered** means that patchbay knows nothing by that name.
 
-If a device reports a different cable on that port, patchbay shows the reported one, and **Settings**
-tells you that yours disagrees. To take a cable off the maps, delete its entry.
+If a device reports a different cable on that port, patchbay normally shows the reported one, and
+**Settings** tells you that yours disagrees. Mark the cable **Authoritative** to keep yours instead:
+patchbay hides the conflicting live report and shows a warning on **Settings**, the device page, and
+in MCP answers. Removing the flag or the entry lets the live report win again on the next poll. To
+take a cable off the maps, delete its entry.
 
 A mirror (SPAN) port needs an entry here, because no protocol says where it leads.
 
@@ -23,7 +26,10 @@ A source can call a device by a serial number or a second hostname. Under **Same
 name**, add that name and pick the device. patchbay then uses the device's own name everywhere,
 including on **Routed**, where the name becomes another connection of the same device.
 
-This doesn't merge two devices that your sources both report.
+Without **Authoritative**, this doesn't merge two devices that your sources both report. With it,
+patchbay merges the aliased device row into the device you picked and retires it; if a source reports
+it again, each poll merges it again. Removing the flag or the entry lets the source's row return on
+the next poll.
 
 ## Add an unmanaged switch
 
@@ -88,6 +94,9 @@ If you write them another way, or have several panels, add each one on the **Pan
 
 Under **Order on the Routed map**, on the **VLANs** tab, add networks by VLAN number or name. They come
 first, in your order. The rest keep the order that patchbay works out.
+
+The Authoritative flag is only on **Settings** and in `[[cables]]` / `[[aliases]]` entries in a
+[settings file](settings-file.md); `PATCHBAY_LINKS` and `PATCHBAY_ALIASES` have no such flag.
 
 ## Names in entries
 

@@ -560,6 +560,29 @@ WHERE_PORT_GROUP = ("from the hypervisor port group carrying this NIC — "
                     "the vSwitch adds the tag, so the guest OS can't see it")
 
 
+def authoritative_cable_warnings(conn: sqlite3.Connection, name: str) -> list[str]:
+    """The warnings of authoritative cables that override a live report at
+    `name` (#760), from the last normalize pass."""
+    from . import db
+
+    try:
+        rows = json.loads(db.get_state(conn, "authoritative_conflicts") or "[]")
+    except (TypeError, ValueError):
+        return []
+    out = []
+    for r in rows if isinstance(rows, list) else ():
+        if not isinstance(r, dict):
+            continue
+        names = set()
+        for key in ("near", "far", "seen"):
+            part = r.get(key)
+            if isinstance(part, list) and part:
+                names.add(part[0])
+        if name in names and isinstance(r.get("text"), str):
+            out.append(r["text"])
+    return out
+
+
 def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
                 *, show_all: bool = False) -> dict | None:
     """Everything the device page shows for the device named exactly
@@ -678,7 +701,8 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
         "vlan_backup": vlan_backup,
         "endpoints_by_port": endpoints_by_port, "endpoints_other": endpoints_other,
         "links": links, "links_by_port": links_by_port, "children": children,
-        "tunnels": tunnels, **liveness,
+        "tunnels": tunnels, "cable_warnings": authoritative_cable_warnings(conn, name),
+        **liveness,
         "stale_ports": {p["name"] for p in ports + vnic_ports + kernel_ports
                         if port_stale(p)},
     }
