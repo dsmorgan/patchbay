@@ -6,16 +6,24 @@ Container Manager, and an administrator account that can sign in with SSH.
 ## Make the folder
 
 On DSM, `docker` needs `sudo`. So does a new folder at the top of a volume, and DSM can then close
-the folder to your own account. Make the folder yours before you download anything:
+the folder to your own account. Make the folder yours before you download anything. If your volume
+isn't `volume1`, use its name:
 
 ```sh
-sudo mkdir -p /volume1/docker/patchbay
-sudo chown "$(id -un)" /volume1/docker/patchbay
-cd /volume1/docker/patchbay
+sudo mkdir /volume1/patchbay
+sudo chown "$(id -un)" /volume1/patchbay
+sudo chmod 700 /volume1/patchbay
+cd /volume1/patchbay
 ```
 
-Then go on with the download in [Install with Docker Compose](install.md#install-with-docker-compose),
-and put `sudo` in front of each `docker` command.
+Then follow [Install with Docker Compose](install.md#install-with-docker-compose), with two
+differences:
+
+- Skip `mkdir patchbay && cd patchbay`, because you're already in the folder.
+- Put `sudo` in front of each `docker` command, there and on the other pages.
+
+A file that you copy out of a container with `sudo docker compose cp` can belong to root. To open or
+edit it, make it yours: `sudo chown "$(id -un)" patchbay.env`, with the name of your file.
 
 ## Start again after a DSM update
 
@@ -34,7 +42,8 @@ To start them again every time, use the optional override file:
 1. If you run patchbay alone, from `compose.app.yaml`, delete every service except `patchbay` and
    `poller` from the file.
 
-1. Apply it:
+1. Apply it. If Compose says that a service has neither an image nor a build context, your
+   `compose.yaml` doesn't have that service: delete it from the override file.
 
    ```sh
    sudo docker compose up -d
@@ -45,6 +54,16 @@ restarts. To keep patchbay stopped, run `sudo docker compose down`, which keeps 
 
 ## Limit memory and CPU
 
-To leave room for the NAS's other work, set limits in the same file, as
-[Change a service](stack.md#change-a-service) shows. Some NAS kernels refuse `cpus`. Use `cpu_shares`
-there, which only matters while the CPU is busy.
+To leave room for the NAS's other work, set limits in the same file, under the service's existing
+entry. For example:
+
+```yaml
+services:
+  poller:
+    restart: always
+    mem_limit: 768m
+    cpu_shares: 256
+```
+
+`cpu_shares` only matters while the CPU is busy. The default is 1024, and a lower number gives way to
+the other containers. Some NAS kernels refuse a fixed limit with `cpus`.

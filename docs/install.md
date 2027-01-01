@@ -65,7 +65,8 @@ the map most when that network is down.
    Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
    ```
 
-You don't need `sudo`, `chown`, or an env file, except [on a Synology NAS](synology.md).
+You don't need `sudo`, `chown`, or an env file. On a Synology NAS, [you need `sudo` and
+`chown`](synology.md).
 
 ## Set the first password
 
