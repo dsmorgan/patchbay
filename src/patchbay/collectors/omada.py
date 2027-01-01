@@ -31,13 +31,25 @@ metadata, not interface names; the SNMP/LibreNMS name is the identity. On
 the MediaTek MT7530 wall models (EAP235-Wall, EAP615-Wall) Omada's ``ETH0``
 uplink maps to ``eth0.1`` and ``ETH1``..``ETH3`` to ``eth0.2``..``eth0.4``;
 EAP615's unused ``eth1`` netdev is ignored. EAP225-Outdoor's single physical
-port is ``eth0``. Unknown models map ``ETHn`` to ``eth0.(n+1)`` when the AP
-already has ``eth0.x`` interfaces, else match the base MAC to an existing
-physical ``ethN`` (prefer ``eth0``, then ``br0``) and alias all labels there
-rather than invent ``ETHn`` rows. ``wired-uplink.port`` is unreliable and
-never names an interface; ``uplinkMac`` is the remote end. AP uplink speed
-takes the linked switch port's negotiated speed over the AP's cached
+port is ``eth0``. Unknown models map ``ETHn`` to ``eth0.(n+1)`` (the AP's
+internal switch VLAN subinterfaces), and only fall back to matching the base
+MAC to an existing physical ``ethN`` (prefer ``eth0``, then ``br0``) when the
+controller has no port list to name them. ``wired-uplink.port`` is unreliable
+and never names an interface; ``uplinkMac`` is the remote end. AP uplink
+speed takes the linked switch port's negotiated speed over the AP's cached
 ``wired-uplink.linkSpeed``.
+
+AP ports: ``GET .../aps/{apMac}/ports`` (``getApPortList``) returns every
+physical Ethernet port except the uplink (``ETH0`` is the back PoE-in port and
+is never listed; wall models return ``ETH1``..``ETH3``, single-port models
+like EAP225-Outdoor return an empty list). A successful read is the AP's port
+set: each port's ``status``, ``linkStatus`` and ``linkSpeed`` become
+``admin_status``, ``oper_status`` and ``speed_bps``, and Omada downlinks the
+list no longer holds retire. An unsupported endpoint (``-1600``) keeps the
+evidence logic (port VLANs, wired clients) and seeds the known model's ports
+identity only; a failed read leaves the ports as they are and stores no
+config revision. Rates and PoE stay SNMP/LibreNMS's: the port list's
+``rxBytes``/``txBytes`` and PoE fields are not stored.
 
 Switch port naming: LibreNMS's name for the port number wins, whatever its
 spelling (``port1``, ``gigabitEthernet 1/0/1``), then Omada's label, or
@@ -727,6 +739,17 @@ def _port_name(port: dict) -> str:
 # VLAN subinterface on the CPU trunk (MT7530-style). Omada's hardware labels
 # ETH0..ETH3 (ETH0 = PoE-in/uplink) map to eth0.1..eth0.4; the SNMP names stay
 # authoritative (see the module docstring). EAP615's unused eth1 netdev is ignored.
+# Sources for the layout and the controller's own port list:
+# - Open API port list: GET /openapi/v1/{omadacId}/sites/{siteId}/aps/{apMac}/ports
+#   (getApPortList, schema ApPortListOpenApiVO; returns the downlinks ETH1..ETHn,
+#   never the ETH0 uplink; an empty list means the model has no downlink ports)
+#   https://github.com/Tohaker/omada-go-sdk/blob/main/omada/api/openapi.yaml
+#   https://github.com/Tohaker/omada-go-sdk/blob/main/omada/docs/APAPI.md#getapportlist
+#   https://omada-northbound-docs.tplinkcloud.com/
+# - Datasheets: 1x uplink + 3x downlink Gigabit ports on the wall models
+#   https://www.tp-link.com/us/business-networking/omada-sdn-access-point/eap615-wall/v1/
+#   https://www.omadanetworks.com/us/business-networking/omada-wifi-wall-plate/eap235-wall/
+#   https://static.tp-link.com/upload/product-overview/2022/202204/20220406/EAP%20Datasheet.pdf
 AP_PORT_MAPS: dict[str, dict[str, str]] = {
     "EAP235-Wall": {"ETH0": "eth0.1", "ETH1": "eth0.2",
                    "ETH2": "eth0.3", "ETH3": "eth0.4"},
@@ -746,28 +769,46 @@ def _ap_model_key(device: dict) -> str | None:
     return None
 
 
-def _ap_port_context(device: dict, existing: dict[str, str | None]) -> dict[str, Any]:
+def _ap_port_context(device: dict, existing: dict[str, str | None],
+                     port_labels: list[str] | None = None) -> dict[str, Any]:
     """Resolve Omada's AP hardware port labels to SNMP interface names.
-    Known models follow their table; unknown models map ETHn to eth0.(n+1)
-    when the AP already has eth0.x SNMP interfaces, else match the base MAC
-    to the existing physical eth interface (prefer eth0, fallback br0)."""
+    Known models follow their table; every other multi-port AP uses the
+    ETHn -> eth0.(n+1) mapping when the controller's port list names its
+    ports (or SNMP already has eth0.x interfaces). Only a AP whose ports
+    nothing named (no port list, no eth0.x) falls back to matching the base
+    MAC to the existing physical eth interface (prefer eth0, fallback br0).
+    `port_labels` is the labels of the controller's port list when it was
+    read: a list (empty for a single-port model), or None when unsupported."""
     model = _ap_model_key(device)
     ignored = set(AP_IGNORED_INTERFACES.get(model or "", ()))
     if model in AP_SINGLE_PORT_MODELS:
         return {"uplink": "eth0", "port_map": {}, "default": "eth0",
-                "ignored": ignored, "existing": {n.lower(): n for n in existing}}
+                "ignored": ignored, "existing": {n.lower(): n for n in existing},
+                "ordinal": False, "seed": set()}
     if model in AP_PORT_MAPS:
         port_map = dict(AP_PORT_MAPS[model])
         return {"uplink": port_map["ETH0"], "port_map": port_map,
                 "default": port_map["ETH0"], "ignored": ignored,
-                "existing": {n.lower(): n for n in existing}}
+                "existing": {n.lower(): n for n in existing},
+                "ordinal": False,
+                "seed": set(port_map.values()) - {port_map["ETH0"]}}
     existing_fold = {name.lower(): name for name in existing}
     eth_subs = sorted(n for n in existing_fold if re.fullmatch(r"eth0\.\d+", n))
-    if eth_subs:
+    if port_labels:
+        numbers = {0}
+        for label in port_labels:
+            m = re.fullmatch(r"ETH(\d+)", str(label).strip().upper())
+            if m:
+                numbers.add(int(m.group(1)))
+        port_map = {f"ETH{n}": f"eth0.{n + 1}" for n in sorted(numbers)}
+        return {"uplink": "eth0.1", "port_map": port_map,
+                "default": "eth0.1", "ignored": ignored,
+                "existing": existing_fold, "ordinal": True, "seed": set()}
+    if port_labels is None and eth_subs:
         port_map = {f"ETH{i}": f"eth0.{i + 1}" for i in range(4)}
         return {"uplink": "eth0.1", "port_map": port_map,
                 "default": "eth0.1", "ignored": ignored,
-                "existing": existing_fold}
+                "existing": existing_fold, "ordinal": True, "seed": set()}
     base_mac = _mac(device.get("mac"))
     candidates = [name for name, mac in existing.items()
                   if name.lower() not in ignored
@@ -782,7 +823,8 @@ def _ap_port_context(device: dict, existing: dict[str, str | None]) -> dict[str,
     else:
         uplink = "eth0"
     return {"uplink": uplink, "port_map": {}, "default": uplink,
-            "ignored": ignored, "existing": existing_fold}
+            "ignored": ignored, "existing": existing_fold,
+            "ordinal": False, "seed": set()}
 
 
 def _ap_resolve_port(ctx: dict[str, Any], label: Any) -> str | None:
@@ -799,6 +841,8 @@ def _ap_resolve_port(ctx: dict[str, Any], label: Any) -> str | None:
     if text.isupper() and upper in ctx["port_map"]:
         return ctx["port_map"][upper]
     if text.isupper() and re.fullmatch(r"ETH\d+", text):
+        if ctx.get("ordinal"):
+            return f"eth0.{int(text[3:]) + 1}"
         if ctx["port_map"]:
             return ctx["port_map"].get(text, ctx["default"])
         return ctx["default"]
@@ -982,6 +1026,8 @@ class OmadaCollector:
                     entry["general_config"] = api.try_get(api._site(
                         1, f"{prefix}/{quote(str(mac), safe='')}/general-config"))
                 elif dtype == "ap":
+                    entry["ports"] = api.try_get(api._site(
+                        1, f"aps/{quote(str(mac), safe='')}/ports"))
                     entry["wired_uplink"] = api.try_get(api._site(
                         1, f"aps/{quote(str(mac), safe='')}/wired-uplink"))
                     entry["topology"] = api.try_get(api._site(
@@ -1130,7 +1176,13 @@ class OmadaCollector:
                 dmac = _mac(device["mac"])
                 existing = existing_by_device.get(
                     canonical_name(_client_name(device)), {})
-                ctx = _ap_port_context(device, existing)
+                fetched = device_fetched.get(str(device.get("mac"))) or {}
+                ports_result = fetched.get("ports")
+                labels = None
+                if isinstance(ports_result, list):
+                    labels = [str(p.get("lanPort") or p.get("name") or "")
+                              for p in ports_result if isinstance(p, dict)]
+                ctx = _ap_port_context(device, existing, labels)
                 ap_ctx_by_mac[dmac] = ctx
                 ap_ctx_by_name[canonical_name(_client_name(device))] = ctx
 
@@ -1521,36 +1573,80 @@ class OmadaCollector:
                                     source=NAME, mac=ap_mac,
                                     description=None if up_existing else "uplink")
 
-            # AP wired downlink ports (identity only: clients or port-vlans tell)
+            # AP ports: the controller's port list names every downlink (the
+            # uplink ETH0 is not in it; wired-uplink above is). A successful
+            # read is authoritative for the port set and carries status/speed;
+            # an unsupported one keeps the evidence logic and seeds a known
+            # model's ports identity only; a failed one changes nothing.
             ap_downlink_ports: set[str] = set()
-            for row in _rows(fetched.get("port_vlans")):
-                if not isinstance(row, dict):
-                    continue
-                for field in ("nativePorts", "untagPorts", "tagPorts"):
-                    for pname in row.get(field) or []:
-                        if isinstance(pname, str) and pname:
-                            mapped = _ap_resolve_port(ap_ctx, pname)
-                            if mapped:
-                                ap_downlink_ports.add(mapped)
-            for client in clients:
-                if (client.get("connectDevType") == "ap"
-                        and _mac(client.get("apMac")) == dev_mac
-                        and client.get("portName")):
-                    mapped = _ap_resolve_port(ap_ctx, client["portName"])
-                    if mapped:
-                        ap_downlink_ports.add(mapped)
-            for pname in sorted(ap_downlink_ports - {up_iface}):
-                if pname not in ap_existing:
-                    db.upsert_interface(conn, device_id=dev_id, name=pname,
-                                        source=NAME, description="wired downlink")
+            ports_result = fetched.get("ports")
+            if isinstance(ports_result, list):
+                for port in ports_result:
+                    if not isinstance(port, dict):
+                        continue
+                    label = port.get("lanPort") or port.get("name")
+                    if not label and port.get("port") is not None:
+                        label = f"ETH{port.get('port')}"
+                    mapped = _ap_resolve_port(ap_ctx, label)
+                    if not mapped or mapped == up_iface:
+                        continue
+                    ap_downlink_ports.add(mapped)
+                    attrs: dict[str, Any] = {}
+                    if live:
+                        enabled = port.get("status")
+                        if isinstance(enabled, bool):
+                            attrs["admin_status"] = "up" if enabled else "down"
+                        link = port.get("linkStatus")
+                        if link in (0, 1):
+                            attrs["oper_status"] = "up" if link == 1 else "down"
+                            if link == 1:
+                                speed = _speed_bps(port.get("linkSpeed"))
+                                if speed:
+                                    attrs["speed_bps"] = speed
+                    if mapped in ap_existing:
+                        if attrs:
+                            db.upsert_interface(conn, device_id=dev_id,
+                                                name=mapped, source=NAME, **attrs)
+                    else:
+                        db.upsert_interface(conn, device_id=dev_id, name=mapped,
+                                            source=NAME,
+                                            description="wired downlink", **attrs)
+            elif ports_result is None:
+                # unsupported: evidence from clients and port VLANs
+                for row in _rows(fetched.get("port_vlans")):
+                    if not isinstance(row, dict):
+                        continue
+                    for field in ("nativePorts", "untagPorts", "tagPorts"):
+                        for pname in row.get(field) or []:
+                            if isinstance(pname, str) and pname:
+                                mapped = _ap_resolve_port(ap_ctx, pname)
+                                if mapped:
+                                    ap_downlink_ports.add(mapped)
+                for client in clients:
+                    if (client.get("connectDevType") == "ap"
+                            and _mac(client.get("apMac")) == dev_mac
+                            and client.get("portName")):
+                        mapped = _ap_resolve_port(ap_ctx, client["portName"])
+                        if mapped:
+                            ap_downlink_ports.add(mapped)
+                for pname in sorted((ap_downlink_ports | ap_ctx.get("seed", set()))
+                                    - {up_iface}):
+                    if pname not in ap_existing:
+                        db.upsert_interface(conn, device_id=dev_id, name=pname,
+                                            source=NAME, description="wired downlink")
             # A downlink can be known only from a client on it, so a port of this
-            # model stays when the client leaves.
-            if live and FAILED not in (uplink_result, fetched.get("port_vlans")):
+            # model stays when the client leaves. On a successful port list,
+            # the list is what stays; a downlink it no longer holds retires.
+            if live and (isinstance(ports_result, list) or (
+                    ports_result is None
+                    and FAILED not in (uplink_result, fetched.get("port_vlans")))):
                 stored = {r[0] for r in conn.execute(
                     "SELECT i.name FROM interfaces i JOIN devices d ON d.id = i.device_id "
                     "WHERE d.name IN (?, ?)", (dev_name, canonical_name(dev_name)))}
-                _retire_ports(conn, dev_name, {up_iface} | ap_downlink_ports
-                              | (stored & set(ap_ctx["port_map"].values())))
+                keep = {up_iface} | ap_downlink_ports
+                if ports_result is None:
+                    keep |= set(ap_ctx["port_map"].values()) & stored
+                _retire_ports(conn, dev_name, keep)
 
             # AP port_vlans rows (localVlanId -> native/untag/tag ports)
             port_vlans = fetched.get("port_vlans")
@@ -1586,7 +1682,8 @@ class OmadaCollector:
 
             canon = canonical_name(dev_name)
             if any(fetched.get(k) is FAILED for k in (
-                    "general_config", "radio_config", "vlan_config", "port_vlans")):
+                    "general_config", "radio_config", "vlan_config", "port_vlans",
+                    "ports")):
                 failed_config_devices.add(canon)
             config_docs.append((canon, {
                 "source": NAME, "kind": "ap", "device": canon,

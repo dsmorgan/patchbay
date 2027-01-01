@@ -152,6 +152,8 @@ class _FakeClient:
             return envelope([{"type": "switch", "successors": []}])
         if path.endswith("/wired-uplink"):
             return envelope(_fixture("wired_uplink.json"))
+        if "/aps/" in path and path.endswith("/ports"):
+            return envelope(_fixture("ap_ports.json"))
         if path.endswith("/port-vlans"):
             if type(self).fail_port_vlans:
                 return httpx.Response(
@@ -217,7 +219,14 @@ def test_omada_devices_interfaces_links_and_clients(conn, clean_env, monkeypatch
     # the AP reports 100M while its switch port says 1G: the switch wins
     assert ifaces[("ap-office", "eth0.1")]["speed_bps"] == 1_000_000_000
     assert ("ap-office", "ETH2") not in ifaces
-    assert ("ap-office", "eth0.3") in ifaces
+    assert {n for d, n in ifaces if d == "ap-office"} == {
+        "eth0.1", "eth0.2", "eth0.3", "eth0.4"}
+    assert ifaces[("ap-office", "eth0.2")]["description"] == "wired downlink"
+    assert ifaces[("ap-office", "eth0.2")]["admin_status"] == "up"
+    assert ifaces[("ap-office", "eth0.2")]["oper_status"] == "up"
+    assert ifaces[("ap-office", "eth0.2")]["speed_bps"] == 1_000_000_000
+    assert ifaces[("ap-office", "eth0.3")]["oper_status"] == "down"
+    assert ifaces[("ap-office", "eth0.3")]["speed_bps"] is None
 
     links = {(r["a_device"], r["a_interface"], r["b_device"], r["b_interface"],
               r["source"]) for r in conn.execute("SELECT * FROM links")}
@@ -409,7 +418,14 @@ def test_ap_port_context_model_and_generic_rules():
     assert ctx["uplink"] == "eth0.1"
     assert omada._ap_resolve_port(ctx, "ETH2") == "eth0.3"
 
-    # unknown model without eth0.x: match base MAC to physical eth0, else br0
+    # unknown model with a controller port list: always eth0.(n+1)
+    ctx = omada._ap_port_context(
+        {"model": "Unknown-AP"}, {}, ["ETH1", "ETH2", "ETH3"])
+    assert ctx["uplink"] == "eth0.1"
+    assert omada._ap_resolve_port(ctx, "ETH1") == "eth0.2"
+    assert omada._ap_resolve_port(ctx, "ETH4") == "eth0.5"
+
+    # unknown model without eth0.x and no port list: match base MAC to physical eth0, else br0
     ctx = omada._ap_port_context(
         {"model": "Unknown-AP", "mac": "02-00-00-00-00-03"},
         {"eth0": "02:00:00:00:00:03", "br0": "02:00:00:00:00:03"})
@@ -525,7 +541,7 @@ def test_omada_controller_role_only_for_embedded_router_hardware():
     "/wireless-network/wlans", "/wireless-network/ssids",
     "/wireless-network/ssids/s1", "/lldp-neighbors", "/device-link-topology",
     "/network-overview", "/general-config", "/wired-uplink", "/radio-config",
-    "/vlan", "/port-vlans",
+    "/vlan", "/port-vlans", "/aps/02-00-00-00-00-01/ports",
 ])
 def test_omada_failed_optional_read_stores_no_config_revision(
         needle, conn, clean_env, monkeypatch):
@@ -975,10 +991,12 @@ def test_omada_retires_no_port_of_another_source(conn, clean_env, monkeypatch):
 
 
 def _generic_ap(monkeypatch) -> None:
-    """The AP, as a model that has no table of ports."""
+    """The AP, as a model that has no table of ports and no port list."""
     rows = _fixture("devices_all.json")
     rows[0].update(model="EAP999", modelName="EAP999")
     monkeypatch.setattr(_FakeClient, "answers", {"/devices/all": _ok(rows)})
+    monkeypatch.setattr(_FakeClient, "error_codes", {
+        "/aps/02-00-00-00-00-01/ports": -1600})
 
 
 @pytest.mark.parametrize("librenms_first", [True, False])
@@ -1018,7 +1036,7 @@ def test_omada_an_ap_port_stays_when_its_client_leaves(conn, clean_env, monkeypa
     monkeypatch.setattr(_FakeClient, "error_codes", {"/port-vlans": -1600})
     _cycle(conn, clean_env, monkeypatch)
     ports = _ports(conn, "ap-office")
-    assert set(ports) == {"eth0.1", "eth0.3"}
+    assert set(ports) == {"eth0.1", "eth0.2", "eth0.3", "eth0.4"}
     rows = _fixture("clients.json")["data"][:2]
     monkeypatch.setattr(_FakeClient, "clients_override", {"totalRows": 2, "data": rows})
     _cycle(conn, clean_env, monkeypatch)
@@ -1092,3 +1110,99 @@ def test_omada_a_cable_that_only_the_site_topology_has_stays_fresh(
     rows = conn.execute("SELECT * FROM links").fetchall()
     assert [(r["a_interface"], r["b_interface"]) for r in rows] == [("eth0.1", "Port1")]
     assert rows[0]["last_seen"] > 1
+
+
+def test_omada_known_wall_ap_gets_four_ports_from_port_list(
+        conn, clean_env, monkeypatch):
+    rows = _fixture("devices_all.json")
+    rows[0].update(model="EAP615-Wall(EU) v1.0", modelName="EAP615-Wall")
+    monkeypatch.setattr(_FakeClient, "answers", {"/devices/all": _ok(rows)})
+    _collect(conn, clean_env, monkeypatch)
+    assert set(_ports(conn, "ap-office")) == {
+        "eth0.1", "eth0.2", "eth0.3", "eth0.4"}
+
+
+def test_omada_single_port_ap_with_an_empty_port_list_has_one_port(
+        conn, clean_env, monkeypatch):
+    rows = _fixture("devices_all.json")
+    rows[0].update(model="EAP225-Outdoor(EU) v1.0", modelName="EAP225-Outdoor")
+    monkeypatch.setattr(_FakeClient, "answers", {
+        "/devices/all": _ok(rows),
+        "/aps/02-00-00-00-00-01/ports": _ok([]),
+    })
+    _collect(conn, clean_env, monkeypatch)
+    assert set(_ports(conn, "ap-office")) == {"eth0"}
+
+
+def test_omada_unknown_ap_port_list_maps_to_eth0_subinterfaces(
+        conn, clean_env, monkeypatch):
+    rows = _fixture("devices_all.json")
+    rows[0].update(model="EAP999", modelName="EAP999")
+    monkeypatch.setattr(_FakeClient, "answers", {"/devices/all": _ok(rows)})
+    _cycle(conn, clean_env, monkeypatch)
+    assert set(_ports(conn, "ap-office")) == {
+        "eth0.1", "eth0.2", "eth0.3", "eth0.4"}
+
+
+def test_omada_unsupported_port_list_seeds_known_model_ports_identity_only(
+        conn, clean_env, monkeypatch):
+    monkeypatch.setattr(_FakeClient, "error_codes", {
+        "/aps/02-00-00-00-00-01/ports": -1600,
+        "/port-vlans": -1600,
+    })
+    monkeypatch.setattr(_FakeClient, "clients_override", {"totalRows": 0, "data": []})
+    _cycle(conn, clean_env, monkeypatch)
+    rows = {r["name"]: r for r in conn.execute(
+        "SELECT i.* FROM interfaces i JOIN devices d ON d.id = i.device_id "
+        "WHERE d.name = 'ap-office'")}
+    assert set(rows) == {"eth0.1", "eth0.2", "eth0.3", "eth0.4"}
+    assert rows["eth0.1"]["oper_status"] == "up"
+    for name in ("eth0.2", "eth0.3", "eth0.4"):
+        assert rows[name]["oper_status"] is None
+        assert rows[name]["admin_status"] is None
+        assert rows[name]["speed_bps"] is None
+
+
+def test_omada_failed_port_list_keeps_ports_and_attributes(
+        conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    before = {r["name"]: (r["admin_status"], r["oper_status"], r["speed_bps"])
+              for r in conn.execute(
+                  "SELECT i.* FROM interfaces i JOIN devices d ON d.id = i.device_id "
+                  "WHERE d.name = 'ap-office'")}
+    revisions = _revisions(conn)
+    monkeypatch.setattr(_FakeClient, "fail_paths", ("/aps/02-00-00-00-00-01/ports",))
+    _collect(conn, clean_env, monkeypatch)
+    after = {r["name"]: (r["admin_status"], r["oper_status"], r["speed_bps"])
+             for r in conn.execute(
+                 "SELECT i.* FROM interfaces i JOIN devices d ON d.id = i.device_id "
+                 "WHERE d.name = 'ap-office'")}
+    assert after == before
+    assert _revisions(conn) == revisions
+
+
+def test_omada_port_list_retires_downlinks_it_no_longer_lists(
+        conn, clean_env, monkeypatch):
+    _cycle(conn, clean_env, monkeypatch)
+    assert set(_ports(conn, "ap-office")) == {
+        "eth0.1", "eth0.2", "eth0.3", "eth0.4"}
+    remaining = [p for p in _fixture("ap_ports.json") if p["lanPort"] != "ETH2"]
+    monkeypatch.setattr(_FakeClient, "answers", {
+        "/aps/02-00-00-00-00-01/ports": _ok(remaining)})
+    _cycle(conn, clean_env, monkeypatch)
+    assert set(_ports(conn, "ap-office")) == {
+        "eth0.1", "eth0.2", "eth0.4"}
+
+
+def test_omada_empty_port_list_retires_all_downlinks(
+        conn, clean_env, monkeypatch):
+    _cycle(conn, clean_env, monkeypatch)
+    assert set(_ports(conn, "ap-office")) == {
+        "eth0.1", "eth0.2", "eth0.3", "eth0.4"}
+    monkeypatch.setattr(_FakeClient, "answers", {
+        "/aps/02-00-00-00-00-01/ports": _ok([]),
+        "/port-vlans": _ok({"totalRows": 0, "data": []}),
+    })
+    monkeypatch.setattr(_FakeClient, "clients_override", {"totalRows": 0, "data": []})
+    _cycle(conn, clean_env, monkeypatch)
+    assert set(_ports(conn, "ap-office")) == {"eth0.1"}

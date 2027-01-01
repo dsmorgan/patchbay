@@ -76,7 +76,7 @@ PATHS = {
              r"|/openapi/v2/[^/]+/sites/[^/]+/topology/devices/[^/]+/clients"
              r"|/openapi/v2/[^/]+/sites/[^/]+/devices/[^/]+/device-link-topology"
              r"|/openapi/v1/[^/]+/sites/[^/]+/aps/[^/]+/"
-             r"(?:wired-uplink|general-config|radio-config|vlan|port-vlans)",
+             r"(?:ports|wired-uplink|general-config|radio-config|vlan|port-vlans)",
     "librenms": r"/api/v0/(devices|devices/\d+/ports|ports/\d+"
                 r"|resources/(links|vlans|fdb|ip/addresses))",
     "phpipam": r"/api/app/(vlan/|subnets/|subnets/\d+/addresses/)",
@@ -196,6 +196,10 @@ def _answer(name: str, request: httpx.Request) -> httpx.Response:
                 "radioSetting2g": {"radioEnable": True}}})
         if path.endswith("/vlan"):
             return httpx.Response(200, json={"errorCode": 0, "result": {"mode": 0}})
+        if "/aps/" in path and path.endswith("/ports"):
+            return httpx.Response(200, json={"errorCode": 0, "result": [
+                {"lanPort": "ETH1", "name": "ETH1", "status": True,
+                 "linkStatus": 1, "linkSpeed": 3}]})
         if path.endswith("/port-vlans"):
             return grid([{"localVlanId": 1, "nativePorts": ["ETH2"],
                           "tagPorts": [], "untagPorts": []}])

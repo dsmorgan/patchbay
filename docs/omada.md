@@ -41,6 +41,10 @@ leave patchbay with the next poll.
 ## What patchbay reads
 
 - **Switches and access points:** model, firmware, status, ports, speeds, and traffic.
+- **Access point Ethernet ports:** the controller's port list gives every port of an
+  access point, so a wall plate's three downlink ports show even when nothing is plugged in.
+  On the wall models the uplink is `eth0.1` and the downlinks `eth0.2`–`eth0.4`; a single-port
+  model such as EAP225-Outdoor shows just `eth0`. Rates and PoE stay with SNMP/LibreNMS.
 - **Cables,** from LLDP and the controller's own topology.
 - **Clients:** name, address, and the port or Wi-Fi network that each one is on.
 - **VLANs** of the ports.
