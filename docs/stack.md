@@ -98,7 +98,8 @@ services:
     mem_limit: 512m
 ```
 
-Then run `docker compose up -d`.
+Then run `docker compose up -d`. For a Synology NAS, there's
+[a ready-made file](synology.md#start-again-after-a-dsm-update).
 
 Name each service only once in the file. If the example that you follow has a service that's
 already there, add its keys to the existing entry. If that entry is one line, such as

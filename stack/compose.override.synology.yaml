@@ -1,0 +1,21 @@
+# Optional, for a Synology NAS: starts patchbay again after a DSM update.
+# Save it as compose.override.yaml, beside compose.yaml. The guide:
+# https://github.com/dsmorgan/patchbay/blob/main/docs/synology.md
+#
+# With compose.app.yaml, keep only patchbay and poller.
+
+services:
+  patchbay:
+    restart: always
+  poller:
+    restart: always
+  monitor-db:
+    restart: always
+  monitor-cache:
+    restart: always
+  monitor:
+    restart: always
+  monitor-poller:
+    restart: always
+  config-backup:
+    restart: always

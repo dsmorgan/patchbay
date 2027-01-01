@@ -9,7 +9,7 @@ You need:
 
 - Docker Engine 24.0 or later, and Docker Compose 2.20.1 or later. Check with
   `docker version` and `docker compose version`. On a Synology NAS, Container Manager
-  installs both.
+  installs both, and [a few steps differ](synology.md).
 - An amd64 or arm64 host, with about 3 GB of free disk for the images.
 - For the setup: a switch with read-only SNMP, or a UniFi controller.
   [Finish the setup](setup.md) lists what to have ready.
@@ -65,7 +65,7 @@ the map most when that network is down.
    Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
    ```
 
-You don't need `sudo`, `chown`, or an env file.
+You don't need `sudo`, `chown`, or an env file, except [on a Synology NAS](synology.md).
 
 ## Set the first password
 
