@@ -106,7 +106,7 @@ class ProxmoxCollector:
 | `kind` | Built-in sources | What it decides |
 |---|---|---|
 | `monitoring` | LibreNMS, Oxidized | its device records are the strongest |
-| `controller` | UniFi | its links are a [controller's](dev/plugin-links.md#link-source-tiers); its hardware models win |
+| `controller` | UniFi, Omada | its links are a [controller's](dev/plugin-links.md#link-source-tiers); its hardware models win |
 | `firewall` | OPNsense, pfSense | a network that it reports counts as firewall evidence on the routed view |
 | `hypervisor` | vSphere | its links are [hints](dev/plugin-links.md#link-source-tiers); its hardware models win; its hosts get the cluster box on the maps |
 | `ipam` | phpIPAM | a network that it reports counts as documentation on the routed view |

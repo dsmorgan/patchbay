@@ -88,6 +88,7 @@ credentials. See [Data sources](sources.md#move-sources-out-of-the-env-file).
 | Oxidized | `OXIDIZED_URL`, such as `http://host:8888`. With a proxy that asks for a login: `http://user:password@host:8888` |
 | phpIPAM | `IPAM_URL`, `IPAM_APP_ID`, `IPAM_TOKEN` |
 | UniFi | `UNIFI_URL`, `UNIFI_USER`, `UNIFI_PASS` |
+| Omada | `OMADA_URL`, `OMADA_CLIENT_ID`, `OMADA_CLIENT_SECRET` |
 | OPNsense | `OPNSENSE_HOST`, `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` |
 | pfSense | `PFSENSE_HOST`, `PFSENSE_API_KEY` (or its older name, `PFSENSE_API_SECRET`) |
 | vSphere | `VSPHERE_HOST`, `VSPHERE_USER`, `VSPHERE_PASS`, and optional `VSPHERE_TLS_VERIFY`, its own certificate check |

@@ -11,7 +11,7 @@ interface, and hypervisor uplink, with the detail behind each. It also writes a 
 snapshot that you can read when the network is down.
 
 It doesn't poll switches itself. LibreNMS does the SNMP polling, and Oxidized the config backup.
-patchbay reads both, and the APIs that say more than SNMP does: UniFi, OPNsense, pfSense, vSphere,
+patchbay reads both, and the APIs that say more than SNMP does: UniFi, Omada, OPNsense, pfSense, vSphere,
 and phpIPAM. It then correlates what they report.
 
 patchbay doesn't monitor workloads, collect logs, or read NetFlow. It never changes a network
@@ -80,7 +80,7 @@ decides, see [What kind of source it is](collectors.md#what-kind-of-source-it-is
 | Kind | Built in | Reports |
 |---|---|---|
 | `monitoring` | LibreNMS, Oxidized | devices, ports, LLDP and CDP neighbors, MAC tables, rates, and the VLANs in switch configs |
-| `controller` | UniFi | access points, switches, uplinks, rates, and wireless clients |
+| `controller` | UniFi, Omada | access points, switches, uplinks, rates, and wireless clients |
 | `firewall` | OPNsense, pfSense | interface addresses, gateways, leases, ARP, routes, and tunnels |
 | `hypervisor` | vSphere | hosts, VMs, their adapters and VLANs, and hints about the switch ports behind a NIC |
 | `ipam` | phpIPAM | documented networks and addresses |

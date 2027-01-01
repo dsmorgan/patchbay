@@ -36,6 +36,8 @@ PARTS: dict[str, dict[str, tuple[str, bool]]] = {
     "oxidized": {"user": ("User name (optional)", False), "password": ("Password (optional)", True)},
     "phpipam": {"token": ("API token, or app code", True)},
     "unifi": {"user": ("User name", False), "password": ("Password", True)},
+    "omada": {"client_id": ("Client ID", True),
+              "client_secret": ("Client secret", True)},
     "opnsense": {"key": ("API key", True), "secret": ("API secret", True)},
     "pfsense": {"key": ("API key", True)},
     "vsphere": {"user": ("User name", False), "password": ("Password", True)},
@@ -43,6 +45,7 @@ PARTS: dict[str, dict[str, tuple[str, bool]]] = {
 EXAMPLES = {
     "librenms": "https://librenms.example.net", "oxidized": "http://oxidized.example.net:8888",
     "phpipam": "https://ipam.example.net/api", "unifi": "https://unifi.example.net:8443",
+    "omada": "https://omada.example.net",
     "opnsense": "firewall.example.net", "pfsense": "firewall.example.net",
     "vsphere": "vcenter.example.net",
 }
@@ -55,18 +58,20 @@ HINTS = {
     "phpipam": "The address ends in /api. The app needs only read permission.",
     "unifi": "The Network application, on your own server or on a UniFi OS console or gateway. Use a "
              "local, view-only account without two-step sign-in.",
+    "omada": "An Open API application on the controller. Read permission is enough.",
     "opnsense": "Use the key of a user with only the privileges that patchbay reads with.",
     "pfsense": "Needs the pfSense REST API package.",
     "vsphere": "A vCenter or an ESXi host. A read-only account is enough.",
 }
 # the words of a hint that link to the docs, and where to
 HINT_LINKS = {
+    "omada": ("Open API application", "https://github.com/dsmorgan/patchbay/blob/main/docs/omada.md#connect-it"),
     "opnsense": ("the privileges that patchbay reads with",
                  "https://github.com/dsmorgan/patchbay/blob/main/docs/opnsense.md#privileges"),
     "pfsense": ("pfSense REST API package",
                 "https://github.com/dsmorgan/patchbay/blob/main/docs/pfsense.md#before-you-start"),
 }
-URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
+URLS = ("librenms", "oxidized", "phpipam", "unifi", "omada")  # the rest take a bare name
 SETUP_SOURCE = "unifi"     # the source that setup has a screen for (#687)
 OWN, DROP = "own.", "drop."      # a plugin's input, and the one that deletes a saved secret
 AGAIN = "Enter this again. patchbay doesn't send a saved one to a new address, or without " \
@@ -267,6 +272,14 @@ def read_source(name: str, typed: Any, old: Mapping[str, Any] | None,
         except ValueError:
             errors.setdefault("site", "Enter the site's ID, such as default, not its name.")
     _shared(text, old, entry, errors)
+    if name == "omada":
+        site = text.get("site", "").strip()
+        if site:
+            entry["site"] = site
+            try:
+                src.check_site_text(site)
+            except ValueError as e:
+                errors.setdefault("site", str(e))
     for part in PARTS[name]:
         if text.get(part, ""):
             try:
@@ -555,8 +568,12 @@ def _plain_error(name: str, text: str) -> str:
     code = re.search(r"(?:error|response) '(\d{3})\b", text)
     if not code:
         return "Select Test connection to see why."
+    try:
+        status = int(code[1])
+    except ValueError:
+        return "Select Test connection to see why."
     e = httpx.HTTPStatusError("", request=httpx.Request("GET", "http://source"),
-                              response=httpx.Response(int(code[1])))
+                              response=httpx.Response(status))
     return source_check.explain(name, e, SOURCES[name].title)
 
 

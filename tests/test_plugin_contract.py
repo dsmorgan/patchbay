@@ -459,7 +459,7 @@ def test_a_database_from_the_previous_release_works(conn, install):
     pdb.upsert_link(conn, a_device="a", a_interface="1", b_device="b", b_interface="1",
                     source="example-plc")
     ls = link_sources.read(conn)
-    assert ls.controller == ("unifi",) and ls.hint == ("vsphere-hint",) and ls.cable == ()
+    assert ls.controller == ("omada", "unifi") and ls.hint == ("vsphere-hint",) and ls.cable == ()
     assert ls.label("example-plc") == "example-plc"
     assert ls.for_map(conn)["MAP_LABELS"]["src-example-plc"] == "example-plc"
     pdb.init(conn)
@@ -514,7 +514,8 @@ def test_a_plugin_without_a_kind_is_other(install, conn):
     assert sources_at(conn, "sw1", "1/0/6") == {"example-other"}
     assert ls.label("example-other") == "example-other"
     assert "example-other" not in (*ls.stated, *ls.over_inferred_switch, *ls.by_trust)
-    assert dict(ls.for_map(conn)["MAP_COLORS"]) == {"vspherehint": "--r-hyp", "unifi": "--r-ap"}
+    assert dict(ls.for_map(conn)["MAP_COLORS"]) == {
+        "vspherehint": "--r-hyp", "omada": "--r-ap", "unifi": "--r-ap"}
 
 
 def test_a_plugin_without_a_kind_still_reports_port_groups(install, conn):
@@ -871,7 +872,8 @@ def test_built_in_collectors_declare_themselves():
     got = {n: (c.kind, c.title) for n, c in collectors.built_in_collectors().items()}
     assert got == {
         "librenms": ("monitoring", "LibreNMS"), "oxidized": ("monitoring", "Oxidized"),
-        "unifi": ("controller", "UniFi"), "opnsense": ("firewall", "OPNsense"),
+        "unifi": ("controller", "UniFi"), "omada": ("controller", "Omada"),
+        "opnsense": ("firewall", "OPNsense"),
         "pfsense": ("firewall", "pfSense"), "vsphere": ("hypervisor", "vSphere"),
         "phpipam": ("ipam", "phpIPAM")}
     assert set(got) == set(sources.SOURCES)
@@ -880,22 +882,24 @@ def test_built_in_collectors_declare_themselves():
 def test_the_link_sets_of_the_built_in_sources(conn):
     """Exactly the sets that were constants before kinds (#641)."""
     ls = link_sources.read(conn)
-    lldp, unifi, hint, declared = "lldp", "unifi", "vsphere-hint", "declared"
-    assert ls.discovery == (lldp, unifi)
-    assert ls.observed == (lldp, unifi, hint)
-    assert ls.stated == (lldp, unifi, declared)
-    assert ls.stated_or_remembered == (lldp, unifi, declared, "known-cable")
-    assert ls.over_uplink == (lldp, unifi, hint, declared)
-    assert ls.over_inferred_switch == (lldp, unifi, hint, declared, "fdb-uplink")
-    assert ls.by_trust == (lldp, unifi, declared, "known-cable", hint, "fdb-uplink",
+    lldp, omada, unifi, hint, declared = "lldp", "omada", "unifi", "vsphere-hint", "declared"
+    assert ls.discovery == (lldp, omada, unifi)
+    assert ls.observed == (lldp, omada, unifi, hint)
+    assert ls.stated == (lldp, omada, unifi, declared)
+    assert ls.stated_or_remembered == (lldp, omada, unifi, declared, "known-cable")
+    assert ls.over_uplink == (lldp, omada, unifi, hint, declared)
+    assert ls.over_inferred_switch == (lldp, omada, unifi, hint, declared, "fdb-uplink")
+    assert ls.by_trust == (lldp, omada, unifi, declared, "known-cable", hint, "fdb-uplink",
                            "fdb-inference", "fdb", "inference")
     assert ls.for_map(conn) == {
         "MAP_LABELS": {
-            "lldp": "LLDP/CDP", "unifi": "controller", "vspherehint": "hypervisor",
+            "lldp": "LLDP/CDP", "omada": "controller", "unifi": "controller",
+            "vspherehint": "hypervisor",
             "declared": "declared", "fdbuplink": "MAC table", "fdbinference": "MAC table",
             "fdbhost": "MAC table", "virtualized": "VM on host", "wan": "WAN",
             "tunnel": "tunnel", "oob": "out-of-band"},
-        "MAP_COLORS": [("vspherehint", "--r-hyp"), ("unifi", "--r-ap")],
+        "MAP_COLORS": [("vspherehint", "--r-hyp"), ("omada", "--r-ap"),
+                       ("unifi", "--r-ap")],
         "MAP_CABLE_TITLES": []}
 
 

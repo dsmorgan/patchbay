@@ -8,6 +8,10 @@ put.
 
 ## [Unreleased]
 
+### Added
+- **TP-Link Omada**: patchbay reads the switches and access points of an Omada SDN controller through its Open API: their ports, cables, clients, VLANs, and config history. Add it on **Settings > Sources** with the controller's address, and the client ID and secret of an Open API application. If the controller has several sites, enter the one to read. Gateways aren't read yet. See [Omada](docs/omada.md). (#605)
+- **TP-Link Omada**: an access point shows every Ethernet port the controller's port list returns, including downlinks with nothing plugged in, with their link state and speed. Wall plate models show all four ports. (#605)
+
 ## [0.90.1] — 2026-12-30
 
 Fixes and clearer pages, from testing the release candidate. There's nothing to do before or after the upgrade.

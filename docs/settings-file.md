@@ -223,7 +223,7 @@ wrong.
 
 | Name | Fields | More |
 |---|---|---|
-| `[[sources]]` | `source`, `address`, `app_id` (phpIPAM), optional `site` (UniFi) and `verify_certificate` | [Data sources](sources.md) |
+| `[[sources]]` | `source`, `address`, `app_id` (phpIPAM), optional `site` (UniFi, Omada) and `verify_certificate` | [Data sources](sources.md) |
 | `[[plugins]]` | `source`, optional `verify_certificate`, `settings`, and `secret_env` | [Plugins](#plugins) |
 | `[[devices]]` | `name`, `address` (an IP address), optional `snmp` (without it, the device isn't monitored), `polling = "paused"`, and `was` (earlier names) | [Devices](devices.md) |
 | `[[snmp_credentials]]` | `name`, `version`, optional `community_env`. For v3, the fields in the example above | [Devices](devices.md) |
@@ -240,8 +240,8 @@ wrong.
 | `[[patch_panels]]` | `name`, `size` (0 for automatic), `pattern` (a regular expression) | [Patch panels](declarations.md#set-up-patch-panels) |
 | `[[routed_order]]` | `network` | [Order on Routed](declarations.md#order-the-routed-map) |
 
-`source` is `"librenms"`, `"oxidized"`, `"phpipam"`, `"unifi"`, `"opnsense"`, `"pfsense"`, or
-`"vsphere"`. `verify_certificate` is `true`, `false`, or the path of a CA file in quotes.
+`source` is `"librenms"`, `"oxidized"`, `"phpipam"`, `"unifi"`, `"omada"`, `"opnsense"`,
+`"pfsense"`, or `"vsphere"`. `verify_certificate` is `true`, `false`, or the path of a CA file in quotes.
 
 For SNMP, `version` is `"v2c"` or `"v3"`, and `level` is `"authPriv"`, `"authNoPriv"`, or
 `"noAuthNoPriv"`. `auth_protocol` is `"MD5"`, `"SHA"`, `"SHA-224"`, `"SHA-256"`, `"SHA-384"`,

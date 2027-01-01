@@ -1,0 +1,13 @@
+{
+  "totalRows": 1,
+  "currentPage": 1,
+  "currentSize": 100,
+  "data": [
+    {
+      "localVlanId": 1,
+      "nativePorts": ["ETH2", "ETH3"],
+      "tagPorts": [],
+      "untagPorts": []
+    }
+  ]
+}

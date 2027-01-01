@@ -36,6 +36,7 @@ account or token.
 | Oxidized | `http://oxidized.example.net:8888` | None. Its API has no sign-in, so reach it only over a network that you trust. If a proxy asks for a login, enter that |
 | phpIPAM | `https://ipam.example.net/api` | An API app with **App permissions** set to **Read**, and **App security** set to **SSL with App code token** |
 | UniFi | `https://unifi.example.net:8443` | A local, view-only account. See [UniFi](unifi.md) |
+| Omada | `https://omada.example.net` | An Open API application with read permission. See [Omada](omada.md) |
 | OPNsense | `firewall.example.net` | A user with the privileges in [OPNsense](opnsense.md) |
 | pfSense | `firewall.example.net` | A key with the privileges in [pfSense](pfsense.md) |
 | vSphere (vCenter, or an ESXi host) | `vcenter.example.net` | A user with the **Read-only** role on the vCenter root object, with **Propagate to children** selected |

@@ -36,6 +36,8 @@ ENV = {
     "OXIDIZED_URL": f"http://ox:{TOKEN}@oxidized.example.net:8888",
     "IPAM_URL": "https://ipam.example.net/api", "IPAM_APP_ID": "app", "IPAM_TOKEN": TOKEN,
     "UNIFI_URL": "https://unifi.example.net:8443", "UNIFI_USER": "viewer", "UNIFI_PASS": TOKEN,
+    "OMADA_URL": "https://omada.example.net", "OMADA_CLIENT_ID": "client-id",
+    "OMADA_CLIENT_SECRET": TOKEN,
     "OPNSENSE_HOST": "fw1.example.net", "OPNSENSE_API_KEY": f"key-{TOKEN}",
     "OPNSENSE_API_SECRET": TOKEN, "PFSENSE_HOST": "fw2.example.net", "PFSENSE_API_KEY": TOKEN,
     "VSPHERE_HOST": "vcenter.example.net", "VSPHERE_USER": "viewer", "VSPHERE_PASS": TOKEN,
@@ -119,7 +121,7 @@ def test_the_database_takes_the_sources_over_once_and_keeps_them(path, clean_env
     start(path)
     assert load_settings().source_verify == before.source_verify
     assert all(vars(load_settings())[f] == vars(before)[f] for f in sources.FIELDS)
-    assert len(stored(path).doc["sources"]) == 7 == len(stored(path).credentials)
+    assert len(stored(path).doc["sources"]) == 8 == len(stored(path).credentials)
     assert {h["who"] for h in history(path)} == {"env file"}
     # from now on the env file's lines do nothing, whatever the gate says
     for later in (gate, {k: "" for k in gate}):
@@ -374,7 +376,7 @@ def test_a_source_in_use_that_cant_move_holds_the_rest_until_someone_decides(
     assert f"{var}: not imported" in body and TOKEN not in body
     assert 'data-do="start"' in body and '<select data-kinds' not in body
     assert go_on(client, sources.VARS[var]).status_code == 200
-    assert len(stored(opened).doc["sources"]) == 6
+    assert len(stored(opened).doc["sources"]) == 7
     body = settings_text(client)
     assert f"{var}: not imported" in body and TOKEN not in body and "<select data-kinds" in body
 
@@ -647,6 +649,19 @@ def test_phpipams_app_id_is_part_of_its_address(opened, client):
     assert post(client, "phpipam", app_id="../../x", token=TOKEN).status_code == 400
 
 
+def test_omadas_site_lives_on_the_source_without_exposing_its_credential(opened, client):
+    start(opened)
+    r = post(client, "omada", address="https://omada.example.net",
+             client_id="cid", client_secret=TOKEN, site="Branch")
+    assert r.status_code == 200, r.text
+    assert load_settings().omada_site == "Branch"
+    assert shown(client)["omada"]["inputs"]["site"] == "Branch"
+    # a site is not where the credential goes: changing it keeps the saved secret
+    assert post(client, "omada", site="Default").status_code == 200
+    assert load_settings().omada_site == "Default"
+    assert load_settings().omada_client_secret == TOKEN
+
+
 def test_oxidized_keeps_its_login_out_of_the_address(opened, client):
     start(opened)
     r = post(client, "oxidized", address=f"http://ox:{TOKEN}@ox.example.net:8888")
@@ -802,6 +817,8 @@ def test_every_source_can_be_set_up_on_the_page(opened, client):
         "oxidized": {"address": "http://oxidized.example.net:8888", "user": "ox", "password": TOKEN},
         "phpipam": {"address": ENV["IPAM_URL"], "app_id": "app", "token": TOKEN},
         "unifi": {"address": ENV["UNIFI_URL"], "user": "viewer", "password": TOKEN},
+        "omada": {"address": ENV["OMADA_URL"], "client_id": "client-id",
+                  "client_secret": TOKEN},
         "opnsense": {"address": ENV["OPNSENSE_HOST"], "key": f"key-{TOKEN}", "secret": TOKEN},
         "pfsense": {"address": ENV["PFSENSE_HOST"], "key": TOKEN},
         "vsphere": {"address": ENV["VSPHERE_HOST"], "user": "viewer", "password": TOKEN},
@@ -1120,6 +1137,7 @@ def test_a_files_sources_wait_while_the_env_file_owns_them(path, client, clean_e
     (f'source = "librenms"\naddress = "https://h?t={TOKEN}"', "?"),
     (f'source = "librenms"\naddress = "https://h"\ntoken = "{TOKEN}"', "unknown field, 'token'"),
     ('source = "librenms"\naddress = "https://h"\napp_id = "x"', "only phpipam"),
+    ('source = "librenms"\naddress = "https://h"\nsite = "x"', "only unifi or omada"),
     ('source = "librenms"\naddress = "https://h"\nverify_certificate = 1', "true, false"),
 ])
 def test_a_file_cant_bring_in_a_credential(text, says):
@@ -1146,7 +1164,9 @@ class Stub:
                 for k, v in {"Content-Type": "application/json", **stub.headers}.items():
                     self.send_header(k, v)
                 self.end_headers()
-                body = stub.body if isinstance(stub.body, str) else json.dumps(stub.body)
+                source = (stub.body(self.path, self.command)
+                          if callable(stub.body) else stub.body)
+                body = source if isinstance(source, str) else json.dumps(source)
                 try:
                     for _ in range(stub.slow):      # trickles, never silent for long
                         self.wfile.write(b" ")
@@ -1173,12 +1193,26 @@ def stub():
     s.server.server_close()
 
 
+def _omada_probe_body(path, method):
+    if path.startswith("/api/info"):
+        return {"errorCode": 0, "result": {"omadacId": "oma1"}}
+    if path.startswith("/openapi/authorize/token"):
+        return {"errorCode": 0, "result": {"accessToken": "token"}}
+    if path.startswith("/openapi/v1/oma1/sites"):
+        return {"errorCode": 0, "result": {
+            "data": [{"siteId": "s1", "name": "Default"}], "totalRows": 1}}
+    return {"errorCode": 0, "result": {}}
+
+
 GOOD = {
     "librenms": ({"token": TOKEN}, {"devices": []}, ["GET /api/v0/devices"]),
     "oxidized": ({"user": "u", "password": TOKEN}, [], ["GET /nodes.json"]),
     "phpipam": ({"app_id": "app", "token": TOKEN}, {"success": True}, ["GET /app/subnets/"]),
     "unifi": ({"user": "u", "password": TOKEN}, {"data": []},
               ["GET /api/login", "POST /api/login", "GET /api/s/default/stat/device"]),
+    "omada": ({"client_id": "id", "client_secret": TOKEN}, _omada_probe_body,
+              ["GET /api/info", "POST /openapi/authorize/token?grant_type=client_credentials",
+               "GET /openapi/v1/oma1/sites?page=1&pageSize=100"]),
     "opnsense": ({"key": "k", "secret": TOKEN}, [], ["GET /api/interfaces/overview/export"]),
     "pfsense": ({"key": TOKEN}, {"data": {}}, ["GET /api/v2/status/interfaces"]),
 }

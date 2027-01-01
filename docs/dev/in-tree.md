@@ -55,7 +55,9 @@ First consider a plugin, which needs no change here. A built-in collector follow
 1. A module in `src/patchbay/collectors/` with `name`, `kind`, `title`, `configured()`, and
    `collect()`, which calls `register()` at import. Add it to the import in `built_in_collectors`.
 1. Its title, address, and credential in `SOURCES` (`sources.py`), and the fields in
-   `config.Settings`. Add no environment variable ([ADR-0005](../adr/0005-settings.md)).
+   `config.Settings`. Its address and credential also get variables, because an
+   install without sign-in reads its sources from the env file. Add no other environment variable
+   ([ADR-0005](../adr/0005-settings.md)).
 1. Its inputs in `source_view.py`, and its **Test connection** read in `source_check.py`.
 1. Every path that it may request, on the list in `tests/test_read_only.py`.
 1. A sanitized fixture and tests: see [Test a collector](plugin-testing.md).
