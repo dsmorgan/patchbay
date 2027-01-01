@@ -208,7 +208,7 @@ class Address(BaseModel):
                                   "for the shown address when no source lists it")
 
 
-ADDRESSES = ("Every IPv4 and IPv6 address that a source reports for its MACs, "
+ADDRESSES = (f"Every IPv4 and IPv6 address that a source reports for its MACs, "
              "IPv4 first: the one shown and any others, such as a VM's other "
              "addresses from its guest tools, a wireless client's IPv6 "
              "addresses from the controller, and the firewall's ARP, NDP, and "
