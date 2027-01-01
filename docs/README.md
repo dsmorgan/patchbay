@@ -8,6 +8,7 @@ New here? [Install patchbay](install.md), and then [finish the setup](setup.md).
 - [Finish the setup](setup.md): your first devices, with switches or a UniFi controller.
 - [Use your own LibreNMS and Oxidized](own-engines.md), or move from them to the stack's.
 - [Run patchbay with Podman](podman.md): install, change, upgrade, and remove it.
+- [Run patchbay on a Synology NAS](synology.md): the folder, and restarts after a DSM update.
 - [The stack file](stack.md): the services, `.env`, the env file, your own changes, and removal.
 - [Files, volumes, and permissions](files.md): copy files in and out, and use a folder on the host.
 

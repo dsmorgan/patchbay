@@ -129,12 +129,15 @@ def test_the_files_leave_sign_in_and_paths_to_the_image(name):
 
 # --- the layout, as Compose reads it -----------------------------------------------------
 
-def _compose_json(path: Path, tmp_path: Path, profile: str | None = None) -> dict:
+def _compose_json(path: Path, tmp_path: Path, profile: str | None = None,
+                  override: Path | None = None) -> dict:
     if not shutil.which("docker"):
         pytest.skip("docker isn't installed")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     shutil.copy(path, scratch / "compose.yaml")
+    if override:
+        shutil.copy(override, scratch / "compose.override.yaml")
     env = {k: v for k, v in os.environ.items()
            if k in ("PATH", "HOME", "DOCKER_CONFIG", "DOCKER_HOST", "XDG_RUNTIME_DIR")}
     try:
@@ -163,6 +166,16 @@ def app(tmp_path_factory):
 @pytest.fixture(scope="module")
 def debug(tmp_path_factory):
     return _compose_json(FULL, tmp_path_factory.mktemp("debug"), profile="debug")
+
+
+def test_the_synology_override_restarts_every_service(full, tmp_path):
+    """It names each service that the stack file restarts, and no other (#830)."""
+    merged = _compose_json(FULL, tmp_path,
+                           override=ROOT / "stack" / "compose.override.synology.yaml")
+    assert set(merged["services"]) == set(full["services"])
+    for name, service in full["services"].items():
+        want = "always" if service["restart"] == "unless-stopped" else service["restart"]
+        assert merged["services"][name] == {**service, "restart": want}, name
 
 
 def _mounts(service: dict) -> dict[str, tuple[str, bool]]:
