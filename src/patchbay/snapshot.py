@@ -415,7 +415,7 @@ def generate(settings: Settings) -> str:
             "SELECT * FROM endpoints ORDER BY hostname IS NULL, hostname, mac")]
         # every address of each endpoint and guest, as /clients and /guests
         # list them (#579)
-        book = addresses.Book(conn)
+        book = addresses.Book(conn, settings.address_scopes)
         for e in endpoints:
             e["addrs"] = book.for_mac(e["mac"], e["ip"], e["source"])
         guest_addrs = {d["name"]: book.for_device(d["name"], d["mgmt_ip"], d["source"])

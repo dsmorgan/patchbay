@@ -188,11 +188,11 @@ class Address(BaseModel):
     family: Literal["IPv4", "IPv6"]
     scope: Literal["ipv4-private", "ipv4-shared", "ipv4-public",
                    "ipv6-ula", "ipv6-global"] = Field(
-        description="What kind of address it is: IPv4 private (RFC 1918), "
-                    "shared (100.64.0.0/10, carrier-grade NAT and some "
-                    "VPNs), or public; IPv6 unique local (fc00::/7) or "
-                    "global. Read from the address alone: it doesn't say "
-                    "whether the address can be reached")
+        description="The address scope: IPv4 private (RFC 1918), shared "
+                    "(100.64.0.0/10, carrier-grade NAT and some VPNs), or "
+                    "public; IPv6 unique local (RFC 4193), or global (RFC 4291). "
+                    "The Settings address scopes filters choose which scopes "
+                    "are listed or judged")
     sources: list[str] = Field(
         description="Who reports it, each as source and kind: vsphere guest "
                     "(the VM's guest tools), unifi client, opnsense ndp, "
@@ -208,14 +208,16 @@ class Address(BaseModel):
                                   "for the shown address when no source lists it")
 
 
-ADDRESSES = ("Every IPv4 and IPv6 address that a source reports for its MACs, "
+ADDRESSES = (f"Every IPv4 and IPv6 address that a source reports for its MACs, "
              "IPv4 first: the one shown and any others, such as a VM's other "
              "addresses from its guest tools, a wireless client's IPv6 "
              "addresses from the controller, and the firewall's ARP, NDP, and "
              "DHCP rows. A sighted or leased address is listed under the MAC "
              "that holds it as drift judges. Listed, never judged: drift and "
-             "placement don't read the others. Link-local addresses are left "
-             f"out; at most {find_mod.FIND_LIMIT}, and truncated says when a list stopped")
+             "placement don't read the others. Loopback, unspecified, "
+             "multicast, and link-local addresses are left out; Scopes "
+             "follow the address scope settings; at most {find_mod.FIND_LIMIT}, "
+             "and truncated says when a list stopped")
 ADDRESSES_FIND = (ADDRESSES + ". Only the first endpoint entry of a MAC carries "
                   "its list; the MAC's other entries have an empty one")
 
@@ -844,12 +846,14 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
                  "truncated": False}
     with _read_only(settings) as conn:
         page = device_view.device_page(conn, name, settings.capacities,
-                                       show_all=show_all)
+                                       show_all=show_all,
+                                       address_scopes=settings.address_scopes)
         if page is None:
             canonical = device_view.alias_target(conn, name)
             if canonical:
                 page = device_view.device_page(conn, canonical, settings.capacities,
-                                               show_all=show_all)
+                                               show_all=show_all,
+                                               address_scopes=settings.address_scopes)
         if page is not None and port is not None:
             # a named port's error and discard history, read while the
             # connection is open

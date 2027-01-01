@@ -97,3 +97,28 @@ by it. The default is UTC. To change it:
 With Podman, put `TZ` in `~/.config/patchbay/.env`: see [Podman](podman.md).
 
 Exports, backup file names, and MCP answers always use UTC.
+
+## Address scopes
+
+Every address in the address lists has a scope:
+
+| Scope id | Shown as | Range and reference |
+|---|---|---|
+| `ipv4-private` | IPv4 private | RFC 1918: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 ([RFC 1918](https://www.rfc-editor.org/rfc/rfc1918)) |
+| `ipv4-shared` | IPv4 shared | 100.64.0.0/10, carrier-grade NAT and some overlay networks ([RFC 6598](https://www.rfc-editor.org/rfc/rfc6598)) |
+| `ipv4-public` | IPv4 public | other listed IPv4 unicast; special-purpose ranges per the [IANA IPv4 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml) |
+| `ipv6-ula` | IPv6 unique local | fc00::/7 ([RFC 4193](https://www.rfc-editor.org/rfc/rfc4193)) |
+| `ipv6-global` | IPv6 global | other listed IPv6 unicast; special-purpose ranges per the [IANA IPv6 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml) |
+
+Loopback, unspecified, multicast, and link-local addresses are not listed.
+
+Two global settings on the **Addresses** tab choose the filters for every source
+and surface:
+
+- **Show address scopes** (`address_scopes`): which scopes appear on device,
+  client, and guest pages, search, snapshots, and MCP. All are on by default.
+- **Judge these address scopes in drift** (`address_drift_scopes`): which scopes
+  count in drift and address holders. All are judged by default.
+
+The address popover groups addresses by scope and shows a count for each group;
+the show filter applies before counting.

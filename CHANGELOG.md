@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Changed
+- Two new settings on **Settings > Addresses**, `address_scopes` and `address_drift_scopes`, choose which address scopes the pages, search, snapshots, and MCP show, and which scopes drift judges. Link-local addresses are not listed. (#772)
+
 ## [0.90.1] — 2026-12-30
 
 Fixes and clearer pages, from testing the release candidate. There's nothing to do before or after the upgrade.

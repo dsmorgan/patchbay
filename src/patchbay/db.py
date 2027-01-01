@@ -2463,10 +2463,10 @@ def save_sightings(conn: sqlite3.Connection, *, source: str, kind: str,
 # nic_addresses kinds (#579): how the source knows the address
 ADDRESS_KINDS = ("guest", "client", "ndp", "lease")
 
-
 # The scope of each listed address: RFC 1918 (private), RFC 6598 (shared:
 # carrier-grade NAT, and overlay networks that borrow it), RFC 4193 (unique
-# local); every other address is public or global. The lists group in this order.
+# local), and RFC 4291 global unicast. The lists group in this order. Link-local
+# addresses are never listed, because nearly every IPv6 interface has one.
 ADDRESS_SCOPES: dict[str, str] = {
     "ipv4-private": "IPv4 private",
     "ipv4-shared": "IPv4 shared",
@@ -2474,15 +2474,27 @@ ADDRESS_SCOPES: dict[str, str] = {
     "ipv6-ula": "IPv6 unique local",
     "ipv6-global": "IPv6 global",
 }
+ADDRESS_SCOPE_IDS = tuple(ADDRESS_SCOPES)
+ADDRESS_SCOPE_LABELS: dict[str, str] = dict(ADDRESS_SCOPES)
+DEFAULT_DRIFT_SCOPES = tuple(ADDRESS_SCOPE_IDS)
 _SCOPE_NETS = tuple((ipaddress.ip_network(net), scope) for net, scope in (
     ("10.0.0.0/8", "ipv4-private"), ("172.16.0.0/12", "ipv4-private"),
     ("192.168.0.0/16", "ipv4-private"), ("100.64.0.0/10", "ipv4-shared"),
     ("fc00::/7", "ipv6-ula")))
 
 
+def _parsed_address(raw: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    text = str(raw or "").strip().split("/", 1)[0].split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
 def address_scope(raw: Any) -> str | None:
-    """The ADDRESS_SCOPES key of an address; None for one that the lists
-    leave out (`shown_address`)."""
+    """The address scope id for an address, or None when it isn't one that
+    the lists consider (invalid, link-local, loopback, unspecified, or
+    multicast)."""
     ip = shown_address(raw)
     if ip is None:
         return None
@@ -2494,15 +2506,12 @@ def address_scope(raw: Any) -> str | None:
 def shown_address(raw: Any) -> str | None:
     """An address worth listing, in its compressed form without a prefix
     or an IPv6 zone; None for one that doesn't parse, or that names no
-    host: link-local (fe80::/10, 169.254.0.0/16), loopback, unspecified,
-    or multicast. A link-local address is on every IPv6 interface and
-    reaches nothing beyond its link, so the lists leave them out."""
-    text = str(raw or "").strip().split("/", 1)[0].split("%", 1)[0]
-    try:
-        a = ipaddress.ip_address(text)
-    except ValueError:
-        return None
-    if a.is_link_local or a.is_loopback or a.is_unspecified or a.is_multicast:
+    host: link-local (fe80::/10, 169.254.0.0/16), loopback, unspecified, or
+    multicast. A link-local address reaches nothing beyond its link, and
+    is on every IPv6 interface, so the lists leave them out."""
+    a = _parsed_address(raw)
+    if (a is None or a.is_link_local or a.is_loopback or a.is_unspecified
+            or a.is_multicast):
         return None
     return str(a)
 
