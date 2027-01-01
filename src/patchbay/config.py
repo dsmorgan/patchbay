@@ -137,6 +137,11 @@ class Settings:
     # Site-provided identity aliases, e.g. a chassis serial no source maps:
     # PATCHBAY_ALIASES="ABC123456=core1,oldname=newname"
     aliases: dict[str, str]
+    # aliases whose entries say authoritative: merge/retire the aliased device
+    authoritative_aliases: frozenset[str] = field(default_factory=frozenset, kw_only=True)
+    # devices whose ports endpoints pass through while an authoritative cable
+    # moves them on to a device with free ports
+    pass_through: frozenset[str] = field(default_factory=frozenset, kw_only=True)
     # each renamed device's earlier names, by its name now (#747)
     former_names: dict[str, tuple[str, ...]] = field(default_factory=dict, kw_only=True)
     # Declared unmanaged switches (ports the operator knows feed one), shown
@@ -147,6 +152,9 @@ class Settings:
     # Operator-declared cabling facts that no protocol reveals:
     # PATCHBAY_LINKS="edge1:ethernet1/2/2=vmhost2:vmnic3"
     links: list[tuple[str, str, str, str]]
+    # cables whose entries say authoritative: they win over live conflicts
+    authoritative_links: frozenset[tuple[str, str, str, str]] = field(
+        default_factory=frozenset, kw_only=True)
     # Routed-view rail order override (ADR-0002): named networks (VLAN id or
     # name) pin to the left in the declared order; the rest keep the computed
     # order. PATCHBAY_ROUTED_ORDER="mgmt,20,servers"
@@ -404,20 +412,30 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
 
     rows = {name: doc.get(name, []) for name in (
         "aliases", "cables", "unmanaged_switches", "components", "vlan_filters",
-        "capacities", "patch_panels", "internet", "routed_order")}
+        "capacities", "patch_panels", "internet", "routed_order", "device_traversal")}
     landed = [e for e in rows["internet"] if "port" in e]
     # a provider needs somewhere to land; with no ports declared the cloud
     # hangs off the firewall, and only one of them can
     providers = list(dict.fromkeys(
         e["provider"] for e in landed or rows["internet"][:1])) or ["internet"]
+    def cable(e: dict[str, Any]) -> tuple[str, str, str, str]:
+        from_dev, from_iface = port(e["from"])
+        to_dev, to_iface = port(e["to"]) if ":" in e["to"] else (e["to"], "?")
+        return from_dev, from_iface, to_dev, to_iface
+
     return dict(
         aliases={e["name"]: e["device"] for e in rows["aliases"]},
+        authoritative_aliases=frozenset(
+            e["name"] for e in rows["aliases"] if e.get("authoritative")),
+        pass_through=frozenset(
+            e["device"] for e in rows["device_traversal"] if e.get("pass_through")),
         former_names={d["name"]: tuple(d["was"]) for d in doc.get("devices", ()) if d.get("was")},
         unmanaged=[(e.get("name"), *port(e["port"])) for e in rows["unmanaged_switches"]],
         # the far side may be just a name: a host whose own port is
         # unknowable or uninteresting
-        links=[(*port(e["from"]), *(port(e["to"]) if ":" in e["to"] else (e["to"], "?")))
-               for e in rows["cables"]],
+        links=[cable(e) for e in rows["cables"]],
+        authoritative_links=frozenset(
+            cable(e) for e in rows["cables"] if e.get("authoritative")),
         related=[(e["component"], e["part_of"]) for e in rows["components"]],
         routed_order=tuple(e["network"] for e in rows["routed_order"]),
         vlan_filters={port(e["port"]): {v for t in e["vlans"]

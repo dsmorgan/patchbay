@@ -10,8 +10,10 @@
   {% call box("⚠ Cables that disagree with the network", "conflicts") %}
     <ul>{% for c in conflicts %}<li>{{ c | replace("on Settings", "below") }}</li>{% endfor %}</ul>
     <p>A port carries one cable. If a device reports a different cable on the port, patchbay
-    shows that one instead of yours. If only a port description disagrees, patchbay keeps your
-    cable, because a description goes out of date as easily as an entry here.</p>
+    normally shows that one instead of yours; an entry marked <strong>Authoritative</strong>
+    keeps your cable and hides the conflicting report, with this warning. If only a port
+    description disagrees, patchbay keeps your cable, because a description goes out of date
+    as easily as an entry here.</p>
   {% endcall %}
   {% endif %}
   </div>

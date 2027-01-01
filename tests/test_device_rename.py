@@ -640,6 +640,9 @@ def test_a_leftover_entry_for_the_new_name_gives_way(engine, conn, tmp_path, cle
     change(lambda d: {
         **d, "device_roles": [{"device": OLD, "role": "router"}, {"device": "ZED", "role": "ap"},
                               {"device": "gone", "role": "ap"}],
+        "device_traversal": [{"device": OLD, "pass_through": True},
+                              {"device": "ZED", "pass_through": True},
+                              {"device": "gone", "pass_through": True}],
         "vlan_filters": [{"port": f"{n}:1", "vlans": [v]} for n, v in both],
         "capacities": [{"port": f"{n}:1", "capacity": f"{v}G"} for n, v in both]
         + [{"port": "zed:9", "capacity": "5G"}],
@@ -652,7 +655,9 @@ def test_a_leftover_entry_for_the_new_name_gives_way(engine, conn, tmp_path, cle
     rename(conn, new="zed")
     doc = stored().doc
     assert {k: doc[k] for k in device_rename.NAMED} == {
-        "device_roles": [{"device": "zed", "role": "router"}, {"device": "gone", "role": "ap"}],
+            "device_roles": [{"device": "zed", "role": "router"}, {"device": "gone", "role": "ap"}],
+            "device_traversal": [{"device": "zed", "pass_through": True},
+                                  {"device": "gone", "pass_through": True}],
         "vlan_filters": [{"port": "zed:1", "vlans": [1]}],
         "capacities": [{"port": "zed:1", "capacity": "1G"}, {"port": "zed:9", "capacity": "5G"}],
         "unmanaged_switches": [{"port": "zed:2", "name": "desk1"}],
@@ -674,6 +679,7 @@ def test_the_devices_own_entries_all_stay(engine, conn, tmp_path, clean_env, lef
         every = list(enumerate(names))
         return {
             "device_roles": [{"device": n, "role": store.DEVICE_ROLES[i]} for i, n in every],
+            "device_traversal": [{"device": n, "pass_through": True} for i, n in every],
             "vlan_filters": [{"port": f"{n}:1", "vlans": [i + 1]} for i, n in every],
             "capacities": [{"port": f"{n}:1", "capacity": f"{i + 1}G"} for i, n in every],
             "unmanaged_switches": [{"port": f"{n}:2", "name": f"desk{i}{x}"}

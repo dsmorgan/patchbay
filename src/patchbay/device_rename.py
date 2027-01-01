@@ -299,13 +299,14 @@ def _also_called(conn: sqlite3.Connection, hostname: str, record: str) -> None:
 NAMED = {"cables": ("from", "to"), "unmanaged_switches": ("port",),
          "components": ("component", "part_of"), "vlan_filters": ("port",),
          "capacities": ("port",), "internet": ("port",), "device_roles": ("device",),
-         "aliases": ("device",)}
+         "device_traversal": ("device",), "aliases": ("device",)}
 
 
 # ... and what an entry is about, where a leftover one for the new name would
 # compete with the renamed device's own
 ONE_FOR = {"unmanaged_switches": "port", "components": "component", "vlan_filters": "port",
-           "capacities": "port", "internet": "port", "device_roles": "device"}
+           "capacities": "port", "internet": "port", "device_roles": "device",
+           "device_traversal": "device"}
 
 
 def _declared(doc: dict[str, Any], old: str, new: str) -> dict[str, Any]:

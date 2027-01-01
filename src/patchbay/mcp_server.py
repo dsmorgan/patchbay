@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import httpx
+import networkx as nx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
@@ -31,11 +32,13 @@ from pydantic import Field, field_validator
 
 from . import __version__, alert_view, alerting, attention, config_backup, config_view, db, device_view, release
 from . import find as find_mod
+from . import graph as graph_mod
 from . import routed as routed_mod
 from . import readonly
 from .config import environment, load_settings
 from .find import iso_utc
 from .place import unmanaged_label
+from .ports import natural
 
 log = logging.getLogger(__name__)
 
@@ -757,6 +760,9 @@ class DeviceDetail(BaseModel):
         description="Endpoints tied to no port: wireless clients by SSID, and "
                     "MAC-only rows")
     counts: DeviceCounts = Field(description="Each list's full length")
+    cable_warnings: list[str] = Field(default_factory=list,
+                                      description="Authoritative cable declarations that "
+                                      "hide a conflicting live report at this device")
     truncated: bool = Field(description="A list stopped at its limit")
 
 
@@ -841,7 +847,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
                  "links": [], "tunnels": [], "guests": [], "endpoints_other": [],
                  "counts": DeviceCounts(ports=0, links=0, tunnels=0, guests=0,
                                         endpoints_other=0),
-                 "truncated": False}
+                 "cable_warnings": [], "truncated": False}
     with _read_only(settings) as conn:
         page = device_view.device_page(conn, name, settings.capacities,
                                        show_all=show_all)
@@ -880,6 +886,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
                   else max(0, int(db.now() - page["booted_at"]))),
         source=d["source"])
     out["hidden_ports"] = page["hidden"]
+    out["cable_warnings"] = page.get("cable_warnings", [])
 
     ports = page["ports"] + page["vnic_ports"] + page["kernel_ports"]
     if port is not None:
@@ -1191,6 +1198,140 @@ class Links(BaseModel):
     total: int = Field(description="Edges matching the call, before the limit")
     links: list[TopologyLink]
     truncated: bool = Field(description=f"The list stopped at {LINKS_LIMIT} edges")
+
+
+GRAPH_NODE_LIMIT = 200
+GRAPH_EDGE_LIMIT = 500
+GRAPH_DEPTH_MAX = 5
+
+
+class GraphNode(BaseModel):
+    name: str
+    type: str = Field(description="Node type from the map: switch, router, "
+                      "firewall, hypervisor, ap, unmanaged-switch, host, "
+                      "neighbor, tunnel, or cloud")
+    label: str | None = None
+    status: str | None = None
+    parent: str | None = None
+    mgmt_ip: str | None = None
+
+
+class GraphEdge(BaseModel):
+    a_device: str
+    b_device: str
+    a_interface: str = ""
+    b_interface: str = ""
+    evidence: str = ""
+
+
+class GraphResult(BaseModel):
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+    path: list[str] | None = Field(
+        default=None, description="Shortest path from source to target, when both are given")
+    path_found: bool | None = Field(
+        default=None, description="Whether a path exists; null when no path was asked for")
+    total_nodes: int = Field(description="Nodes selected before the limit")
+    total_edges: int = Field(description="Edges selected before the limit")
+    truncated: bool = Field(description="Nodes or edges stopped at their limit")
+
+
+def _graph_type_matches(node_type: str, wanted: str) -> bool:
+    if wanted == "device":
+        return node_type in {"switch", "router", "firewall", "ap", "hypervisor",
+                             "unmanaged-switch"}
+    return node_type == wanted
+
+
+def graph(node_types: Annotated[list[str] | None, Field(
+            description="Only nodes of these types, such as switch, router, host, "
+                        "or device")] = None,
+          source: Annotated[str | None, Field(
+              description="Start node for a shortest-path query; give with target")] = None,
+          target: Annotated[str | None, Field(
+              description="End node for a shortest-path query; give with source")] = None,
+          around: Annotated[str | None, Field(
+              description="Focus node: return it and its neighbors up to depth")] = None,
+          depth: Annotated[int, Field(ge=0, le=GRAPH_DEPTH_MAX,
+                                      description="Hops around `around`")] = 1,
+          include_adjacent: Annotated[bool, Field(
+              description="With source/target, also include one-hop neighbors of path nodes")]
+          = False) -> GraphResult:
+    """The physical topology graph: nodes (devices, hosts, neighbors, tunnels,
+    clouds) and cables as edges, with optional type filter, shortest path from
+    source to target, or a neighborhood around one node. Use `links` for map
+    edges only; this tool also answers graph questions."""
+    if (source is None) != (target is None):
+        raise ToolError("Give both source and target for a path query.")
+    if source is not None and (not source.strip() or not (target or "").strip()):
+        raise ToolError("source and target must name nodes.")
+    settings = load_settings()
+    with _read_only(settings) as conn:
+        graph_obj = graph_mod.build(conn, settings, peaks=False)
+    allowed = set(node_types) if node_types else None
+    if allowed:
+        keep = {n for n, data in graph_obj.nodes(data=True)
+                if any(_graph_type_matches(data.get("type", ""), t) for t in allowed)}
+        sub = graph_obj.subgraph(keep).copy()
+    else:
+        sub = graph_obj
+    selected: set[str]
+    path: list[str] | None = None
+    path_found: bool | None = None
+    if source is not None:
+        path_found = source in sub and target in sub
+        if path_found:
+            try:
+                path = [str(n) for n in nx.shortest_path(sub, source, target)]
+            except nx.NetworkXNoPath:
+                path_found = False
+                path = None
+        if path is None:
+            selected = set()
+        else:
+            selected = set(path)
+            if include_adjacent:
+                selected |= {n for p in path for n in sub.neighbors(p)}
+    elif around is not None:
+        if around in sub:
+            lengths = nx.single_source_shortest_path_length(sub, around, cutoff=depth)
+            selected = set(lengths)
+        else:
+            selected = set()
+    else:
+        selected = set(sub.nodes)
+    total_nodes = len(selected)
+    ordered_nodes = sorted(selected, key=natural)
+    kept_nodes = ordered_nodes[:GRAPH_NODE_LIMIT]
+    kept_set = set(kept_nodes)
+    node_models = [GraphNode(
+        name=n,
+        type=sub.nodes[n].get("type") or "unknown",
+        label=_bounded(sub.nodes[n].get("label")),
+        status=sub.nodes[n].get("status"),
+        parent=sub.nodes[n].get("parent"),
+        mgmt_ip=sub.nodes[n].get("mgmt_ip"),
+    ) for n in kept_nodes]
+    edge_rows = []
+    for a, b, data in sub.edges(data=True):
+        if a in kept_set and b in kept_set:
+            edge_rows.append(data)
+    edge_rows.sort(key=lambda d: (natural(d.get("a_device", "")),
+                                  natural(d.get("b_device", "")),
+                                  natural(d.get("a_interface", "")),
+                                  natural(d.get("b_interface", "")),
+                                  d.get("evidence", "")))
+    total_edges = len(edge_rows)
+    kept_edges = edge_rows[:GRAPH_EDGE_LIMIT]
+    edge_models = [GraphEdge(
+        a_device=d.get("a_device", ""), b_device=d.get("b_device", ""),
+        a_interface=d.get("a_interface", "") or "",
+        b_interface=d.get("b_interface", "") or "",
+        evidence=d.get("evidence", "") or "") for d in kept_edges]
+    return GraphResult(
+        nodes=node_models, edges=edge_models, path=path, path_found=path_found,
+        total_nodes=total_nodes, total_edges=total_edges,
+        truncated=(len(kept_nodes) < total_nodes or len(kept_edges) < total_edges))
 
 
 def links(slow_only: bool = False, hosts: bool = False) -> Links:
@@ -2180,7 +2321,7 @@ config_diff.__doc__ = config_diff.__doc__.format(
     lines=DIFF_LINE_LIMIT, chars=DIFF_LINE_CHARS, min_lines=DIFF_MIN_FILE_LINES)
 
 
-TOOLS = (freshness, find, alerts, device, spare_ports, links, drift, routed,
+TOOLS = (freshness, find, alerts, device, spare_ports, links, graph, drift, routed,
          config_changes)
 # the one tool that returns config text: registered only with
 # PATCHBAY_MCP_CONFIG_DIFFS=on, so an assistant never plans around a tool

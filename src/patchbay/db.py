@@ -146,6 +146,20 @@ CREATE TABLE IF NOT EXISTS passthrough_hosts (
     switch TEXT NOT NULL,
     port TEXT NOT NULL
 );
+-- what an authoritative cable moved through a chain of devices (#760):
+-- the MAC, where it was seen, the declared authoritative link that moved
+-- it, and the free port it stopped at.
+CREATE TABLE IF NOT EXISTS authoritative_hosts (
+    mac TEXT PRIMARY KEY,
+    device TEXT NOT NULL,
+    interface TEXT NOT NULL,
+    source_device TEXT NOT NULL,
+    source_interface TEXT NOT NULL,
+    auth_a_device TEXT NOT NULL,
+    auth_a_interface TEXT NOT NULL,
+    auth_b_device TEXT NOT NULL,
+    auth_b_interface TEXT NOT NULL
+);
 -- what each port heard over LLDP or CDP (passed_on.py, #678): links has no
 -- protocol. via is normalize's: the switch on this port that a neighbor that
 -- nothing monitors is behind, or NULL

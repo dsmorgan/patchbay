@@ -36,7 +36,10 @@
 <fieldset class="f">
   <legend>{{ f.label }}</legend>
   <div class="ins">
-  {% if kind in ("Port", "FarEnd") %}
+  {% if kind == "Flag" %}
+    <label class="check"><input type="checkbox" data-f="{{ name }}" aria-describedby="i-{{ scope }}-{{ name }}-e"> I know better than what's reported</label>
+    <span class="err" id="i-{{ scope }}-{{ name }}-e" data-err="{{ name }}"></span>
+  {% elif kind in ("Port", "FarEnd") %}
     {{ entry(scope, name ~ ".device", "Device or name", "names", own=own_name) if kind == "FarEnd"
        else entry(scope, name ~ ".device", "Device", "devices", own=own_name) }}
     {{ entry(scope, name ~ ".port", "Port", "ports") }}

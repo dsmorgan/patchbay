@@ -28,6 +28,12 @@
   {% if booted_at %}<div class="sub" title="booted {{ booted_at | stamp }}">up since {{ booted_at | stamp }} · {{ booted_at | ago }}</div>{% endif %}
   <div class="sub mono">{{ ui.guest_ip(d, addrs, '') }}{% if d.parent %} · on {{ d.parent }}{% endif %}</div>
 </div>
+{% if cable_warnings %}
+<div class="note-box" style="border-color: var(--warn); max-width: 740px">
+  <div class="head" style="color: var(--warn)">⚠ Authoritative cable overrides</div>
+  <ul>{% for w in cable_warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
 
 <h2><a href="#" id="htoggle" title="toggle CPU / memory / storage / temperature graphs"
        style="text-transform: inherit; letter-spacing: inherit; color: inherit">Utilization ▸</a></h2>

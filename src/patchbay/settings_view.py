@@ -296,20 +296,38 @@ TABLES: dict[str, Table] = {
          "role": Field("Role", Choice((("switch", "Switch"), ("router", "Router"),
                                        ("firewall", "Firewall"), ("ap", "Access point"),
                                        ("hypervisor", "Hypervisor")), ""))}),
+    "device_traversal": Table(
+        "Devices that pass endpoints through", "Add a device",
+        "When an authoritative cable moves endpoints through a chain of devices, an entry "
+        "here passes them on even when the device has a free port. A device with no free "
+        "port is always passed through. Off by default.",
+        {"device": Field("Device", Device()),
+         "pass_through": Field("Pass endpoints through", Flag(),
+                                 "Continue past this device even when it has a free port.")},
+        own_name=True),
     "cables": Table(
         "Cables", "Add a cable",
         "Cables that nothing can discover, such as one to a device that reports nothing, a "
         "quiet member of a bond, or a mirror port. If you delete a cable here, it leaves the "
-        "maps with the next poll.",
+        "maps with the next poll. Mark an entry authoritative to keep it when a device "
+        "reports a different cable on the port; the report is shown as a warning instead.",
         {"from": Field("From", Port()),
-         "to": Field("To", FarEnd(), "If you don't know the port at this end, leave it empty.")}),
+         "to": Field("To", FarEnd(), "If you don't know the port at this end, leave it empty."),
+         "authoritative": Field("Authoritative", Flag(),
+                                 "I know better than what's reported: this cable wins over "
+                                 "conflicting live observations.")}),
     "aliases": Table(
         "Same device, different name", "Add a name",
         "A source can call a device by another name, such as its serial number or a second "
         "hostname. Say which device that is, and patchbay uses the device's own name wherever "
-        "a cable, a neighbor, or an address has the other one. This doesn't merge two devices "
-        "that your sources both report.",
-        {"name": Field("Other name", OtherName()), "device": Field("Device", Device())},
+        "a cable, a neighbor, or an address has the other one. Without Authoritative, this "
+        "doesn't merge two devices that your sources both report; with it, the aliased device "
+        "is merged into this one and retired.",
+        {"name": Field("Other name", OtherName()),
+         "device": Field("Device", Device()),
+         "authoritative": Field("Authoritative", Flag(),
+                                 "I know better than what's reported: merge the aliased "
+                                 "device row into this one.")},
         own_name=True),
     "unmanaged_switches": Table(
         "Unmanaged switches", "Add a switch",
@@ -601,7 +619,9 @@ def read_entry(name: str, typed: Mapping[str, str]) -> dict:
         try:
             return store._check_entry(spec, raw)
         except ValueError as e:
-            f = e.field if isinstance(e, store.BadField) else list(spec.fields)[-1]
+            f = (e.field if isinstance(e, store.BadField)
+                 else "device" if name == "aliases" and str(e) == "names the same device twice"
+                 else list(spec.fields)[-1])
             why = e.why if isinstance(e, store.BadField) else str(e)
             part = (TABLES[name].fields[f].input if f in TABLES[name].fields else Text()).parts[0]
             errors[input_name(f, part)] = f"This {why}."
@@ -828,6 +848,9 @@ def _cell(kind: Text, value: Any, known: Known, networks: dict[str, str],
         return {"text": value, "more": networks[value.lower()]}
     if isinstance(kind, Choice):
         return {"text": dict(kind.options).get(value, value)}
+    if isinstance(kind, Flag):
+        return {"text": "yes" if value else "",
+                **({"tag": "authoritative", "warn": True} if value else {})}
     if isinstance(kind, Capacity):
         return {"text": f"{value[:-1]} {value[-1]}bit/s"}
     if isinstance(kind, Size):
@@ -925,6 +948,7 @@ def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
 # and no more: never a data source, a single value, or a note.
 LINKED: dict[str, tuple[str, ...]] = {
     "device_roles": ("device",),
+    "device_traversal": ("device",),
     "cables": ("from.device", "from.port"),
     "aliases": ("name", "device"),
     "unmanaged_switches": ("port.device", "port.port"),

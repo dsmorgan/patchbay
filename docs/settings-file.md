@@ -228,10 +228,11 @@ wrong.
 | `[[devices]]` | `name`, `address` (an IP address), optional `snmp` (without it, the device isn't monitored), `polling = "paused"`, and `was` (earlier names) | [Devices](devices.md) |
 | `[[snmp_credentials]]` | `name`, `version`, optional `community_env`. For v3, the fields in the example above | [Devices](devices.md) |
 | `[[device_roles]]` | `device`, `role` (`"switch"`, `"router"`, `"firewall"`, `"ap"`, or `"hypervisor"`) | [Devices](devices.md) |
+| `[[device_traversal]]` | `device`, optional `pass_through = true` | [Cables](declarations.md#add-a-cable) |
 | `[[logins]]` | `name`, `user`, optional `password_env` and `enable_env` | [Config backup](config-backup.md) |
 | `[[device_logins]]` | `device`, `login`, `model`, optional `paused = true` | [Config backup](config-backup.md) |
-| `[[cables]]` | `from`, `to` | [Cables](declarations.md#add-a-cable) |
-| `[[aliases]]` | `name`, `device` | [Other names](declarations.md#give-a-device-another-name) |
+| `[[cables]]` | `from`, `to`, optional `authoritative = true` | [Cables](declarations.md#add-a-cable) |
+| `[[aliases]]` | `name`, `device`, optional `authoritative = true` | [Other names](declarations.md#give-a-device-another-name) |
 | `[[unmanaged_switches]]` | `port`, optional `name` | [Unmanaged switches](declarations.md#add-an-unmanaged-switch) |
 | `[[components]]` | `component`, `part_of` | [Management controllers](declarations.md#tie-a-management-controller-to-its-server) |
 | `[[internet]]` | `provider`, optional `port` | [Internet connections](declarations.md#add-your-internet-connections) |

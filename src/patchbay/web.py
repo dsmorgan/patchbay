@@ -4923,6 +4923,7 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
         device = next((d for d in doc.get("devices", ()) if d["name"] == name), None)
         # one that you add again keeps its role
         roles = _roles_of(conn, doc, device) if device and not again else []
+        traversal = _traversal_of(conn, doc, device) if device and not again else []
     except (sqlite3.Error, settings_store.DeclarationReadError):
         raise HTTPException(409, "patchbay can't read its settings. Try again.")
     finally:
@@ -4943,7 +4944,10 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
                    if "device_logins" in doc else {}),
                 **({"device_roles": [e for e in doc["device_roles"]
                                      if e["device"] not in {r["device"] for r in roles}]}
-                   if roles else {})}
+                   if roles else {}),
+                **({"device_traversal": [e for e in doc["device_traversal"]
+                                         if e["device"] not in {r["device"] for r in traversal}]}
+                   if traversal else {})}
 
     with _device_busy(name):
         try:
@@ -4999,6 +5003,21 @@ def _roles_of(conn: sqlite3.Connection, doc: dict, device: dict) -> list[dict]:
     if any(record(d) == mine for d in doc.get("devices", ()) if d["name"] != device["name"]):
         return []
     return [e for e in doc.get("device_roles", ()) if resolve(e["device"]) == mine]
+
+
+def _traversal_of(conn: sqlite3.Connection, doc: dict, device: dict) -> list[dict]:
+    """This device's pass-through settings, by its record name."""
+    have = managed_devices.engine_devices(conn) or {}
+    resolve = chosen_roles.resolver(conn)
+
+    def record(d: dict) -> str:
+        return managed_devices.known_as(d["name"], have.get(dns_fallback.name_key(d["name"]), {}),
+                                        resolve)
+
+    mine = record(device)
+    if any(record(d) == mine for d in doc.get("devices", ()) if d["name"] != device["name"]):
+        return []
+    return [e for e in doc.get("device_traversal", ()) if resolve(e["device"]) == mine]
 
 
 def _devices_back(name: str, said: str) -> Response:

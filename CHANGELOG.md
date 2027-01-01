@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Added
+- **Authoritative** cables and aliases on **Settings** (and `authoritative = true` in the settings file): an authoritative cable wins over a conflicting live report and shows a warning, and an authoritative alias merges and retires the aliased device row while its source keeps reporting it. Host endpoints behind an authoritative port move along explicit connections until a device with a free port, with an opt-in pass-through list on **Settings > Devices**. The MCP `graph` tool exposes the topology graph, filtered subgraphs, paths, and neighbourhoods. (#760)
+
 ## [0.90.1] — 2026-12-30
 
 Fixes and clearer pages, from testing the release candidate. There's nothing to do before or after the upgrade.

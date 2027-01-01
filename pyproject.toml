@@ -12,6 +12,7 @@ dependencies = [
     "cryptography>=51.0.1",
     "dulwich>=1.2.22",
     "httpx>=0.29.0",
+    "networkx>=3.6.1",
     "python-dotenv>=1.0",
     "pyvmomi>=9.1.2.0",
 ]
