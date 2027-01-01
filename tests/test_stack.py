@@ -178,6 +178,20 @@ def test_the_synology_override_restarts_every_service(full, tmp_path):
         assert merged["services"][name] == {**service, "restart": want}, name
 
 
+def test_the_snap_override_removes_no_new_privileges(tmp_path):
+    """It names each service that sets it, and changes nothing else (#832)."""
+    for d in ("plain", "merged"):
+        (tmp_path / d).mkdir()
+    plain = _compose_json(FULL, tmp_path / "plain", profile="debug")["services"]
+    merged = _compose_json(FULL, tmp_path / "merged", profile="debug",
+                           override=ROOT / "stack" / "compose.override.snap.yaml")["services"]
+    override = (ROOT / "stack" / "compose.override.snap.yaml").read_text()
+    assert set(re.findall(r"^  ([\w-]+):$", override, re.M)) == {
+        name for name, s in plain.items() if "security_opt" in s}
+    assert merged == {name: {k: v for k, v in s.items() if k != "security_opt"}
+                      for name, s in plain.items()}
+
+
 def _mounts(service: dict) -> dict[str, tuple[str, bool]]:
     """target -> (source, read-only)"""
     return {v["target"]: (v.get("source", ""), bool(v.get("read_only")))
