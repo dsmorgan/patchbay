@@ -8,6 +8,7 @@ Start with **Ops**, and go further down only if it doesn't answer the question.
 | `400` or `403` in the browser | [If patchbay refuses a request](https.md#if-patchbay-refuses-a-request) |
 | patchbay doesn't start after an upgrade | [Upgrade](upgrade.md#if-patchbay-doesnt-start-after-an-upgrade) |
 | `running as uid 10001, which cannot use` in the log | [Fix a permission error](files.md#fix-a-permission-error) |
+| `exec ...: operation not permitted` in the log, or `service "init" didn't complete successfully: exit 255` | [Docker from the snap store](#operation-not-permitted-with-docker-from-the-snap-store) |
 | patchbay can't read saved credentials | [If the key file is missing or wrong](backup.md#if-the-key-file-is-missing-or-wrong) |
 
 ## Look at Ops
@@ -85,6 +86,39 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
 ```
+
+## Operation not permitted, with Docker from the snap store
+
+On Ubuntu, Docker can come from the snap store. That Docker blocks each container that sets
+`no-new-privileges`, as patchbay's do. The log then has lines such as
+`exec /usr/local/bin/docker-entrypoint.sh: operation not permitted`. With `compose.yaml`,
+`docker compose up -d` also ends with `service "init" didn't complete successfully: exit 255`.
+
+To check, run `snap list docker`. If it shows a version, you have the snap. Do one of these:
+
+- **If nothing else on the host uses Docker,** remove the snap, and
+  [install Docker's own packages](https://docs.docker.com/engine/install/ubuntu/). Removing the snap
+  deletes its containers and volumes.
+- **If you keep the snap,** remove the setting from patchbay's containers:
+
+  1. If you have no `compose.override.yaml` yet, download it into the folder of your `compose.yaml`:
+
+     ```sh
+     curl -fsSL -o compose.override.yaml https://raw.githubusercontent.com/dsmorgan/patchbay/main/stack/compose.override.snap.yaml
+     ```
+
+     If you have one, this would replace it. Instead, put the line `security_opt: !reset []` under each
+     service that [the file](../stack/compose.override.snap.yaml) names, and add the services that yours
+     doesn't have.
+
+  1. If you run patchbay alone, from `compose.app.yaml`, keep only `patchbay` and `poller` of these
+     services.
+
+  1. Run `docker compose up -d`.
+
+  You lose one layer of protection: a program in these containers could gain privileges that it didn't
+  start with. The containers still drop the same Linux capabilities, and patchbay still doesn't run
+  as root.
 
 ## A source is too slow or too large
 

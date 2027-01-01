@@ -10,6 +10,9 @@ You need:
 - Docker Engine 24.0 or later, and Docker Compose 2.20.1 or later. Check with
   `docker version` and `docker compose version`. On a Synology NAS, Container Manager
   installs both, and [a few steps differ](synology.md).
+- On Ubuntu, Docker from Docker's own packages. If `snap list docker` shows a version, you have
+  the snap, which needs [one more file](troubleshoot.md#operation-not-permitted-with-docker-from-the-snap-store)
+  before you start patchbay.
 - An amd64 or arm64 host, with about 3 GB of free disk for the images.
 - For the setup: a switch with read-only SNMP, or a UniFi controller.
   [Finish the setup](setup.md) lists what to have ready.

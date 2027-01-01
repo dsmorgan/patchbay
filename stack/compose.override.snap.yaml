@@ -1,0 +1,19 @@
+# Optional, for Docker from Ubuntu's snap store: lets the containers start.
+# That Docker blocks each container that sets no-new-privileges, so this file
+# removes the setting. Don't use it with any other Docker.
+# Save it as compose.override.yaml, beside compose.yaml. The guide:
+# https://github.com/dsmorgan/patchbay/blob/main/docs/troubleshoot.md#operation-not-permitted-with-docker-from-the-snap-store
+#
+# With compose.app.yaml, keep only patchbay and poller.
+
+services:
+  patchbay:
+    security_opt: !reset []
+  poller:
+    security_opt: !reset []
+  init:
+    security_opt: !reset []
+  config-backup:
+    security_opt: !reset []
+  debug-proxy:
+    security_opt: !reset []
