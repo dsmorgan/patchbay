@@ -289,6 +289,23 @@ def test_authoritative_declarations_roundtrip_and_render(path, client):
     assert stored(path).doc["aliases"][0]["authoritative"] is True
 
 
+def test_device_traversal_setting_roundtrip_and_render(path, client):
+    network(path)
+    put(path, {"device_traversal": [{"device": "core1", "pass_through": True}]})
+    assert load_settings().pass_through == frozenset({"core1"})
+    page = client.get("/settings/devices").text
+    assert "Pass endpoints through" in page
+    row = next(r for r in shown(client, "device_traversal") if "core1" in r["text"])
+    assert save(client, "device_traversal", row).status_code == 200
+    assert stored(path).doc["device_traversal"][0]["pass_through"] is True
+    assert "pass_through" not in store.check_entry(
+        "device_traversal", {"device": "core1", "pass_through": False})
+    doc = store.from_toml(
+        '[[device_traversal]]\ndevice = "core1"\npass_through = true\n')
+    assert doc["device_traversal"][0]["pass_through"] is True
+    assert store.from_toml(store.to_toml(doc)) == doc
+
+
 def test_the_pin_mode_is_a_choice_of_three(path, client):
     """#309: once by default, picked from a list; anything else is refused."""
     page = client.get("/settings/polling").text

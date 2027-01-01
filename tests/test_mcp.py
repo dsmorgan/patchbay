@@ -39,7 +39,7 @@ def _rpc(method, params=None, id_=1):
 # every tool, in registration order; config_diff joins them only with
 # PATCHBAY_MCP_CONFIG_DIFFS=on
 TOOL_NAMES = ["freshness", "find", "alerts", "device", "spare_ports", "links",
-              "drift", "routed", "config_changes"]
+              "graph", "drift", "routed", "config_changes"]
 DIFF_TOOL_NAMES = [*TOOL_NAMES, "config_diff"]
 
 INIT = _rpc("initialize", {"protocolVersion": PROTO, "capabilities": {},
@@ -1024,6 +1024,46 @@ def test_device_reports_authoritative_cable_warnings(mcp_client, demo_db):
         c.commit()
     assert _call(mcp_client, "device", {"name": "core1"})["cable_warnings"] == [warning]
     assert _call(mcp_client, "device", {"name": "nas1"})["cable_warnings"] == [warning]
+
+
+def test_graph_returns_full_topology_with_typed_nodes(mcp_client):
+    out = _call(mcp_client, "graph", {})
+    names = {n["name"] for n in out["nodes"]}
+    assert {"core1", "edge1", "nas1", "fw1"} <= names
+    assert any(n["type"] == "switch" for n in out["nodes"])
+    assert any({e["a_device"], e["b_device"]} == {"edge1", "nas1"}
+               for e in out["edges"])
+    assert out["path"] is None and out["truncated"] is False
+
+
+def test_graph_filters_by_node_type(mcp_client):
+    out = _call(mcp_client, "graph", {"node_types": ["switch"]})
+    assert out["nodes"] and all(n["type"] == "switch" for n in out["nodes"])
+    names = {n["name"] for n in out["nodes"]}
+    assert {"core1", "edge1"} <= names
+    assert all(e["a_device"] in names and e["b_device"] in names for e in out["edges"])
+
+
+def test_graph_finds_a_path_between_devices(mcp_client):
+    out = _call(mcp_client, "graph", {"source": "nas1", "target": "fw1"})
+    assert out["path_found"] is True
+    assert out["path"][0] == "nas1" and out["path"][-1] == "fw1"
+    assert len(out["path"]) == len(set(out["path"])) > 1
+    assert all(e["a_device"] in out["path"] and e["b_device"] in out["path"]
+               for e in out["edges"])
+
+
+def test_graph_around_depth_and_adjacent_nodes(mcp_client):
+    out = _call(mcp_client, "graph", {"around": "core1", "depth": 1})
+    names = {n["name"] for n in out["nodes"]}
+    assert "core1" in names and "edge1" in names
+    assert "ap-den" not in names          # two hops away through edge1
+    assert all(e["a_device"] in names and e["b_device"] in names for e in out["edges"])
+    path = _call(mcp_client, "graph", {"source": "core1", "target": "hyp1"})
+    expanded = _call(mcp_client, "graph", {
+        "source": "core1", "target": "hyp1", "include_adjacent": True})
+    assert len(expanded["nodes"]) > len(path["nodes"])
+    assert "edge1" in {n["name"] for n in expanded["nodes"]}
 
 
 def test_device_lists_a_virtualized_firewalls_edge_to_its_hypervisor(mcp_client):

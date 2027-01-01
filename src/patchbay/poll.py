@@ -513,7 +513,8 @@ def _run(conn, settings, collectors, report, configured, full, normalize, servic
                          settings.links, settings.vlan_filters,
                          prune_declared=settings.declarations_readable,
                          authoritative_aliases=settings.authoritative_aliases,
-                         authoritative_links=settings.authoritative_links)
+                         authoritative_links=settings.authoritative_links,
+                         pass_through=settings.pass_through)
 
     def record_failure(name: str, collector, started: float) -> None:
         # committed at once: the next collector fetches before it writes,

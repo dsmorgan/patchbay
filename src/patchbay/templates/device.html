@@ -30,7 +30,7 @@
 </div>
 {% if cable_warnings %}
 <div class="note-box" style="border-color: var(--warn); max-width: 740px">
-  <div class="head" style="color: var(--warn)">⚠ Authoritative cables that hide a live report</div>
+  <div class="head" style="color: var(--warn)">⚠ Authoritative cable overrides</div>
   <ul>{% for w in cable_warnings %}<li>{{ w }}</li>{% endfor %}</ul>
 </div>
 {% endif %}

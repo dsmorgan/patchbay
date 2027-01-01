@@ -580,6 +580,17 @@ def authoritative_cable_warnings(conn: sqlite3.Connection, name: str) -> list[st
                 names.add(part[0])
         if name in names and isinstance(r.get("text"), str):
             out.append(r["text"])
+    for r in conn.execute(
+            "SELECT source_device, source_interface, auth_a_device, auth_a_interface, "
+            "auth_b_device, auth_b_interface, COUNT(*) AS n FROM authoritative_hosts "
+            "WHERE device = ? GROUP BY source_device, source_interface, auth_a_device, "
+            "auth_a_interface, auth_b_device, auth_b_interface ORDER BY auth_a_device, "
+            "auth_a_interface, auth_b_device, auth_b_interface", (name,)):
+        out.append(
+            f"{r['n']} endpoint{'s' if r['n'] != 1 else ''} placed here by authoritative "
+            f"cable {r['auth_a_device']}:{r['auth_a_interface']} ↔ "
+            f"{r['auth_b_device']}:{r['auth_b_interface']} "
+            f"(seen on {r['source_device']}:{r['source_interface']})")
     return out
 
 

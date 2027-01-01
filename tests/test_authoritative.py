@@ -108,3 +108,104 @@ def test_authoritative_cable_hides_conflicting_live_link_and_warns(conn):
     normalize(conn, declared_links=decl)
     assert ("host2", "eth0", "sw1", "p1", "lldp") in links(conn)
     assert not any(source == "declared" for *_, source in links(conn))
+
+
+def _iface(conn, device_id, name, oper="up", mac=None):
+    pdb.upsert_interface(conn, device_id=device_id, name=name, oper_status=oper, mac=mac)
+
+
+def _endpoint(conn, mac, device=None, interface=None, hostname=None, source="opnsense"):
+    pdb.upsert_endpoint(conn, mac=mac, source=source,
+                        **{"device": device, "interface": interface, "hostname": hostname})
+
+
+def _endpoint_places(conn):
+    return {r["mac"]: (r["device"], r["interface"])
+            for r in conn.execute("SELECT mac, device, interface FROM endpoints")}
+
+
+def test_authoritative_link_moves_host_endpoints_through_busy_chain(conn):
+    ap = dev(conn, "ap1", "unifi", role="ap")
+    a = dev(conn, "plc_a", "powerline", role="switch")
+    b = dev(conn, "plc_b", "powerline", role="switch")
+    _iface(conn, ap, "eth0.2")
+    _iface(conn, a, "eth")
+    _iface(conn, a, "plc", mac="bc:f2:af:dd:62:43")
+    _iface(conn, b, "plc", mac="bc:f2:af:d3:78:0f")
+    _iface(conn, b, "eth0")
+    _iface(conn, b, "eth1", oper="up")
+    _iface(conn, b, "eth2", oper="down")
+    pdb.upsert_link(conn, a_device="plc_a", a_interface="plc",
+                    b_device="plc_b", b_interface="plc", source="powerline")
+    for mac, host in (("02:00:00:00:00:01", "host1"), ("02:00:00:00:00:02", "host2"),
+                      ("bc:f2:af:dd:62:43", "plc-wozi"),
+                      ("bc:f2:af:d3:78:0f", "plc-eingang")):
+        _endpoint(conn, mac, "ap1", "eth0.2", host)
+    decl = [("ap1", "eth0.2", "plc_a", "eth")]
+    declared = [*decl, ("plc_b", "eth0", "olworkstation", "enp6s0")]
+    normalize(conn, declared_links=declared, authoritative_links=set(decl))
+    places = _endpoint_places(conn)
+    assert places["02:00:00:00:00:01"] == ("plc_b", "eth1")
+    assert places["02:00:00:00:00:02"] == ("plc_b", "eth1")
+    # known PLC device MACs are retracted rather than placed downstream
+    assert places["bc:f2:af:dd:62:43"] == (None, None)
+    assert places["bc:f2:af:d3:78:0f"] == (None, None)
+    tracked = [tuple(r) for r in conn.execute(
+        "SELECT mac, device, interface FROM authoritative_hosts ORDER BY mac")]
+    assert ("02:00:00:00:00:01", "plc_b", "eth1") in tracked
+    assert ("02:00:00:00:00:02", "plc_b", "eth1") in tracked
+    page = device_view.device_page(conn, "plc_b", {})
+    assert page is not None and any("2 endpoints placed here" in w for w in page["cable_warnings"])
+
+    # a collector reporting the original port again is re-homed each poll
+    _endpoint(conn, "02:00:00:00:00:01", "ap1", "eth0.2", "host1", source="omada")
+    normalize(conn, declared_links=declared, authoritative_links=set(decl))
+    assert _endpoint_places(conn)["02:00:00:00:00:01"] == ("plc_b", "eth1")
+
+    # removing the authoritative flag restores the original placement
+    normalize(conn)
+    places = _endpoint_places(conn)
+    assert places["02:00:00:00:00:01"] == ("ap1", "eth0.2")
+    assert places["02:00:00:00:00:02"] == ("ap1", "eth0.2")
+    assert conn.execute("SELECT COUNT(*) FROM authoritative_hosts").fetchone()[0] == 0
+
+
+def test_device_pass_through_flag_continues_past_free_ports(conn):
+    ap = dev(conn, "ap1", "unifi", role="ap")
+    d1 = dev(conn, "dev1", "librenms", role="switch")
+    d2 = dev(conn, "dev2", "librenms", role="switch")
+    _iface(conn, ap, "eth0")
+    _iface(conn, d1, "eth0")
+    _iface(conn, d1, "eth1")
+    _iface(conn, d1, "eth2")
+    _iface(conn, d2, "eth0")
+    _iface(conn, d2, "eth1")
+    pdb.upsert_link(conn, a_device="dev1", a_interface="eth1",
+                    b_device="dev2", b_interface="eth0", source="lldp")
+    _endpoint(conn, "02:00:00:00:00:11", "ap1", "eth0", "host1")
+    decl = [("ap1", "eth0", "dev1", "eth0")]
+    normalize(conn, declared_links=decl, authoritative_links=set(decl))
+    # dev1 has free eth2, so with the flag off endpoints stop there
+    assert _endpoint_places(conn)["02:00:00:00:00:11"] == ("dev1", "eth2")
+    # enabling pass-through on dev1 sends them on to dev2
+    normalize(conn, declared_links=decl, authoritative_links=set(decl),
+              pass_through={"dev1"})
+    assert _endpoint_places(conn)["02:00:00:00:00:11"] == ("dev2", "eth1")
+
+
+def test_authoritative_chain_ignores_inferred_links(conn):
+    ap = dev(conn, "ap1", "unifi", role="ap")
+    d1 = dev(conn, "dev1", "librenms", role="switch")
+    ghost = dev(conn, "ghost", "inference", role="switch")
+    _iface(conn, ap, "eth0")
+    _iface(conn, d1, "eth0")
+    _iface(conn, d1, "eth1")
+    _iface(conn, ghost, "eth0")
+    pdb.upsert_link(conn, a_device="dev1", a_interface="eth1",
+                    b_device="ghost", b_interface="eth0", source="fdb-uplink")
+    _endpoint(conn, "02:00:00:00:00:21", "ap1", "eth0", "host1")
+    decl = [("ap1", "eth0", "dev1", "eth0")]
+    normalize(conn, declared_links=decl, authoritative_links=set(decl))
+    # no explicit continuation and no free port on dev1: the endpoint stays put
+    assert _endpoint_places(conn)["02:00:00:00:00:21"] == ("ap1", "eth0")
+    assert conn.execute("SELECT COUNT(*) FROM authoritative_hosts").fetchone()[0] == 0

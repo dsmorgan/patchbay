@@ -20,6 +20,13 @@ take a cable off the maps, delete its entry.
 
 A mirror (SPAN) port needs an entry here, because no protocol says where it leads.
 
+When an authoritative cable has endpoints on one of its ports, patchbay moves those host endpoints
+across the cable behind the device at the other end. If that device has no free port, it follows its
+other explicit connections until it reaches a device with a free port, where the endpoints are placed.
+Under **Settings > Devices**, add a device to **Devices that pass endpoints through** (or set
+`pass_through = true` in the settings file) to make patchbay continue past a device that does have a
+free port. Removing the authoritative flag or entry restores the original placement on the next poll.
+
 ## Give a device another name
 
 A source can call a device by a serial number or a second hostname. Under **Same device, different

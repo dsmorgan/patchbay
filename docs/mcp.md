@@ -78,6 +78,7 @@ stdio, and needs no token. With Docker Compose, the command is
 | `device` | One device's status, ports, VLANs, cables, and endpoints |
 | `spare_ports` | Which free ports could take a cable from a failed one |
 | `links` | How devices are connected, at what speed, and how busy |
+| `graph` | The topology as a graph: full/filtered, path between two nodes, or a neighbourhood |
 | `drift` | Where IPAM and the network disagree |
 | `routed` | Subnets, routers, gateways, and VPN tunnels |
 | `config_changes` | Which device configs changed and when. No config text |

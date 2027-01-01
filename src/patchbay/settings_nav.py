@@ -91,7 +91,7 @@ SECTIONS: tuple[Section, ...] = (
                 "name and password. Pause its backups."),
                ("devices", "Adopt devices",
                 "Devices that the monitoring engine has and patchbay's list doesn't.")),
-        tables=("device_roles",),
+        tables=("device_roles", "device_traversal"),
         short="Devices"),
     Section(
         "snmp", "Data", "SNMP credentials",

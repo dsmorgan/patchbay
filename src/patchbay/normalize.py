@@ -24,7 +24,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime
 
-from . import alerting, chosen_roles, db, known_cables, link_sources, passed_on, passthroughs, source_kinds
+from . import alerting, authoritative, chosen_roles, db, known_cables, link_sources, passed_on, passthroughs, source_kinds
 from .words import counted
 from .link_sources import DEVICE, INFERRED, LinkSources, marks
 
@@ -853,6 +853,7 @@ def _rename_refs(conn: sqlite3.Connection) -> None:
     # known cables are name-keyed too: a rename that missed them would hold
     # a link-down alert on a name no port answers to, until it aged out
     known_cables.rename(conn, lambda n: alias_map.get(n, n))
+    authoritative.rename(conn, renamed)
     # renames can flip a row out of upsert_link's sorted orientation, hiding
     # it from the UNIQUE constraint and from pair-keyed deletes — restore it.
     # A collision with an already-sorted twin merges timestamps (same rule
@@ -2755,6 +2756,7 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
               prune_declared: bool = True, *,
               authoritative_aliases: Iterable[str] | None = None,
               authoritative_links: Iterable[tuple[str, str, str, str]] | None = None,
+              pass_through: Iterable[str] | None = None,
               ) -> str:
     # an identity alias would delete its own device's data; config.py warns
     # and drops these, this guards other callers
@@ -2796,6 +2798,8 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
         conn, declared_unmanaged, declared_links, vlan_filters)
     auth_links = set(resolve_declarations(
         conn, links=list(authoritative_links or ()))[1])
+    pass_through_names = {declared_name_resolver(conn)(name)
+                          for name in (pass_through or ())}
     # before anything reads the cables: a declaration check or link-down must
     # not see one to a neighbor that is behind another (#678)
     passed_on.apply(conn, EVIDENCE_TTL, declared_links or ())
@@ -2809,6 +2813,7 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     # install ever showed them.
     auth_conflicts = _apply_declared_links(conn, declared_links or [],
                                            prune=prune_declared, authoritative=auth_links)
+    authoritative.rehome(conn, auth_links, pass_through_names)
     # after the merges, which bring a device's LibreNMS ports together
     # under the one row its other names folded into, and after the
     # declarations, whose cables keep their ends

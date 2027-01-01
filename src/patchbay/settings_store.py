@@ -715,6 +715,11 @@ SETTINGS: dict[str, Value | Rows] = {
     "device_roles": Rows(
         (), {"device": _text, "role": _choice(DEVICE_ROLES)}, _by("device"),
         lambda e: f"{e['device']}: {role_label(e['role'])}", unique=True),
+    "device_traversal": Rows(
+        (), {"device": _text, "pass_through": _flag}, _by("device"),
+        lambda e: e["device"] + (", passes endpoints through"
+                                  if e.get("pass_through") else ""),
+        optional=("pass_through",), unique=True),
     "cables": Rows(
         ("PATCHBAY_LINKS",), {"from": _port, "to": _far_end,
                               "authoritative": _flag}, _by("from", "to"),
@@ -796,6 +801,8 @@ def _check_entry(spec: Rows, raw: Any) -> dict:
         del out["paused"]
     if out.get("authoritative") is False:
         del out["authoritative"]
+    if out.get("pass_through") is False:
+        del out["pass_through"]
     if not out.get("note"):
         out.pop("note", None)
     return out

@@ -296,6 +296,15 @@ TABLES: dict[str, Table] = {
          "role": Field("Role", Choice((("switch", "Switch"), ("router", "Router"),
                                        ("firewall", "Firewall"), ("ap", "Access point"),
                                        ("hypervisor", "Hypervisor")), ""))}),
+    "device_traversal": Table(
+        "Devices that pass endpoints through", "Add a device",
+        "When an authoritative cable moves endpoints through a chain of devices, an entry "
+        "here passes them on even when the device has a free port. A device with no free "
+        "port is always passed through. Off by default.",
+        {"device": Field("Device", Device()),
+         "pass_through": Field("Pass endpoints through", Flag(),
+                                 "Continue past this device even when it has a free port.")},
+        own_name=True),
     "cables": Table(
         "Cables", "Add a cable",
         "Cables that nothing can discover, such as one to a device that reports nothing, a "
@@ -939,6 +948,7 @@ def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
 # and no more: never a data source, a single value, or a note.
 LINKED: dict[str, tuple[str, ...]] = {
     "device_roles": ("device",),
+    "device_traversal": ("device",),
     "cables": ("from.device", "from.port"),
     "aliases": ("name", "device"),
     "unmanaged_switches": ("port.device", "port.port"),
