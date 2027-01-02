@@ -175,11 +175,9 @@ or launchd, or run `patchbay poller`. See
 
 ## Roadmap
 
-Each release upgrades from 0.49.0 or later. 0.90.0 is the release candidate for
-1.0: from here to 1.0, patchbay gets fixes only. The [1.0
-milestone](https://github.com/dsmorgan/patchbay/milestone/1) lists the open
-work. After 1.0, the plan is for native config backup and native SNMP collection
-to replace the engines.
+patchbay 1.0 is stable: the top of the [changelog](CHANGELOG.md) says what
+doesn't change in 1.x. Each release upgrades from 0.49.0 or later. Next, the plan
+is for native config backup and native SNMP collection to replace the engines.
 
 For the earlier phases and their status, see the
 [phased roadmap](https://github.com/dsmorgan/patchbay/blob/v0.52.0/docs/architecture.md#phased-roadmap).

@@ -130,7 +130,7 @@ else
     # guide's drop-ins add
     podman network create "$run" > /dev/null
     # PATCHBAY_STACK as the units set it: a new install then asks for a password
-    podman run -d --name "$run-web" --network "$run" -p "127.0.0.1:$port:8080" -e PATCHBAY_STACK=2 \
+    podman run -d --name "$run-web" --network "$run" -p "127.0.0.1:$port:8080" -e PATCHBAY_STACK=3 \
         -v "$run-data:/data" \
         -v "$work/plugins:/plugins:ro,z" \
         "ghcr.io/dsmorgan/patchbay:$tag" > /dev/null

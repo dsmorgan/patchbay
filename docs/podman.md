@@ -130,7 +130,7 @@ This is optional: patchbay works without plugins.
    mkdir -p ~/patchbay-plugins
    podman run --rm --userns=keep-id:uid=10001,gid=10001 \
      -v "$PWD/my-plugin:/src:ro,z" -v "$HOME/patchbay-plugins:/out:z" \
-     --entrypoint sh ghcr.io/dsmorgan/patchbay:latest \
+     --entrypoint sh ghcr.io/dsmorgan/patchbay:1 \
      -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
    ```
 

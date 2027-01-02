@@ -522,7 +522,7 @@ esac
 
 step "the setup code, from the log; the password; sign-in; /healthz"
 logs=$(podman logs patchbay 2>&1)
-grep -q '^patchbay .*, stack revision 2$' <<< "$logs" || fail "the log doesn't name the stack revision"
+grep -q '^patchbay .*, stack revision 3$' <<< "$logs" || fail "the log doesn't name the stack revision"
 in_setup_mode "the first install"
 set_password
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after setup"

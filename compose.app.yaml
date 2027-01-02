@@ -1,11 +1,11 @@
-# patchbay stack file, revision 2: patchbay alone, for an install that
+# patchbay stack file, revision 3: patchbay alone, for an install that
 # uses a LibreNMS and an Oxidized of its own. Save it as compose.yaml.
 #
 # Don't edit this file. To refresh it, download it again. Put local values in
 # an optional .env beside it, and local changes in compose.override.yaml: both
 # survive a refresh. Every key of the .env is optional:
 #
-#   PATCHBAY_VERSION   patchbay's image tag (default: latest)
+#   PATCHBAY_VERSION   patchbay's image tag (default: 1)
 #   PATCHBAY_PORT      the host port of the web UI (default: 8113)
 #   PATCHBAY_BIND      the host address that the port listens on (default:
 #                      0.0.0.0, every IPv4 address)
@@ -24,10 +24,10 @@
 # Generated from stack/compose.template.yaml by scripts/stack_file.py.
 
 x-patchbay: &patchbay
-  image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-latest}
+  image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-1}
   environment:
     TZ: ${TZ:-UTC}
-    PATCHBAY_STACK: "2"   # this file's revision
+    PATCHBAY_STACK: "3"   # this file's revision
   volumes:
     - ${PATCHBAY_DATA:-data}:/data                       # patchbay.db, patchbay.key, backups, snapshots
     - ${PATCHBAY_SHARE:-share}:/share                    # copies that leave the host

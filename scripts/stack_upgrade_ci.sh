@@ -21,10 +21,10 @@
 # needed then. With no such release the script fails: every release from
 # 0.36.0 has the asset, so a lookup that finds none is broken (#508).
 #
-# A user's stack runs `latest`. Here both stacks run the tag `live`, which
+# A user's stack runs the major tag, such as `1`. Here both stacks run the tag `live`, which
 # starts as the previous release's images and then moves to this checkout's
 # images, so the file never changes between the two starts but the images do,
-# as they do when `latest` moves. Between releases this checkout still carries
+# as they do when that tag moves. Between releases this checkout still carries
 # the previous release's number, so the script stamps its patchbay image one
 # minor above it (one layer that changes __version__), as the next release
 # will be: the first start then takes the pre-upgrade backup.

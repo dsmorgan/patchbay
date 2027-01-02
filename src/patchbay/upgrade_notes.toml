@@ -63,3 +63,14 @@ body = """If patchbay reads OPNsense, it now asks both DHCP servers, ISC and Dns
 at each poll. If Ops then names the privilege Services: Dnsmasq DNS/DHCP: Settings, grant it, or \
 turn off Query Dnsmasq leases on Settings, under Sources, if Dnsmasq doesn't give out addresses. \
 Without OPNsense, there is nothing to do (#609)."""
+
+[[note]]
+id = "stack-file-tag-1-0"
+release = "1.0.0"
+kind = "outside"
+title = "Update your stack file or Podman units: the stack changed"
+body = """Update your stack file after the upgrade, also if you set no version in .env. The new \
+file's default image tag is 1, where the old one's was latest, so that a pull never moves you to \
+2.0 by itself. Ops says that your file is behind, and shows the commands. With Podman, install \
+this release's unit bundle, as under Upgrade in the Podman guide. In a compose file or a plugin \
+Dockerfile of your own, change latest to 1 (#823)."""

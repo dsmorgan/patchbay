@@ -1,11 +1,11 @@
-# patchbay stack file, revision 2: patchbay and its engines.
+# patchbay stack file, revision 3: patchbay and its engines.
 #
 # Don't edit this file. To refresh it, download it again. Put local values in
 # an optional .env beside it, and local changes in compose.override.yaml: both
 # survive a refresh. Every key of the .env is optional:
 #
-#   PATCHBAY_VERSION   patchbay's image tag (default: latest)
-#   PATCHBAY_ENGINES   the engine images' tag (default: latest)
+#   PATCHBAY_VERSION   patchbay's image tag (default: 1)
+#   PATCHBAY_ENGINES   the engine images' tag (default: 1)
 #   PATCHBAY_PORT      the host port of the web UI (default: 8113)
 #   PATCHBAY_BIND      the host address that the port listens on (default:
 #                      0.0.0.0, every IPv4 address)
@@ -26,10 +26,10 @@
 # Generated from stack/compose.template.yaml by scripts/stack_file.py.
 
 x-patchbay: &patchbay
-  image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-latest}
+  image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-1}
   environment:
     TZ: ${TZ:-UTC}
-    PATCHBAY_STACK: "2"   # this file's revision
+    PATCHBAY_STACK: "3"   # this file's revision
   volumes:
     - ${PATCHBAY_DATA:-data}:/data                       # patchbay.db, patchbay.key, backups, snapshots
     - ${PATCHBAY_SHARE:-share}:/share                    # copies that leave the host
@@ -90,13 +90,13 @@ services:
   # database's password into engine-secrets. An existing install's
   # MYSQL_PASSWORD from .env becomes that password, once.
   init:
-    image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-latest}
+    image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-1}
     # straight to the command: the image's entrypoint checks /data, which
     # init doesn't use
     entrypoint: ["patchbay", "stack", "init"]
     environment:
       TZ: ${TZ:-UTC}
-      PATCHBAY_STACK: "2"
+      PATCHBAY_STACK: "3"
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}
     volumes:
       - engine-secrets:/run/patchbay/engine
@@ -146,7 +146,7 @@ services:
   # The monitoring engine: LibreNMS today. Saved addresses such as
   # http://librenms:8000 keep working through the alias.
   monitor:
-    image: ghcr.io/dsmorgan/patchbay-monitor:${PATCHBAY_ENGINES:-latest}
+    image: ghcr.io/dsmorgan/patchbay-monitor:${PATCHBAY_ENGINES:-1}
     environment: *monitor-env
     volumes:
       - lnms_data:/data
@@ -178,7 +178,7 @@ services:
 
   # The monitoring engine's poller: the same image in its dispatcher role
   monitor-poller:
-    image: ghcr.io/dsmorgan/patchbay-monitor:${PATCHBAY_ENGINES:-latest}
+    image: ghcr.io/dsmorgan/patchbay-monitor:${PATCHBAY_ENGINES:-1}
     environment:
       <<: *monitor-env
       SIDECAR_DISPATCHER: "1"
@@ -205,7 +205,7 @@ services:
   # each device's SSH host key there and checks it. A config that you wrote
   # keeps its listener, which the alias oxidized reaches.
   config-backup:
-    image: ghcr.io/dsmorgan/patchbay-config-backup:${PATCHBAY_ENGINES:-latest}
+    image: ghcr.io/dsmorgan/patchbay-config-backup:${PATCHBAY_ENGINES:-1}
     environment:
       TZ: ${TZ:-UTC}
     volumes:
@@ -235,14 +235,14 @@ services:
   # `docker compose rm -sf debug-proxy`. It forwards nothing without the
   # password that each start writes to `docker compose logs debug-proxy`.
   debug-proxy:
-    image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-latest}
+    image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-1}
     profiles: [debug]
     # straight to the command: the image's entrypoint checks /data, which the
     # proxy doesn't use
     entrypoint: ["patchbay", "stack", "proxy"]
     environment:
       TZ: ${TZ:-UTC}
-      PATCHBAY_STACK: "2"
+      PATCHBAY_STACK: "3"
     ports:
       - target: 8000
         published: "8000"

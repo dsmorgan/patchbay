@@ -23,7 +23,7 @@ These steps are for Docker. With Podman, build the wheel and mount the folder as
    ```sh
    docker run --rm --user "$(id -u):$(id -g)" \
      -v "$PWD/my-plugin:/src:ro" -v "$PWD/plugins:/out" \
-     --entrypoint sh ghcr.io/dsmorgan/patchbay:latest \
+     --entrypoint sh ghcr.io/dsmorgan/patchbay:1 \
      -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
    ```
 
@@ -115,7 +115,7 @@ You can also put the plugin in an image of your own, which you then build again 
 this as `plugins/Dockerfile`, with your plugin and its version in the last `RUN` line:
 
 ```dockerfile
-ARG PATCHBAY_VERSION=latest
+ARG PATCHBAY_VERSION=1
 FROM ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION}
 USER root
 # keep every library that patchbay uses at the version it was tested with
@@ -130,12 +130,12 @@ For a plugin that isn't on PyPI, add `COPY my-plugin /tmp/my-plugin` above that 
 
 ```yaml
 x-plugins: &plugins
-  image: patchbay-plugins:${PATCHBAY_VERSION:-latest}
+  image: patchbay-plugins:${PATCHBAY_VERSION:-1}
   pull_policy: never
   build:
     context: plugins
     args:
-      PATCHBAY_VERSION: ${PATCHBAY_VERSION:-latest}
+      PATCHBAY_VERSION: ${PATCHBAY_VERSION:-1}
 
 services:
   patchbay: *plugins

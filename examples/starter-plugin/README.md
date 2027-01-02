@@ -110,7 +110,7 @@ folder with `compose.yaml`.
    mkdir -p plugins
    docker run --rm --user "$(id -u):$(id -g)" \
      -v "$PWD:/src:ro" -v "$PWD/plugins:/out" \
-     --entrypoint sh ghcr.io/dsmorgan/patchbay:latest \
+     --entrypoint sh ghcr.io/dsmorgan/patchbay:1 \
      -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
    ```
 
@@ -145,7 +145,7 @@ or later. Build the wheel into `~/patchbay-plugins`:
 mkdir -p ~/patchbay-plugins
 podman run --rm --userns=keep-id:uid=10001,gid=10001 \
   -v "$PWD:/src:ro,z" -v "$HOME/patchbay-plugins:/out:z" \
-  --entrypoint sh ghcr.io/dsmorgan/patchbay:latest \
+  --entrypoint sh ghcr.io/dsmorgan/patchbay:1 \
   -c 'cp -R /src /tmp/src && uv build --no-cache --wheel -o /out /tmp/src'
 ```
 
@@ -158,7 +158,7 @@ patchbay's image:
 ```sh
 podman run -d --name starter-server --network patchbay-default \
   -v "$HOME/patchbay-plugins/made_up_server.py:/srv/made_up_server.py:ro,z" \
-  --entrypoint python "ghcr.io/dsmorgan/patchbay:${VERSION:-latest}" \
+  --entrypoint python "ghcr.io/dsmorgan/patchbay:${VERSION:-1}" \
   /srv/made_up_server.py --host 0.0.0.0
 ```
 

@@ -277,11 +277,11 @@ def _ops(settings, **state) -> str:
 
 
 def test_ops_names_a_newer_release_and_the_command(settings):
-    page = _ops(settings, checked=pdb.now() - 120, latest="0.99.0", error=None)
+    page = _ops(settings, checked=pdb.now() - 120, latest="1.99.0", error=None)
     flat = page.replace("&amp;", "&")
-    assert "0.99.0" in page and uc.UPGRADE_LINE in flat
-    assert "PATCHBAY_VERSION=0.99.0" in page and "PATCHBAY_ENGINES=0.99.0" in page
-    assert flat.count("<details") == 3 and page.count('<span class="muted">(default)</span>') == 1 and "(detected)" not in page and 'data-install="pinned" open' in page
+    assert "1.99.0" in page and uc.UPGRADE_LINE in flat
+    assert "PATCHBAY_VERSION=1.99.0" in page and "PATCHBAY_ENGINES=1.99.0" in page
+    assert flat.count("<details") == 3 and '<span class="muted">(default)</span>' not in page and "(detected)" not in page and 'data-install="pinned" open' in page
     assert 'data-install="podman" open' not in page and 'data-install="latest" open' not in page
     assert "systemctl --user start patchbay" in page   # collapsed, still there
     assert __version__ in page and "Last check for a newer release: 2 min ago" in page
@@ -313,7 +313,7 @@ def test_ops_before_any_check(settings):
 
 def test_ops_with_the_check_off_shows_the_version_alone(settings):
     _turn_off(settings)
-    page = _ops(settings, checked=pdb.now(), latest="0.99.0", error=None)
+    page = _ops(settings, checked=pdb.now(), latest="1.99.0", error=None)
     assert "is available" not in page and "99.0.0" not in page
     assert "Last check" not in page and "hasn't checked" not in page
     assert __version__ in page
@@ -410,8 +410,8 @@ def test_ops_shows_guidance_not_a_command_for_a_next_major(settings, monkeypatch
 
 def test_ops_shows_podman_steps_under_podman(settings, monkeypatch):
     monkeypatch.setenv("container", "podman")
-    page = _ops(settings, checked=pdb.now(), latest="0.99.0", error=None)
-    assert "VERSION=0.99.0" in page and "patchbay-quadlet.tar.gz" in page
+    page = _ops(settings, checked=pdb.now(), latest="1.99.0", error=None)
+    assert "VERSION=1.99.0" in page and "patchbay-quadlet.tar.gz" in page
     assert 'data-install="podman" open' in page and 'data-install="pinned" open' not in page
     assert "docs/podman.md#upgrade" in page
 
