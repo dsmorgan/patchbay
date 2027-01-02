@@ -16,13 +16,13 @@ import re
 import sqlite3
 import ssl
 from collections import ChainMap
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, make_dataclass
 from types import MappingProxyType
 from typing import Any, Mapping
 
 from dotenv.main import DotEnv
 
-from . import access, db, managed, plugin_settings, readonly, settings_store, sources, wizard
+from . import access, db, managed, plugin_settings, readonly, settings_store, sources, stats, wizard
 
 log = logging.getLogger(__name__)
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
@@ -128,7 +128,7 @@ def stored_settings(db_path: str, timeout: float = 10) -> settings_store.Stored:
 
 
 @dataclass(frozen=True)
-class Settings:
+class _SettingsBase:
     db_path: str
     # TLS verification for API calls: True, False, or a CA bundle path.
     # PATCHBAY_TLS_VERIFY=1 (default) | 0 | /path/to/ca.pem
@@ -285,6 +285,9 @@ class Settings:
     alert_snapshot_cooldown: int = ALERT_SNAPSHOT_COOLDOWN_DEFAULT
     # None = stored value unreadable this cycle: prune no alert snapshots.
     alert_snapshot_keep: int | None = ALERT_SNAPSHOT_KEEP_DEFAULT
+    # Which statistics backend supplies graphs (and, when opted in, rates).
+    stats_backend: str = "librenms"
+    stats_rate_poll: bool = False
     # Discard rates from LibreNMS's per-port statistics (#83): one extra API
     # call per port on a stated cable to infrastructure, so off by default.
     librenms_discards: bool = False
@@ -395,6 +398,37 @@ class Settings:
         return self.wan_ports[0] if self.wan_ports else None
 
 
+def _backend_fields() -> list[tuple[str, Any, Any]]:
+    """The Settings fields that backends declare: their source's address and
+    credential fields, and their own stored settings."""
+    names = set(_SettingsBase.__dataclass_fields__)
+    out: list[tuple[str, Any, Any]] = []
+
+    def add(name: str, typ: Any, default: Any) -> None:
+        if name in names:
+            raise ValueError(f"duplicate settings field from a statistics backend: {name}")
+        names.add(name)
+        if isinstance(default, (dict, list, set)):
+            out.append((name, typ, field(default_factory=type(default))))
+        else:
+            out.append((name, typ, field(default=default)))
+
+    for backend in stats.BACKENDS.values():
+        if backend.source is not None:
+            source = backend.source
+            for name in dict.fromkeys((source.address, *source.parts.values(), *source.vars)):
+                add(name, str | None, None)
+        for spec in backend.settings:
+            add(spec.name, Any, spec.default)
+    return out
+
+
+Settings = make_dataclass("Settings", _backend_fields(), bases=(_SettingsBase,),
+                          frozen=True, namespace={"__module__": __name__})
+BACKEND_SETTINGS = {spec.name: spec.default
+                    for backend in stats.BACKENDS.values() for spec in backend.settings}
+
+
 def _declared(doc: dict[str, Any]) -> dict[str, Any]:
     """The fields of Settings that come from the database, in the shapes
     collectors and the normalizer read."""
@@ -436,6 +470,9 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
         alert_snapshot_cooldown=doc.get("alert_snapshot_cooldown",
                                         ALERT_SNAPSHOT_COOLDOWN_DEFAULT),
         alert_snapshot_keep=doc.get("alert_snapshot_keep", ALERT_SNAPSHOT_KEEP_DEFAULT),
+        stats_backend=doc.get("stats_backend", "librenms"),
+        **{name: doc.get(name, default) for name, default in BACKEND_SETTINGS.items()},
+        stats_rate_poll=doc.get("stats_rate_poll", False),
         librenms_discards=doc.get("librenms_discards", False),
         opnsense_isc_leases=doc.get("opnsense_isc_leases", True),
         opnsense_dnsmasq_leases=doc.get("opnsense_dnsmasq_leases", True),

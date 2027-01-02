@@ -272,7 +272,7 @@ def test_a_bad_ca_file_costs_a_snapshot_only_those_configs(opened, client, tmp_p
 
 
 def test_a_graph_is_redrawn_in_linear_time(assert_linear):
-    from patchbay.web import _add_zero_line
+    from patchbay.stats.librenms import _add_zero_line
 
     area = '<path fill="#58b9c3" fill-opacity="1" d="M 1 2 L 3 4"'
     assert_linear(_add_zero_line, lambda k: area + ' stroke="#2b383c"' * k, 4000)
@@ -805,11 +805,18 @@ def test_every_source_can_be_set_up_on_the_page(opened, client):
         "opnsense": {"address": ENV["OPNSENSE_HOST"], "key": f"key-{TOKEN}", "secret": TOKEN},
         "pfsense": {"address": ENV["PFSENSE_HOST"], "key": TOKEN},
         "vsphere": {"address": ENV["VSPHERE_HOST"], "user": "viewer", "password": TOKEN},
+        "grafana": {"address": "https://grafana.example.net", "token": TOKEN},
     }.items():
         assert post(client, name, **inputs).status_code == 200, name
     have = vars(load_settings())
-    assert {f: have[f] for f in sources.FIELDS} == sources.env_fields(ENV)
-    assert sorted(available(load_settings())) == sorted(sources.SOURCES)
+    env_fields = {f: v for f, v in sources.env_fields(ENV).items()
+                  if f not in ("grafana_url", "grafana_token")}
+    assert {f: have[f] for f in sources.FIELDS if f not in ("grafana_url", "grafana_token")} == env_fields
+    assert have["grafana_url"] == "https://grafana.example.net"
+    assert have["grafana_token"] == TOKEN
+    # Grafana is a statistics source, not a collector, so `available` lists
+    # every other source
+    assert sorted(available(load_settings())) == sorted(set(sources.SOURCES) - {"grafana"})
     body = client.get("/settings/sources").text
     # the button stays, and its menu says which types are taken: all of them
     assert 'data-do="add">Add a source<' in body and TOKEN not in body

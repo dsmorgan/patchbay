@@ -382,7 +382,7 @@ def test_the_short_names_are_short_and_distinct():
     shorts = [s.short for s in nav.SECTIONS]
     assert all(shorts) and len(set(shorts)) == len(shorts)
     assert shorts == ["Sources", "Devices", "SNMP", "Logins", "Cables", "Internet", "VLANs",
-                      "Panels", "Polling", "Backups", "Sign-in", "File"]
+                      "Panels", "Polling", "Statistics", "Backups", "Sign-in", "File"]
 
 
 def test_overview_and_search_mark_their_tab(client):

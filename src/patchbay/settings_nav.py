@@ -53,6 +53,15 @@ class Section:
 
 
 GROUPS = ("Data", "Your network", "Behavior", "Access")
+_SOURCE_HINTS = {
+    "librenms": "The monitoring engine's API token.",
+    "oxidized": "The config backup engine.",
+    "phpipam": "IPAM: addresses and names.",
+    "unifi": "The wireless controller.",
+    "opnsense": "The firewall's API key and secret.",
+    "pfsense": "The firewall's REST API key.",
+    "vsphere": "A vCenter or an ESXi host.",
+}
 
 SECTIONS: tuple[Section, ...] = (
     Section(
@@ -63,14 +72,8 @@ SECTIONS: tuple[Section, ...] = (
          "sourcesunlisted"),
         items=tuple(("sources", f"{s.title} source", f"Data source. {hint} Address, credential, "
                      "certificate check, Test connection.")
-                    for s, hint in ((SOURCES[n], h) for n, h in (
-                        ("librenms", "The monitoring engine's API token."),
-                        ("oxidized", "The config backup engine."),
-                        ("phpipam", "IPAM: addresses and names."),
-                        ("unifi", "The wireless controller."),
-                        ("opnsense", "The firewall's API key and secret."),
-                        ("pfsense", "The firewall's REST API key."),
-                        ("vsphere", "A vCenter or an ESXi host.")))),
+                    for n, s in SOURCES.items()
+                    for hint in (_SOURCE_HINTS.get(n) or s.search or "Address and credential.",)),
         groups=("opnsense-leases",),
         short="Sources"),
     Section(
@@ -155,6 +158,10 @@ SECTIONS: tuple[Section, ...] = (
         "releases.",
         ("polling",), groups=("polling", "updates"),
         short="Polling"),
+    Section(
+        "statistics", "Behavior", "Statistics",
+        "Where device graphs and, when opted in, port rates come from.",
+        ("statistics",), groups=("statistics",), short="Statistics"),
     Section(
         "backups", "Behavior", "Backups and snapshots",
         "Scheduled database backups, daily and alert snapshots, and how many config "
