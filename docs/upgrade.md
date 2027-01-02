@@ -63,15 +63,15 @@ docker compose logs patchbay poller
 
 | From | To | Works |
 |---|---|---|
-| 0.49.0 or later | Any later release before 1.0, or 1.x | Yes, and you can skip releases |
+| 0.49.0 to 0.90.1 | Any later release, up to the last 1.x | Yes, and you can skip releases |
 | Before 0.49.0 | Any later release | Only [through 0.49](#upgrade-from-a-release-before-0490) |
 | 1.x | A later 1.x | Yes, and you can skip releases |
 | The last minor release of a major | The next major | Yes, and only from there |
-| A release from 1.0 on | An earlier patch of the same minor, such as 1.2.3 to 1.2.1 | Yes |
+| 1.0.0 or later | An earlier patch of the same minor, such as 1.2.3 to 1.2.1 | Yes |
 | Any release | Any other earlier one | Only [with a backup](#go-back-to-an-earlier-release) |
 
-Each release has the image tags `X.Y.Z` and `X.Y`, and from 1.0 also the major, such as `1`. `latest` can
-move to a new major. If a compose file of your own uses `latest`, change it to `1` when 1.0 is out.
+Each release has the image tags `X.Y.Z`, `X.Y`, and the major, such as `1`. The stack file uses `1` by
+default. `latest` can move to a new major, so use `1` in a compose file of your own too.
 
 ## Go back to an earlier release
 

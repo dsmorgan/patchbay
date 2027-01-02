@@ -168,13 +168,13 @@ A version 4 plugin needs no change. Set `contract_version = 5` if your plugin us
 version 5 adds. For an earlier one, see
 [Move from version 3 or earlier to 4](dev/plugin-settings.md#move-from-version-3-or-earlier-to-4).
 
-Until patchbay 1.0, a minor release can change the contract, as the changelog says. From 1.0, it only
-adds to it. See also [Python and libraries](dev/plugin-settings.md#python-and-libraries).
+In patchbay 1.x, a minor release only adds to the contract. A breaking change waits for 2.0. See also
+[Python and libraries](dev/plugin-settings.md#python-and-libraries).
 
 ## Writing into the model
 
 **Write with the `db` helpers, and never with SQL.** The helpers on these pages are the contract:
-from 1.0, their arguments only grow. The tables behind them aren't part of it, and any release can
+in 1.x, their arguments only grow. The tables behind them aren't part of it, and any release can
 change them. Don't read the tables either. [The model](dev/plugin-model.md) and [Replace and remove
 rows](dev/plugin-replace.md) list them all.
 

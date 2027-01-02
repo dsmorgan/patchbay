@@ -1,12 +1,39 @@
 # Changelog
 
-This project follows [semantic versioning](https://semver.org/). Before 1.0,
-the shared model and the `PATCHBAY_*` declaration syntax may change between
-minor versions; the collector contract in
-[docs/collectors.md](docs/collectors.md) is the interface most likely to stay
-put.
+This project follows [semantic versioning](https://semver.org/). In 1.x:
+
+- **Upgrades** go from any release since 0.49.0 to any later 1.x, and you can skip
+  releases. To go back to an earlier minor release, you restore a backup. See
+  [Which upgrades work](docs/upgrade.md#which-upgrades-work).
+- **The plugin contract** only grows. See [Writing a collector](docs/collectors.md), also for
+  what it says about Python and libraries.
+- **The stack file and the Podman units** keep their services, volumes, and `.env` keys.
+  A minor release can add some. See [The stack file](docs/stack.md).
+
+The database's tables, the pages, and the text of messages can change in any minor
+release.
 
 ## [Unreleased]
+
+## [1.0.0] — 2027-01-02
+
+patchbay 1.0 is the first stable release. It has the features of 0.90.1, a few fixes, a guide for a Synology NAS, and steps for Docker from Ubuntu's snap store. It upgrades from 0.49.0 or later. From now on, the plugin contract, the stack file's layout, and the upgrade rules stay stable, as the top of this changelog says.
+
+### Upgrade notes
+- Update your stack file after the upgrade, also if you set no version in `.env`. The new file's default image tag is `1`, where the old one's was `latest`, so that a pull never moves you to 2.0 by itself. **Ops** says that your file is behind, and shows the commands. With Podman, install this release's unit bundle, as [the Podman guide](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md#upgrade) says. In a compose file or a plugin `Dockerfile` of your own, change `latest` to `1`. From a release before 0.53.0, also read the upgrade notes of each release in between. (#823)
+
+### Added
+- A guide for [a Synology NAS](https://github.com/dsmorgan/patchbay/blob/main/docs/synology.md), with an optional override file that starts patchbay again after a DSM update. (#830)
+- Steps and an optional override file for [Docker from Ubuntu's snap store](https://github.com/dsmorgan/patchbay/blob/main/docs/troubleshoot.md#operation-not-permitted-with-docker-from-the-snap-store), which blocks patchbay's containers from starting with `operation not permitted`. (#832)
+- On **Overview**, the card of a virtual switch, router, or firewall names its host, such as **VM on hyp1**. (#827)
+- The repository has a [security policy](https://github.com/dsmorgan/patchbay/blob/main/SECURITY.md): how to report a vulnerability privately, and which releases get fixes. (#823)
+
+### Changed
+- The stack file and the Podman units are revision 3. Only the default image tag changed, from `latest` to `1`. (#823)
+- The new-release box on **Ops** has steps for "image tags pinned" and "image tags not pinned", and no longer calls pinned tags the default. (#823)
+
+### Fixed
+- A VM that reports no main address, such as one without VMware Tools, now shows an address that another source has for it, such as the firewall's ARP table. It showed "-", with the addresses only in the "+N" list. (#825)
 
 ## [0.90.1] — 2026-12-30
 

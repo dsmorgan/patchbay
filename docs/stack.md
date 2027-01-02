@@ -20,6 +20,9 @@ This page is for Docker Compose. For Podman, see [Local changes](podman.md#local
 
 `compose.app.yaml` has only `patchbay` and `poller`.
 
+In 1.x, the services, volumes, and `.env` keys keep their names and meaning. A minor release can add
+some. The same goes for the Podman units.
+
 patchbay finds the two engines by itself, so you add no data source for them. If you add a
 LibreNMS of your own on **Settings > Sources**, patchbay reads that one in place of the stack's.
 The same goes for Oxidized. See [Use your own LibreNMS and Oxidized](own-engines.md).
@@ -36,8 +39,8 @@ Create `.env` beside `compose.yaml`, with only the keys that you change. Then ru
 
 | Key | Default | What it sets |
 |---|---|---|
-| `PATCHBAY_VERSION` | `latest` | patchbay's release, such as `0.90.0` |
-| `PATCHBAY_ENGINES` | `latest` | The engines' release. Set it to the same release as `PATCHBAY_VERSION` |
+| `PATCHBAY_VERSION` | `1` | patchbay's release, such as `1.0.0`. `1` is the newest 1.x |
+| `PATCHBAY_ENGINES` | `1` | The engines' release. Set it to the same release as `PATCHBAY_VERSION` |
 | `PATCHBAY_PORT` | `8113` | The host port of the web UI |
 | `PATCHBAY_BIND` | `0.0.0.0` | The host address that the port listens on: `127.0.0.1` behind a reverse proxy on this host, or `::` for IPv6 |
 | `TZ` | `UTC` | The time zone of every container, such as `America/New_York` |

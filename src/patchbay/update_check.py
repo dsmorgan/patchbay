@@ -251,16 +251,15 @@ def major_guidance(running: str, latest: str) -> str | None:
 def installs(latest: str, podman: bool) -> list[dict]:
     """The ways patchbay installs, each with the steps that upgrade it to
     LATEST: `key`, `title`, `note` (what to do first, or ""), `command`, and
-    `open` and `tag` ("detected" for Podman, which the process can tell;
-    "default" for Compose with pinned tags, which the docs recommend and
-    nothing can tell from `latest`)."""
+    `open` and `tag` ("detected" for Podman, which the process can tell, or
+    ""). Nothing can tell pinned tags from the stack file's default tag."""
     pinned = "\n".join(line.format(v=latest or "X.Y.Z") for line in PINNED_STEPS)
     return [
         {"key": "pinned", "title": "Compose, image tags pinned",
          "note": "Set these two lines in the .env beside the stack file, then run:",
          "env": pinned, "command": UPGRADE_LINE, "open": not podman,
-         "tag": "" if podman else "default"},
-        {"key": "latest", "title": "Compose, image tag latest",
+         "tag": ""},
+        {"key": "latest", "title": "Compose, image tags not pinned",
          "note": "Run this where patchbay's Compose file is:",
          "env": "", "command": UPGRADE_LINE, "open": False, "tag": ""},
         {"key": "podman", "title": "Podman, rootless bundle",

@@ -2,7 +2,7 @@
 #
 # PATCHBAY_VERSION picks the release. To build on another image, such as one
 # you built yourself, set PATCHBAY_IMAGE instead.
-ARG PATCHBAY_VERSION=latest
+ARG PATCHBAY_VERSION=1
 ARG PATCHBAY_IMAGE=ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION}
 FROM ${PATCHBAY_IMAGE}
 USER root

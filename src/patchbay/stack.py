@@ -25,7 +25,7 @@ from . import __version__
 
 # The stack revision this release ships. scripts/stack_file.py writes it into
 # compose.yaml and compose.app.yaml; raise it only with a layout change.
-REVISION = 2
+REVISION = 3
 
 # The host port that the stack file publishes the web UI on: Compose's
 # PATCHBAY_PORT default and the Quadlet unit's PublishPort. The app listens on
